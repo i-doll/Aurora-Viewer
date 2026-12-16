@@ -368,7 +368,7 @@ impl App {
                 self.rlva_selftest.runner.reply(*channel, message);
             }
             if matches!(command, NetCommand::ChatReply { .. } | NetCommand::ImReply { .. }) {
-                self.net.send(command);
+                self.net.protocol_reply(command);
             } else {
                 self.send(command);
             }
