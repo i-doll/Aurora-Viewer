@@ -5114,3 +5114,22 @@ fn rlva_network_policy_preserves_partial_patterns_and_preview_fallback() {
     assert!(!world.rlva_allows_command(&create(NewItem::Landmark), Uuid::nil()));
     assert!(!world.rlva_allows_command(&NetCommand::SetAlwaysRun(true), Uuid::nil()));
 }
+
+#[test]
+fn rlva_teleport_offer_preflight_and_dispatch_agree() {
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    for (rule, allowed) in [("@showloc=n", false), ("@showloc=y", true)] {
+        command(&mut world.rlva, A, rule);
+        let mut offer = NetCommand::OfferTeleport {
+            to: vec![B],
+            message: String::new(),
+        };
+        assert_eq!(world.rlva_allows_command(&offer, Uuid::nil()), allowed);
+        assert_eq!(
+            matches!(world.rlva_send_boundary(&mut offer, Uuid::nil()), Boundary::Send)
+                && matches!(offer,NetCommand::OfferTeleport{ref to,..} if !to.is_empty()),
+            allowed
+        );
+    }
+}
