@@ -479,9 +479,6 @@ pub const QUERIES: &[&str] = &[
     "getsitid",
     "getstatus",
     "getstatusall",
-    "version",
-    "versionnew",
-    "versionnum",
 ];
 
 fn supports_strict(name: &str) -> bool {
@@ -619,6 +616,28 @@ fn valid_option(c: &Command) -> bool {
         // RlvUtil::isValidReplyChannel.
         "redirchat" | "rediremote" => numeric::convert_to_s32(option).is_some_and(valid_reply_channel),
         _ => option.is_empty(),
+    }
+}
+
+// Route selection must never compute a reply. Both the queue and the
+// immediate path use the same classification.
+enum Inline {
+    Version(dictionary::VersionKind),
+    Status,
+    StatusAll,
+    Commands,
+    Notice,
+}
+
+impl Inline {
+    fn lookup(name: &str) -> Option<Self> {
+        match name {
+            "getstatus" => Some(Self::Status),
+            "getstatusall" => Some(Self::StatusAll),
+            "getcommand" => Some(Self::Commands),
+            NOTICE => Some(Self::Notice),
+            _ => dictionary::version_kind(name).map(Self::Version),
+        }
     }
 }
 
@@ -1319,7 +1338,8 @@ impl Rlva {
             Param::Reply(channel)
                 if ((channel > 0 && channel != i32::MAX) || (channel == 0 && self.diagnostics.console_source == Some(source)))
                     && !c.strict
-                    && (QUERIES.contains(&c.behaviour.as_str())
+                    && (dictionary::version_kind(&c.behaviour).is_some()
+                        || QUERIES.contains(&c.behaviour.as_str())
                         || environment::supports(&c.behaviour, false)
                         || (c.behaviour.starts_with("getdebug_") && c.behaviour.len() > "getdebug_".len())) =>
             {
@@ -1362,13 +1382,12 @@ impl Rlva {
     /// The queries answered from RLVa's own state: @version*, @getstatus*
     /// and @getcommand (RlvHandler::processReplyCommand, rlvhandler.cpp).
     pub(crate) fn inline_reply(&self, source: Uuid, c: &Command) -> Option<String> {
-        match c.behaviour.as_str() {
-            "version" | "versionnew" | "versionnum" => self.version.query(source, c),
-            "getstatus" => Some(self.status(Some(source), &c.option)),
-            "getstatusall" => Some(self.status(None, &c.option)),
-            "getcommand" => Some(command_list_with(&c.option, &self.preferences)),
-            NOTICE => Some(c.option.clone()),
-            _ => None,
+        match Inline::lookup(&c.behaviour)? {
+            Inline::Version(kind) => self.version.answer(source, kind, c),
+            Inline::Status => Some(self.status(Some(source), &c.option)),
+            Inline::StatusAll => Some(self.status(None, &c.option)),
+            Inline::Commands => Some(command_list_with(&c.option, &self.preferences)),
+            Inline::Notice => Some(c.option.clone()),
         }
     }
 

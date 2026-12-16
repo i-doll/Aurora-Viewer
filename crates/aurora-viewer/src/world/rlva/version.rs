@@ -80,24 +80,30 @@ impl Version {
         self.compatible.remove(&source);
     }
 
-    pub fn query(&self, source: Uuid, command: &Command) -> Option<String> {
+    #[cfg(test)]
+    fn query(&self, source: Uuid, command: &Command) -> Option<String> {
+        self.answer(source, super::dictionary::version_kind(&command.behaviour)?, command)
+    }
+
+    pub(super) fn answer(&self, source: Uuid, kind: super::dictionary::VersionKind, command: &Command) -> Option<String> {
+        use super::dictionary::VersionKind;
         if !matches!(command.param, Param::Reply(_)) {
             return None;
         }
         #[cfg(test)]
         self.evaluations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let compatible = self.compatible.contains(&source);
-        match command.behaviour.as_str() {
-            "version" | "versionnew" => Some(format!(
+        match kind {
+            VersionKind::Life | VersionKind::Love => Some(format!(
                 "{} viewer v{} (RLVa 2.4.2)",
-                if command.behaviour == "version" {
+                if kind == VersionKind::Life {
                     "RestrainedLife"
                 } else {
                     "RestrainedLove"
                 },
                 if compatible { "2.9.28" } else { "3.4.3" }
             )),
-            "versionnum" => Some(
+            VersionKind::Numeric => Some(
                 match command.option.as_str() {
                     "" => {
                         if compatible {
@@ -111,7 +117,6 @@ impl Version {
                 }
                 .into(),
             ),
-            _ => None,
         }
     }
 }
@@ -174,9 +179,7 @@ impl crate::world::World {
             || !message.strip_prefix('@').is_some_and(|message| {
                 message.split(',').any(|command| {
                     let name = command.split([':', '=']).next().unwrap_or_default();
-                    ["version", "versionnew", "versionnum"]
-                        .iter()
-                        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+                    super::dictionary::version_kind(name).is_some()
                 })
             })
         {
