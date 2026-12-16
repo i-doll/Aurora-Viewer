@@ -204,7 +204,7 @@ use crate::ui_sound::UiSound;
 use crate::world::World;
 use crate::world::env::Environment;
 use crate::world::rlva::land_gate::GateView;
-use aurora_net::{LoginRequest, NetClient, NetCommand, NetEvent, StartLocation, control};
+use aurora_net::{LoginRequest, NetCommand, NetEvent, StartLocation, control};
 use aurora_render::{DrawLists, EguiHandOver, FrameParams, RenderStats, Renderer};
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::HashSet;
@@ -656,7 +656,7 @@ pub struct App {
     disk_cache: crate::cache::DiskCache,
     skin: Skin,
     palette: Palette,
-    net: NetClient,
+    net: transport::Transport,
     gfx: Option<Gfx>,
     /// The restored size, position and maximize state before fullscreen.
     fullscreen_restore: Option<WindowedGeometry>,
@@ -2492,7 +2492,7 @@ impl App {
         external_links::apply_grid(&mut settings);
         // (an adapter known to drop under many downloads keeps them
         // limited: #1545, net_adapters.rs)
-        let net = NetClient::new(crate::net_adapters::startup_mode(&settings))?;
+        let net = transport::Transport::new(crate::net_adapters::startup_mode(settings.download_connections))?;
         net.set_agent_language(aurora_i18n::grid_language(), settings.language_is_public);
         // the capabilities' client, its requests on the network runtime:
         // a voice session's own runtime ends with it (VoiceHttp)
@@ -9056,8 +9056,7 @@ impl App {
 
     fn pump_network_events(&mut self, t_ev: Instant) {
         let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
-        self.hold_picks();
-        while let Ok((sent, ev)) = self.net.events.try_recv() {
+        while let Ok((sent, ev)) = self.net.inbound().events.try_recv() {
             // Bind this account's transcript folder before `world.apply_received`
             // opens `chat_log` or runs auto-import: the account on this grid,
             // the grid of its folders (`sync_chat_log` gives the same one to
@@ -9080,10 +9079,7 @@ impl App {
             if folder_reply {
                 let items = self.world.inventory.take_accepted_snapshot_items();
                 if !items.is_empty() {
-                    self.net.send(NetCommand::InventoryItemsKnown {
-                        items,
-                        owner: self.world.agent_id,
-                    });
+                    self.net.inventory_known(items, self.world.agent_id);
                 }
             }
             let now = Instant::now();
@@ -9109,7 +9105,7 @@ impl App {
             self.send(cmd);
         }
         for (friend, rights) in self.world.social.rights_sync.take_waiting() {
-            self.net.send(NetCommand::GrantUserRights { friend, rights });
+            self.net.resume_rights_grant(friend, rights);
         }
         // and the give-backs the server confirmed are written now
         self.world.status.save_confirmed(Instant::now(), true);
@@ -9133,7 +9129,7 @@ impl App {
             self.want_scene_capture = true;
             self.release_bridge();
             self.send_waiting_rights();
-            self.net.send(NetCommand::Logout);
+            self.net.logout();
         }
     }
 
@@ -9172,7 +9168,7 @@ impl App {
         if self.in_world() {
             self.release_bridge();
             self.send_waiting_rights();
-            self.net.send(NetCommand::Logout);
+            self.net.logout();
             std::thread::sleep(Duration::from_millis(300));
         }
         // the last viewer statistics report, posted before the LogoutRequest
@@ -11181,7 +11177,7 @@ impl App {
             if !self.world.agent.flying {
                 self.toggle_fly();
             }
-            let mut controls = *self.net.controls.lock();
+            let mut controls = self.net.controls();
             controls.control_flags |= control::FLY;
             self.net.set_controls(controls);
             log::info!(
@@ -12758,7 +12754,7 @@ impl App {
             }
         } else if let Some(base) = self.world.viewer_asset_url() {
             for (key, asset) in self.world.landmarks.take_wanted() {
-                self.net.fetcher.request(aurora_net::FetchRequest {
+                self.net.fetcher().request(aurora_net::FetchRequest {
                     key,
                     url: crate::scene::textures::asset_url(&base, "landmark_id", &asset),
                     range: None,
@@ -13786,7 +13782,7 @@ impl App {
             let refuse = self.settings.no_neighbour_regions && self.world.agent_inside_main_region();
             if self.neighbours_refused != refuse {
                 self.neighbours_refused = refuse;
-                self.net.send(NetCommand::RefuseNeighbourRegions(refuse));
+                self.net.refuse_neighbours(refuse);
             }
             // FSRestoreOpenIMs, extended to groups: wait for membership and
             // display names now; joining still waits for the mute reply.
@@ -14588,7 +14584,8 @@ impl App {
                 focus,
             );
             self.grow_geometry_ahead(&mut gfx.renderer, covered);
-            self.scene.process_results(&mut gfx.renderer, &self.net);
+            self.scene
+                .process_results(&mut gfx.renderer, self.net.inbound().results, results_budget);
             self.frame_profile.lap(Lap::Results);
             if self.demo
                 && let Some(mode) = &self.ao_demo
@@ -14966,13 +14963,13 @@ impl App {
             }
             // a turn made on purpose leaves with the controls just handed over
             if std::mem::take(&mut self.force_agent_update) {
-                self.net.send(NetCommand::ForceAgentUpdate);
+                self.net.force_update();
             }
             // every change of the viewing angle goes to the simulator, as
             // LLViewerCamera::setView (the end of a zoom's easing excepted)
             if self.studio_photo_session.is_none() && (self.camera.fov_y - self.sent_fov).abs() > FOV_SEND_EPSILON {
                 self.sent_fov = self.camera.fov_y;
-                self.net.send(NetCommand::SetFov(self.sent_fov));
+                self.net.set_fov(self.sent_fov);
             }
             if camera_changed && (studio_view.is_none() || self.studio_photo_session.is_some()) {
                 view = if gfx.renderer.vr_engaged() {
@@ -15539,11 +15536,8 @@ impl App {
                 &self.net.stats,
             );
             self.demo_tp_start = None;
-            let failed = self.world.give_up_arrival();
-            self.net.send(NetCommand::ArrivalGivenUp);
-            if let Some(e) = failed {
-                self.on_app_event(e);
-            }
+            self.world.give_up_arrival();
+            self.net.give_up_arrival();
         }
         let tp = self.world.teleporting && self.world.tp_show_progress && matches!(self.screen, Screen::World);
         if tp && !self.was_teleporting {
@@ -20530,7 +20524,7 @@ impl App {
                 self.want_scene_capture = true;
                 self.release_bridge();
                 self.send_waiting_rights();
-                self.net.send(NetCommand::Logout);
+                self.net.logout();
                 self.world.system_message(aurora_i18n::tr!("app-logging-out"));
             }
             BarAction::Quit => {

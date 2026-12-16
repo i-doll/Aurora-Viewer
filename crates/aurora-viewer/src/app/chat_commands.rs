@@ -137,7 +137,7 @@ impl App {
     /// viewer's reports to the user's own scripts.
     pub(super) fn send_to_script_channel(&mut self, message: &str, channel: i32) {
         if let Some(command) = script_channel_chat(message, channel) {
-            self.net.send(command);
+            self.net.script_report(command);
         }
     }
 
