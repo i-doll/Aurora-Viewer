@@ -126,7 +126,16 @@ use std::sync::Arc;
 /// outfit change to end, and reads those rules then (through the immutable read view). Not a
 /// part of what the command says: it takes no part in comparisons.
 #[derive(Debug, Clone, Default)]
-pub struct Received(Option<Arc<RuleStore>>);
+pub struct Received(Option<Arc<RuleStore>>, Option<Uuid>);
+
+impl Received {
+    fn notice(subscriber: Uuid) -> Self {
+        Self(None, Some(subscriber))
+    }
+    fn subscriber(&self) -> Option<Uuid> {
+        self.1
+    }
+}
 
 impl PartialEq for Received {
     fn eq(&self, _: &Self) -> bool {
@@ -1135,7 +1144,7 @@ impl Rlva {
     }
 
     fn received(&self) -> Received {
-        Received(Some(self.live.clone()))
+        Received(Some(self.live.clone()), None)
     }
 
     pub(crate) fn inline_at_receipt(&mut self, actor: Uuid, c: &Command) -> Option<String> {
