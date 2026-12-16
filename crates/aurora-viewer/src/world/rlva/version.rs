@@ -29,6 +29,8 @@ pub const VERSION_NEW: &str = "RestrainedLove viewer v3.4.3 (RLVa 2.4.2)";
 
 #[derive(Default)]
 pub struct Version {
+    #[cfg(test)]
+    pub(crate) evaluations: std::sync::atomic::AtomicUsize,
     configuration: Option<String>,
     creators: BTreeSet<Uuid>,
     names: Vec<fancy_regex::Regex>,
@@ -82,6 +84,8 @@ impl Version {
         if !matches!(command.param, Param::Reply(_)) {
             return None;
         }
+        #[cfg(test)]
+        self.evaluations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let compatible = self.compatible.contains(&source);
         match command.behaviour.as_str() {
             "version" | "versionnew" => Some(format!(

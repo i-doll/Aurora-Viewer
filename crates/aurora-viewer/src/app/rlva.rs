@@ -321,7 +321,17 @@ impl App {
         // Before the forces: the rules came with them, a @fly:true=force
         // after its own @fly=n takes off once the lock has landed us.
         self.world.rlva_movement_tick();
+        let trace_order = self.demo
+            && self.frame_count == 740
+            && !self.world.rlva.pending.is_empty()
+            && std::env::var("AURORA_DEMO_RLVA").as_deref() == Ok("version-order");
+        if trace_order {
+            assert_eq!(self.world.rlva.pending.len(), 3);
+        }
         let commands = self.world.rlva_pending();
+        if trace_order {
+            assert_eq!(self.world.rlva.viewer.len(), 3);
+        }
         self.rlva_environment_asset();
         self.rlva_camera_commands();
         if !self.world.rlva.appearance_busy && self.appearance_ui.pending.is_none() && !self.world.rlva.appearance.is_empty() {
@@ -332,6 +342,23 @@ impl App {
         }
         for (actor, command) in commands {
             self.send_rlva(command, actor);
+        }
+        if trace_order {
+            let replies: Vec<_> = self
+                .world
+                .rlva
+                .out
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    NetCommand::ChatReply {
+                        channel: channel @ 141..=143,
+                        message,
+                    } => Some((*channel, message.as_str())),
+                    _ => None,
+                })
+                .collect();
+            assert!(matches!(replies.as_slice(), [(141, _), (142, "2092800"), (143, "3040300")]));
+            log::info!("RLVa version-order passed");
         }
         // Protocol replies are not user chat and must bypass chat redirection
         // and sendchannel, as RlvUtil::sendChatReply does.
@@ -632,7 +659,10 @@ impl App {
                 self.settings.rlva.show_ellipsis = scenario == "chat";
                 "@recvchat=n,recvemote=n".to_owned()
             } else if scenario.starts_with("version") {
-                if scenario == "version-compat" {
+                if scenario == "version-order" {
+                    self.settings.rlva.experimental_commands = true;
+                }
+                if matches!(scenario, "version-compat" | "version-order") {
                     self.world.rlva_demo_version_seed();
                     self.settings.rlva.compatibility_list = format!("creator:{}", Uuid::from_u128(0x726c766163726561));
                 }
@@ -878,7 +908,19 @@ impl App {
                     .count()
             );
         }
-        if mode.starts_with("version") && self.frame_count == 740 {
+        if mode == "version-order" && self.frame_count == 740 {
+            self.rlva_demo_message("@getcam_avdist=141,versionnum=142".into());
+            self.world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+                from_name: "Modern".into(),
+                source_id: Uuid::from_u128(0x726c7662),
+                owner_id: self.world.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: self.world.main_region,
+                position: self.world.agent.position,
+                message: "@versionnum=143".into(),
+            }));
+        } else if mode.starts_with("version") && self.frame_count == 740 {
             self.rlva_demo_message("@version=123,versionnew=124,versionnum=125,versionnum:impl=126".into());
             self.world.rlva_demo_version_report();
         }
