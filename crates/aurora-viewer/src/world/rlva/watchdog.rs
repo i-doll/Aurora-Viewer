@@ -320,18 +320,13 @@ impl super::super::World {
             return;
         }
         let current = self.rlva_attachment_snapshot();
-        let bindings: Vec<_> = self
-            .rlva
-            .view()
-            .rules
-            .keys()
+        let active = self.rlva.active_issuers();
+        let bindings: Vec<_> = active
+            .iter()
             .filter_map(|source| self.rlva_attachment_item(*source).map(|item| (*source, item)))
             .collect();
         self.rlva.watchdog.sources.extend(bindings);
-        self.rlva
-            .watchdog
-            .sources
-            .retain(|source, _| self.rlva.live.rules.contains_key(source));
+        self.rlva.watchdog.sources.retain(|source, _| active.contains(source));
         let inputs = self.rlva_lock_inputs(current.iter().map(|(item, attachment)| (*item, attachment.point)));
         let known: Vec<_> = self.rlva.watchdog.known.iter().map(|(item, a)| (*item, a.point)).collect();
         let pending: Vec<_> = self

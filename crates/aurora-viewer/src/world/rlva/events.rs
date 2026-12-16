@@ -51,21 +51,21 @@ impl Rlva {
         let tested = subject.to_ascii_lowercase();
         let channels: Vec<_> = self
             .rules_for("notify", Uuid::nil())
-            .filter_map(|(_, option)| notification_option(option))
-            .filter(|(_, filter)| tested.contains(&filter.to_ascii_lowercase()))
-            .map(|(channel, _)| channel)
+            .filter_map(|(id, option)| notification_option(option).map(|(channel, filter)| (id, channel, filter)))
+            .filter(|(_, _, filter)| tested.contains(&filter.to_ascii_lowercase()))
+            .map(|(id, channel, _)| (id, channel))
             .collect();
-        for channel in channels {
-            self.notice_reply(channel, format!("/{subject}{suffix}"));
+        for (subscriber, channel) in channels {
+            self.notice_reply(subscriber, channel, format!("/{subject}{suffix}"));
         }
     }
 
     /// RlvBehaviourNotifyHandler sends its line when RlvHandler processes
     /// the command or the event, after the answers to the queries before
     /// it: a line told while queries wait here waits behind them, as a
-    /// queued entry that only sends it (`NOTICE`). It belongs to no issuer,
+    /// queued entry that only sends it (`NOTICE`). Keep the subscriber for attribution. An earned notice survives release,
     /// so that a release before the queue drains does not take it back.
-    fn notice_reply(&mut self, channel: i32, text: String) {
+    fn notice_reply(&mut self, subscriber: Uuid, channel: i32, text: String) {
         let notice = || super::Command {
             behaviour: super::NOTICE.to_owned(),
             option: text.clone(),
@@ -75,9 +75,9 @@ impl Rlva {
             received: super::Received::default(),
         };
         if !self.pending.is_empty() && self.pending.len() < super::MAX_QUEUED {
-            self.pending.push((Uuid::nil(), notice()));
+            self.pending.push((subscriber, notice()));
         } else if self.pending.is_empty() && !self.viewer.is_empty() && self.viewer.len() < super::MAX_QUEUED {
-            self.viewer.push((Uuid::nil(), notice()));
+            self.viewer.push((subscriber, notice()));
         } else {
             self.reply(channel, "notify", text);
         }
@@ -142,9 +142,9 @@ impl World {
                 .filter(|(_, worn)| **worn == item)
                 .map(|(source, _)| *source),
         );
-        // (onDetach walks the objects that hold restrictions: a prim that
-        // holds none keeps the commands it has queued)
-        gone.retain(|source| self.rlva.view().rules.contains_key(source));
+        // A query or force can be waiting even if this prim has no lock.
+        let active = self.rlva.active_issuers();
+        gone.retain(|source| active.contains(source));
         for source in gone {
             self.rlva.release(source);
         }
