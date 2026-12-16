@@ -1830,6 +1830,9 @@ fn rlva_camera_aliases_share_limits_without_losing_independent_removal() {
     assert_eq!(r.distance_limit("fartouch", 1.5, Uuid::nil()), 3.0);
     command(&mut r, A, "@camdistmax:2=y");
     assert_eq!(r.camera_limit("setcam_avdistmax", f32::MAX, false), 5.0);
+    // #5637: a 0.8608 m leg gives 0.359 m to three decimal places.
+    let offset = camera::height_offset("1.16;1.200000;0.000000", 0.8608).unwrap();
+    assert!((offset - 0.35904).abs() < 1e-5);
     assert_eq!(camera::height_offset("3", 0.95), Some(0.03));
     assert!((camera::height_offset("1;2;0.01", 0.95).unwrap() - 0.11).abs() < 1e-5);
     assert_eq!(camera::height_offset("9999", 0.95), Some(crate::world::hover_height::MAX));
