@@ -372,7 +372,7 @@ fn folded_parent(inv: &Inventory, mut id: Uuid, legacy: bool) -> Uuid {
 }
 
 pub fn force_kind(name: &str) -> Option<&'static str> {
-    if !super::FORCES.contains(&name) {
+    if !super::dictionary::supports(name, super::dictionary::FORCE) {
         return None;
     }
     if matches!(name, "detachme" | "remattach" | "remoutfit") {

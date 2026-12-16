@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 RLVa command catalogue. Registration now supplies the accepted forms, experimental and strict flags, viewer routing and modifier base. Unlisted extensions stay out of discovery. Existing environment handlers retain dynamic names. Human validation pending.
 - 🔧 Viewer transport. The client belongs to the checked dispatch module. The scene borrows asset services only. Protocol replies, nonzero viewer reports and pose consent keep their specific exemptions. Already approved friend rights updates resume without re-enqueueing. No new capability or permission is granted. Human validation pending.
 - 🔧 RLVa teleport actions. Aurora routes shortcut offers through the same location check and final dispatch as the offer UI. Unlike the direct Firestorm shortcut, an offer hidden by location restrictions is refused without a success report. Human validation pending.
 - 🔧 RLVa session and outcomes. Invalid overlay alpha and malformed tweens now report invalid options in diagnostics. A missing base remains distinct. No invalid value is applied. Environment requests are invalidated on issuer release and reset. Human validation pending.

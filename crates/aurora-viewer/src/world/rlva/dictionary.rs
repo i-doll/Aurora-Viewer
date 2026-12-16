@@ -40,7 +40,10 @@ pub(super) enum VersionKind {
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(super) enum Route {
-    Legacy,
+    World,
+    Viewer,
+    Modifier(&'static str),
+    Tween,
     Version(VersionKind),
     Overlay,
     OverlayAlpha,
@@ -53,11 +56,25 @@ struct Row {
     route: Route,
 }
 
-const fn legacy(name: &'static str, flags: u8) -> Row {
+const fn world(name: &'static str, flags: u8) -> Row {
     Row {
         name,
         flags,
-        route: Route::Legacy,
+        route: Route::World,
+    }
+}
+const fn viewer(name: &'static str, flags: u8) -> Row {
+    Row {
+        name,
+        flags,
+        route: Route::Viewer,
+    }
+}
+const fn modifier(name: &'static str, base: &'static str) -> Row {
+    Row {
+        name,
+        flags: FORCE,
+        route: Route::Modifier(base),
     }
 }
 const fn version(name: &'static str, kind: VersionKind) -> Row {
@@ -85,56 +102,93 @@ impl Row {
     }
 }
 
+// Extensions are accepted but never enumerated by @getcommand.
+const EXTENSIONS: &[Row] = &[
+    world("setrot", FORCE),
+    viewer("setdebug_avatarsex", FORCE),
+    viewer("setdebug_renderresolutiondivisor", FORCE),
+    viewer("getdebug_aspectratio", REPLY),
+    viewer("getdebug_avatarsex", REPLY),
+    viewer("getdebug_renderresolutiondivisor", REPLY),
+    viewer("getdebug_restrainedloveforbidgivetorlv", REPLY),
+    viewer("getdebug_restrainedlovenosetenv", REPLY),
+    viewer("getdebug_windlightuseatmosshaders", REPLY),
+    modifier("setoverlay_texture", "setoverlay"),
+    modifier("setoverlay_tint", "setoverlay"),
+    modifier("setsphere_mode", "setsphere"),
+    modifier("setsphere_origin", "setsphere"),
+    modifier("setsphere_color", "setsphere"),
+    modifier("setsphere_distmin", "setsphere"),
+    modifier("setsphere_distmax", "setsphere"),
+    modifier("setsphere_distextend", "setsphere"),
+    modifier("setsphere_param", "setsphere"),
+    modifier("setsphere_tween", "setsphere"),
+    modifier("setsphere_valuemin", "setsphere"),
+    modifier("setsphere_valuemax", "setsphere"),
+];
+
+// Discovery preserves registration order. For execution a name may carry
+// a restriction and a separate queued form. Only queued forms need a host.
 fn handler(name: &str) -> Option<&'static Row> {
-    MIGRATED
-        .iter()
-        .rev()
-        .find(|row| row.route != Route::Legacy && row.name.eq_ignore_ascii_case(name))
+    use std::{collections::HashMap, sync::LazyLock};
+    static INDEX: LazyLock<HashMap<&'static str, Row>> = LazyLock::new(|| {
+        let mut index = HashMap::new();
+        for &row in ENTRIES.iter().chain(EXTENSIONS) {
+            let current = index.entry(row.name).or_insert(row);
+            current.flags |= row.flags;
+            if row.route != Route::World {
+                current.route = row.route;
+            }
+        }
+        index
+    });
+    INDEX.get(name)
 }
-
+pub(super) fn supports(name: &str, flag: u8) -> bool {
+    handler(name).is_some_and(|row| row.flags & flag != 0)
+}
+pub(super) fn strict(name: &str) -> bool {
+    supports(name, STRICT)
+}
+pub(super) fn experimental(name: &str) -> bool {
+    supports(name, EXPERIMENTAL)
+}
 pub(super) fn route(name: &str) -> Route {
-    handler(name).map_or(Route::Legacy, |row| row.route)
+    handler(name).map_or_else(
+        || {
+            if name.starts_with("getdebug_") {
+                Route::Viewer
+            } else {
+                Route::World
+            }
+        },
+        |r| r.route,
+    )
 }
-
-// Keep the discovery order in ENTRIES. Only scan migrated rows on the
-// hot path. The compiler derives this slice without a second registration.
-const MIGRATED: &[Row] = {
-    const COUNT: usize = {
-        let mut count = 0;
-        let mut i = 0;
-        while i < ENTRIES.len() {
-            if !matches!(ENTRIES[i].route, Route::Legacy) {
-                count += 1;
-            }
-            i += 1;
-        }
-        count
-    };
-    const ROWS: [Row; COUNT] = {
-        let mut rows = [ENTRIES[0]; COUNT];
-        let mut n = 0;
-        let mut i = 0;
-        while i < ENTRIES.len() {
-            if !matches!(ENTRIES[i].route, Route::Legacy) {
-                rows[n] = ENTRIES[i];
-                n += 1;
-            }
-            i += 1;
-        }
-        rows
-    };
-    &ROWS
-};
-
+pub(super) fn queued(name: &str, force: bool) -> bool {
+    let flag = if force { FORCE } else { REPLY };
+    handler(name).is_some_and(|r| r.flags & flag != 0 && matches!(r.route, Route::World | Route::Viewer | Route::Version(_)))
+        || super::environment::supports(name, force)
+        || (!force && name.strip_prefix("getdebug_").is_some_and(|suffix| !suffix.is_empty()))
+}
 pub(super) fn version_kind(name: &str) -> Option<VersionKind> {
-    match route(name) {
+    // Normal command parsing has already folded case. Only the raw
+    // compatibility scan needs to handle a mixed-case command name.
+    let folded;
+    let key = if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        folded = name.to_ascii_lowercase();
+        folded.as_str()
+    } else {
+        name
+    };
+    match route(key) {
         Route::Version(kind) => Some(kind),
         _ => None,
     }
 }
 
 pub(super) enum Resolution {
-    Legacy,
+    Standard,
     Version(VersionKind),
     Overlay,
     OverlayAlpha,
@@ -144,8 +198,11 @@ pub(super) enum Resolution {
 
 pub(super) fn resolve(command: &super::Command) -> Resolution {
     let Some(row) = handler(&command.behaviour) else {
-        return Resolution::Legacy;
+        return Resolution::Standard;
     };
+    if matches!(row.route, Route::World | Route::Viewer | Route::Modifier(_) | Route::Tween) {
+        return Resolution::Standard;
+    }
     if !row.accepts(command) || (row.route == Route::Overlay && !command.option.is_empty()) {
         return if command.param == super::Param::Remove && row.route != Route::OverlayAlpha {
             Resolution::UnsetRemoval
@@ -154,7 +211,7 @@ pub(super) fn resolve(command: &super::Command) -> Resolution {
         };
     }
     match row.route {
-        Route::Legacy => Resolution::Legacy,
+        Route::World | Route::Viewer | Route::Modifier(_) | Route::Tween => Resolution::Standard,
         Route::Version(kind) => Resolution::Version(kind),
         Route::Overlay => Resolution::Overlay,
         Route::OverlayAlpha => Resolution::OverlayAlpha,
@@ -166,123 +223,123 @@ pub(super) fn resolve(command: &super::Command) -> Resolution {
 /// RlvBehaviourProcessor and the toggles are ADDREM, RlvForceProcessor FORCE,
 /// RlvReplyProcessor REPLY).
 const ENTRIES: &[Row] = &[
-    legacy("acceptpermission", ADD),
-    legacy("accepttp", ADD | STRICT),
-    legacy("accepttprequest", ADD | STRICT),
-    legacy("addattach", ADD),
-    legacy("addoutfit", ADD),
-    legacy("allowidle", ADD | EXPERIMENTAL),
-    legacy("alwaysrun", ADD),
-    legacy("attachthis", ADD),
-    legacy("attachallthis", ADD),
-    legacy("attachthis_except", ADD),
-    legacy("attachallthis_except", ADD),
-    legacy("buy", ADD),
-    legacy("chatwhisper", ADD),
-    legacy("chatnormal", ADD),
-    legacy("chatshout", ADD),
-    legacy("detach", ADD),
-    legacy("detachthis", ADD),
-    legacy("detachallthis", ADD),
-    legacy("detachthis_except", ADD),
-    legacy("detachallthis_except", ADD),
-    legacy("edit", ADD),
-    legacy("editattach", ADD),
-    legacy("editobj", ADD),
-    legacy("editworld", ADD),
-    legacy("viewtransparent", ADD | EXPERIMENTAL),
-    legacy("viewwireframe", ADD | EXPERIMENTAL),
-    legacy("emote", ADD),
-    legacy("fartouch", ADD),
-    legacy("fly", ADD),
-    legacy("interact", ADD),
-    legacy("jump", ADD),
-    legacy("notify", ADD),
-    legacy("pay", ADD),
-    legacy("permissive", ADD),
-    legacy("recvchat", ADD | STRICT),
-    legacy("recvchatfrom", ADD | STRICT),
-    legacy("recvemote", ADD | STRICT),
-    legacy("recvemotefrom", ADD | STRICT),
-    legacy("recvim", ADD | STRICT),
-    legacy("recvimfrom", ADD | STRICT),
-    legacy("redirchat", ADD),
-    legacy("rediremote", ADD),
-    legacy("remattach", ADD),
-    legacy("remoutfit", ADD),
-    legacy("rez", ADD),
-    legacy("sendchannel", ADD | STRICT),
-    legacy("sendchannel_except", ADD | STRICT | EXPERIMENTAL),
-    legacy("sendchat", ADD),
-    legacy("sendim", ADD | STRICT),
-    legacy("sendimto", ADD | STRICT),
-    legacy("sendgesture", ADD | EXPERIMENTAL),
-    legacy("setdebug", ADD),
-    legacy("setenv", ADD),
-    legacy("setgroup", ADD),
-    legacy("share", ADD | STRICT),
-    legacy("sharedunwear", ADD),
-    legacy("sharedwear", ADD),
-    legacy("showhovertext", ADD),
-    legacy("showhovertextall", ADD),
-    legacy("showhovertexthud", ADD),
-    legacy("showhovertextworld", ADD),
-    legacy("showinv", ADD),
-    legacy("showloc", ADD),
-    legacy("showminimap", ADD),
-    legacy("shownames", ADD | STRICT),
-    legacy("shownametags", ADD | STRICT),
-    legacy("shownearby", ADD | EXPERIMENTAL),
-    legacy("showself", ADD | EXPERIMENTAL),
-    legacy("showselfhead", ADD | EXPERIMENTAL),
-    legacy("showworldmap", ADD),
-    legacy("sit", ADD),
-    legacy("sittp", ADD),
-    legacy("standtp", ADD),
-    legacy("startim", ADD | STRICT),
-    legacy("startimto", ADD | STRICT),
-    legacy("temprun", ADD),
-    legacy("touchall", ADD),
-    legacy("touchattach", ADD),
-    legacy("touchattachother", ADD),
-    legacy("touchattachself", ADD),
-    legacy("touchfar", ADD),
-    legacy("touchhud", ADD),
-    legacy("touchme", ADD),
-    legacy("touchthis", ADD),
-    legacy("touchworld", ADD),
-    legacy("tplm", ADD),
-    legacy("tploc", ADD),
-    legacy("tplocal", ADD | EXPERIMENTAL),
-    legacy("tplure", ADD | STRICT),
-    legacy("tprequest", ADD | STRICT),
-    legacy("unsharedunwear", ADD),
-    legacy("unsharedwear", ADD),
-    legacy("unsit", ADD),
-    legacy("viewnote", ADD),
-    legacy("viewscript", ADD),
-    legacy("viewtexture", ADD),
-    legacy("setcam", ADD),
-    legacy("setcam_avdist", ADD),
-    legacy("setcam_avdistmin", ADD | EXPERIMENTAL),
-    legacy("setcam_avdistmax", ADD | EXPERIMENTAL),
-    legacy("setcam_origindistmin", ADD | EXPERIMENTAL),
-    legacy("setcam_origindistmax", ADD | EXPERIMENTAL),
-    legacy("setcam_eyeoffset", ADD),
-    legacy("setcam_eyeoffsetscale", ADD),
-    legacy("setcam_focusoffset", ADD),
-    legacy("setcam_fovmin", ADD),
-    legacy("setcam_fovmax", ADD),
-    legacy("setcam_mouselook", ADD),
-    legacy("setcam_textures", ADD),
-    legacy("setcam_unlock", ADD),
-    legacy("camavdist", ADD),
-    legacy("camdistmin", ADD),
-    legacy("camdistmax", ADD),
-    legacy("camtextures", ADD),
-    legacy("camzoommin", ADD),
-    legacy("camzoommax", ADD),
-    legacy("camunlock", ADD),
+    world("acceptpermission", ADD),
+    world("accepttp", ADD | STRICT),
+    world("accepttprequest", ADD | STRICT),
+    world("addattach", ADD),
+    world("addoutfit", ADD),
+    world("allowidle", ADD | EXPERIMENTAL),
+    world("alwaysrun", ADD),
+    world("attachthis", ADD),
+    world("attachallthis", ADD),
+    world("attachthis_except", ADD),
+    world("attachallthis_except", ADD),
+    world("buy", ADD),
+    world("chatwhisper", ADD),
+    world("chatnormal", ADD),
+    world("chatshout", ADD),
+    world("detach", ADD),
+    world("detachthis", ADD),
+    world("detachallthis", ADD),
+    world("detachthis_except", ADD),
+    world("detachallthis_except", ADD),
+    world("edit", ADD),
+    world("editattach", ADD),
+    world("editobj", ADD),
+    world("editworld", ADD),
+    world("viewtransparent", ADD | EXPERIMENTAL),
+    world("viewwireframe", ADD | EXPERIMENTAL),
+    world("emote", ADD),
+    world("fartouch", ADD),
+    world("fly", ADD),
+    world("interact", ADD),
+    world("jump", ADD),
+    world("notify", ADD),
+    world("pay", ADD),
+    world("permissive", ADD),
+    world("recvchat", ADD | STRICT),
+    world("recvchatfrom", ADD | STRICT),
+    world("recvemote", ADD | STRICT),
+    world("recvemotefrom", ADD | STRICT),
+    world("recvim", ADD | STRICT),
+    world("recvimfrom", ADD | STRICT),
+    world("redirchat", ADD),
+    world("rediremote", ADD),
+    world("remattach", ADD),
+    world("remoutfit", ADD),
+    world("rez", ADD),
+    world("sendchannel", ADD | STRICT),
+    world("sendchannel_except", ADD | STRICT | EXPERIMENTAL),
+    world("sendchat", ADD),
+    world("sendim", ADD | STRICT),
+    world("sendimto", ADD | STRICT),
+    world("sendgesture", ADD | EXPERIMENTAL),
+    world("setdebug", ADD),
+    world("setenv", ADD),
+    world("setgroup", ADD),
+    world("share", ADD | STRICT),
+    world("sharedunwear", ADD),
+    world("sharedwear", ADD),
+    world("showhovertext", ADD),
+    world("showhovertextall", ADD),
+    world("showhovertexthud", ADD),
+    world("showhovertextworld", ADD),
+    world("showinv", ADD),
+    world("showloc", ADD),
+    world("showminimap", ADD),
+    world("shownames", ADD | STRICT),
+    world("shownametags", ADD | STRICT),
+    world("shownearby", ADD | EXPERIMENTAL),
+    world("showself", ADD | EXPERIMENTAL),
+    world("showselfhead", ADD | EXPERIMENTAL),
+    world("showworldmap", ADD),
+    world("sit", ADD),
+    world("sittp", ADD),
+    world("standtp", ADD),
+    world("startim", ADD | STRICT),
+    world("startimto", ADD | STRICT),
+    world("temprun", ADD),
+    world("touchall", ADD),
+    world("touchattach", ADD),
+    world("touchattachother", ADD),
+    world("touchattachself", ADD),
+    world("touchfar", ADD),
+    world("touchhud", ADD),
+    world("touchme", ADD),
+    world("touchthis", ADD),
+    world("touchworld", ADD),
+    world("tplm", ADD),
+    world("tploc", ADD),
+    world("tplocal", ADD | EXPERIMENTAL),
+    world("tplure", ADD | STRICT),
+    world("tprequest", ADD | STRICT),
+    world("unsharedunwear", ADD),
+    world("unsharedwear", ADD),
+    world("unsit", ADD),
+    world("viewnote", ADD),
+    world("viewscript", ADD),
+    world("viewtexture", ADD),
+    world("setcam", ADD),
+    world("setcam_avdist", ADD),
+    world("setcam_avdistmin", ADD | EXPERIMENTAL),
+    world("setcam_avdistmax", ADD | EXPERIMENTAL),
+    world("setcam_origindistmin", ADD | EXPERIMENTAL),
+    world("setcam_origindistmax", ADD | EXPERIMENTAL),
+    world("setcam_eyeoffset", ADD),
+    world("setcam_eyeoffsetscale", ADD),
+    world("setcam_focusoffset", ADD),
+    world("setcam_fovmin", ADD),
+    world("setcam_fovmax", ADD),
+    world("setcam_mouselook", ADD),
+    world("setcam_textures", ADD),
+    world("setcam_unlock", ADD),
+    world("camavdist", ADD),
+    world("camdistmin", ADD),
+    world("camdistmax", ADD),
+    world("camtextures", ADD),
+    world("camzoommin", ADD),
+    world("camzoommax", ADD),
+    world("camunlock", ADD),
     Row {
         name: "setoverlay",
         flags: ADD,
@@ -293,76 +350,80 @@ const ENTRIES: &[Row] = &[
         flags: FORCE,
         route: Route::OverlayAlpha,
     },
-    legacy("setoverlay_touch", ADD),
-    legacy("setoverlay_tween", FORCE),
-    legacy("setsphere", ADD),
-    legacy("attach", FORCE),
-    legacy("attachall", FORCE),
-    legacy("attachover", FORCE),
-    legacy("attachallover", FORCE),
-    legacy("attachthis", FORCE),
-    legacy("attachallthis", FORCE),
-    legacy("attachthisover", FORCE),
-    legacy("attachallthisover", FORCE),
-    legacy("detach", FORCE),
-    legacy("detachall", FORCE),
-    legacy("detachthis", FORCE),
-    legacy("detachallthis", FORCE),
-    legacy("remattach", FORCE),
-    legacy("remoutfit", FORCE),
-    legacy("addoutfit", FORCE),
-    legacy("addoutfitall", FORCE),
-    legacy("addoutfitover", FORCE),
-    legacy("addoutfitallover", FORCE),
-    legacy("addoutfitthis", FORCE),
-    legacy("addoutfitallthis", FORCE),
-    legacy("addoutfitthisover", FORCE),
-    legacy("addoutfitallthisover", FORCE),
-    legacy("attachoverorreplace", FORCE),
-    legacy("attachalloverorreplace", FORCE),
-    legacy("attachthisoverorreplace", FORCE),
-    legacy("attachallthisoverorreplace", FORCE),
-    legacy("adjustheight", FORCE),
-    legacy("detachme", FORCE),
-    legacy("fly", FORCE),
-    legacy("setcam_focus", FORCE | EXPERIMENTAL),
-    legacy("setcam_eyeoffset", FORCE),
-    legacy("setcam_eyeoffsetscale", FORCE),
-    legacy("setcam_focusoffset", FORCE),
-    legacy("setcam_fov", FORCE | EXPERIMENTAL),
-    legacy("setcam_mode", FORCE | EXPERIMENTAL),
-    legacy("setgroup", FORCE),
-    legacy("sit", FORCE),
-    legacy("sitground", FORCE),
-    legacy("tpto", FORCE),
-    legacy("unsit", FORCE),
-    legacy("findfolder", REPLY),
-    legacy("findfolders", REPLY),
-    legacy("getaddattachnames", REPLY | EXPERIMENTAL),
-    legacy("getaddoutfitnames", REPLY | EXPERIMENTAL),
-    legacy("getattach", REPLY),
-    legacy("getattachnames", REPLY | EXPERIMENTAL),
-    legacy("getcam_avdist", REPLY | EXPERIMENTAL),
-    legacy("getcam_avdistmin", REPLY | EXPERIMENTAL),
-    legacy("getcam_avdistmax", REPLY | EXPERIMENTAL),
-    legacy("getcam_fov", REPLY | EXPERIMENTAL),
-    legacy("getcam_fovmin", REPLY | EXPERIMENTAL),
-    legacy("getcam_fovmax", REPLY | EXPERIMENTAL),
-    legacy("getcam_textures", REPLY | EXPERIMENTAL),
-    legacy("getcommand", REPLY),
-    legacy("getgroup", REPLY),
-    legacy("getheightoffset", REPLY),
-    legacy("getinv", REPLY),
-    legacy("getinvworn", REPLY),
-    legacy("getoutfit", REPLY),
-    legacy("getoutfitnames", REPLY | EXPERIMENTAL),
-    legacy("getpath", REPLY),
-    legacy("getpathnew", REPLY),
-    legacy("getremattachnames", REPLY | EXPERIMENTAL),
-    legacy("getremoutfitnames", REPLY | EXPERIMENTAL),
-    legacy("getsitid", REPLY),
-    legacy("getstatus", REPLY),
-    legacy("getstatusall", REPLY),
+    world("setoverlay_touch", ADD),
+    Row {
+        name: "setoverlay_tween",
+        flags: FORCE,
+        route: Route::Tween,
+    },
+    world("setsphere", ADD),
+    world("attach", FORCE),
+    world("attachall", FORCE),
+    world("attachover", FORCE),
+    world("attachallover", FORCE),
+    world("attachthis", FORCE),
+    world("attachallthis", FORCE),
+    world("attachthisover", FORCE),
+    world("attachallthisover", FORCE),
+    world("detach", FORCE),
+    world("detachall", FORCE),
+    world("detachthis", FORCE),
+    world("detachallthis", FORCE),
+    world("remattach", FORCE),
+    world("remoutfit", FORCE),
+    world("addoutfit", FORCE),
+    world("addoutfitall", FORCE),
+    world("addoutfitover", FORCE),
+    world("addoutfitallover", FORCE),
+    world("addoutfitthis", FORCE),
+    world("addoutfitallthis", FORCE),
+    world("addoutfitthisover", FORCE),
+    world("addoutfitallthisover", FORCE),
+    world("attachoverorreplace", FORCE),
+    world("attachalloverorreplace", FORCE),
+    world("attachthisoverorreplace", FORCE),
+    world("attachallthisoverorreplace", FORCE),
+    viewer("adjustheight", FORCE),
+    world("detachme", FORCE),
+    world("fly", FORCE),
+    viewer("setcam_focus", FORCE | EXPERIMENTAL),
+    viewer("setcam_eyeoffset", FORCE),
+    viewer("setcam_eyeoffsetscale", FORCE),
+    viewer("setcam_focusoffset", FORCE),
+    viewer("setcam_fov", FORCE | EXPERIMENTAL),
+    viewer("setcam_mode", FORCE | EXPERIMENTAL),
+    world("setgroup", FORCE),
+    world("sit", FORCE),
+    world("sitground", FORCE),
+    world("tpto", FORCE),
+    world("unsit", FORCE),
+    world("findfolder", REPLY),
+    world("findfolders", REPLY),
+    world("getaddattachnames", REPLY | EXPERIMENTAL),
+    world("getaddoutfitnames", REPLY | EXPERIMENTAL),
+    world("getattach", REPLY),
+    world("getattachnames", REPLY | EXPERIMENTAL),
+    viewer("getcam_avdist", REPLY | EXPERIMENTAL),
+    viewer("getcam_avdistmin", REPLY | EXPERIMENTAL),
+    viewer("getcam_avdistmax", REPLY | EXPERIMENTAL),
+    viewer("getcam_fov", REPLY | EXPERIMENTAL),
+    viewer("getcam_fovmin", REPLY | EXPERIMENTAL),
+    viewer("getcam_fovmax", REPLY | EXPERIMENTAL),
+    viewer("getcam_textures", REPLY | EXPERIMENTAL),
+    world("getcommand", REPLY),
+    world("getgroup", REPLY),
+    viewer("getheightoffset", REPLY),
+    world("getinv", REPLY),
+    world("getinvworn", REPLY),
+    world("getoutfit", REPLY),
+    world("getoutfitnames", REPLY | EXPERIMENTAL),
+    world("getpath", REPLY),
+    world("getpathnew", REPLY),
+    world("getremattachnames", REPLY | EXPERIMENTAL),
+    world("getremoutfitnames", REPLY | EXPERIMENTAL),
+    world("getsitid", REPLY),
+    world("getstatus", REPLY),
+    world("getstatusall", REPLY),
     version("version", VersionKind::Life),
     version("versionnew", VersionKind::Love),
     version("versionnum", VersionKind::Numeric),
@@ -421,15 +482,27 @@ fn rlva_catalogue_rows_are_unambiguous() {
 }
 
 #[test]
-fn rlva_migrated_names_have_one_authority() {
-    assert!(!super::RESTRICTIONS.contains(&"setoverlay"));
-    assert!(!super::effects::MODIFIERS.contains(&"setoverlay_alpha"));
-    assert_eq!(route("setoverlay_tween"), Route::Legacy);
-    for row in ENTRIES {
-        if let Route::Version(_) = row.route {
-            assert!(!super::QUERIES.contains(&row.name));
-            assert!(!super::FORCES.contains(&row.name));
-            assert!(!super::RESTRICTIONS.contains(&row.name));
+fn rlva_catalogue_drives_all_forms_and_feature_gates() {
+    let mut seen = std::collections::HashSet::new();
+    for row in ENTRIES.iter().chain(EXTENSIONS) {
+        assert!(seen.insert((row.name, row.flags & (ADD | FORCE | REPLY))));
+        let indexed = handler(row.name).unwrap();
+        assert_eq!(indexed.flags & row.flags, row.flags);
+        if row.flags & (FORCE | REPLY) != 0 {
+            assert_eq!(indexed.route, row.route);
         }
+    }
+    assert_eq!(ENTRIES.iter().filter(|row| row.visible()).count(), 191);
+    assert_eq!(ENTRIES.iter().filter(|row| row.flags & STRICT != 0).count(), 19);
+    assert_eq!(ENTRIES.iter().filter(|row| row.flags & EXPERIMENTAL != 0).count(), 29);
+    assert!(queued("setrot", true));
+    assert!(queued("getdebug_unknown", false));
+    assert!(!queued("getdebug_", false));
+    assert!(!queued("setoverlay_tween", true));
+    assert_eq!(route("setoverlay_tween"), Route::Tween);
+    assert_eq!(route("setcam_eyeoffset"), Route::Viewer);
+    assert!(supports("setcam_eyeoffset", ADD));
+    for row in EXTENSIONS {
+        assert!(commands(row.name, 0, true).is_empty(), "{}", row.name);
     }
 }
