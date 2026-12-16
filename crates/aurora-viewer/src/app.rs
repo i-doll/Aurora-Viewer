@@ -12325,6 +12325,7 @@ impl App {
         aurora_render::frame_priority::apply();
         aurora_render::frame_priority::frame_thread_turn();
         self.world.anti_spam.configure(self.settings.anti_spam);
+        // Advance once even when the interface is hidden or a photo skips drawing it.
         self.update_rlva();
         if self.demo && self.frame_count == 700 && std::env::var_os("AURORA_DEMO_ANTI_SPAM").is_some() {
             for event in crate::demo::anti_spam::events(self.world.agent_id) {
@@ -20918,7 +20919,7 @@ impl App {
             self.world.parcel_env.saves.clear();
         }
         self.world.anti_spam.configure(self.settings.anti_spam);
-        self.update_rlva();
+        self.rlva_sync_settings();
         if let Some(change) = res.account
             && let Some(cmd) = self.world.change_user_info(change)
         {
