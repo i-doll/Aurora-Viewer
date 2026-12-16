@@ -74,7 +74,31 @@ pub enum DoubleClickRlva {
 /// (ParticleEditor::scriptInjectReturned, `NetCommand::Build` below).
 pub const PARTICLE_EDITOR: Uuid = Uuid::from_u128(0x726c_7661_7061_7274_6963_6c65_0000_0001);
 
+#[derive(Clone, Copy)]
+enum TeleportTarget {
+    Home,
+    Landmark,
+    Location,
+    Delta(Vec3),
+    Offer(Uuid),
+}
+
 impl World {
+    fn rlva_teleport_allowed(&self, target: TeleportTarget, actor: Uuid) -> bool {
+        if !self.rlva.enabled() {
+            return true;
+        }
+        let locked = |name| self.rlva.has_except(name, actor);
+        let seated = self.agent.is_sitting() && locked("unsit");
+        match target {
+            TeleportTarget::Home => !seated && !(locked("tplm") && locked("tploc")),
+            TeleportTarget::Landmark => !seated && !locked("tplm"),
+            TeleportTarget::Location => !seated && !locked("tploc"),
+            TeleportTarget::Delta(delta) => self.rlva_teleport_delta_allowed(delta, actor),
+            TeleportTarget::Offer(id) => self.rlva_answers_teleport_request(id) || self.rlva_can_offer_teleport(id),
+        }
+    }
+
     /// Resident and group payments follow RLV `@pay`; object purchases use
     /// the independent `@buy` restriction.
     pub fn rlva_can_pay(&self) -> bool {
@@ -279,7 +303,7 @@ impl World {
     /// distance (LLPanelPlaces::updateVerbs, LLTeleportHistoryPanel,
     /// FSFloaterPlaceDetails): no @tploc, and free to stand up.
     pub fn rlva_can_teleport_location(&self) -> bool {
-        !self.rlva.enabled() || (!self.rlva.has("tploc") && !(self.agent.is_sitting() && self.rlva.has("unsit")))
+        self.rlva_teleport_allowed(TeleportTarget::Location, Uuid::nil())
     }
 
     /// The Home buttons of the navigation bar and of the map
@@ -326,9 +350,7 @@ impl World {
                 kind: aurora_net::inventory::operations::NewItem::Landmark,
                 ..
             } => !r.has("showloc"),
-            NetCommand::OfferTeleport { to, .. } => to
-                .iter()
-                .all(|id| self.rlva_answers_teleport_request(*id) || self.rlva_can_offer_teleport(*id)),
+            NetCommand::OfferTeleport { to, .. } => to.iter().all(|id| self.rlva_teleport_allowed(TeleportTarget::Offer(*id), actor)),
             NetCommand::PickUpdate(pick) if r.has("showloc") => self
                 .profiles
                 .picks
@@ -390,19 +412,19 @@ impl World {
             NetCommand::LeaveGroup(group) => *group != self.groups.active || !blocked("setgroup"),
             // LLAgent::teleportViaLandmark: home stays allowed unless both
             // @tplm and @tploc restrict it
-            NetCommand::TeleportHome => !(blocked("tplm") && blocked("tploc")) && !(self.agent.is_sitting() && blocked("unsit")),
-            NetCommand::TeleportLandmark(_) => !blocked("tplm") && !(self.agent.is_sitting() && blocked("unsit")),
+            NetCommand::TeleportHome => self.rlva_teleport_allowed(TeleportTarget::Home, actor),
+            NetCommand::TeleportLandmark(_) => self.rlva_teleport_allowed(TeleportTarget::Landmark, actor),
             NetCommand::TeleportTo { handle, position, .. } => {
                 if r.stand_return == Some((*handle, *position)) {
                     return true;
                 }
                 let Some(main) = self.main_region else {
-                    return !blocked("tploc") && !(self.agent.is_sitting() && blocked("unsit"));
+                    return self.rlva_teleport_allowed(TeleportTarget::Location, actor);
                 };
                 let (x, y) = aurora_net::handle_to_origin(*handle);
                 let (ox, oy) = aurora_net::handle_to_origin(main);
                 let shift = Vec3::new((x as f64 - ox as f64) as f32, (y as f64 - oy as f64) as f32, 0.0);
-                self.rlva_teleport_delta_allowed(*position + shift - self.agent.position, actor)
+                self.rlva_teleport_allowed(TeleportTarget::Delta(*position + shift - self.agent.position), actor)
             }
             NetCommand::TeleportToRegion { name, position, .. } => {
                 let handle = self
