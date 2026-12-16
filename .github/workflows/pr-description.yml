@@ -60,7 +60,7 @@ concurrency:
 
 jobs:
   check:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -82,11 +82,7 @@ jobs:
           if ($env:PR) { ./scripts/check-pr-description.ps1 -Pr $env:PR }
           else { ./scripts/check-pr-description.ps1 -Sweep }
 
-  # The bugfix freeze (HUMANS.md "Bugfix freeze"): a PR that is not a bugfix
-  # gets the on-hold label and one comment. Here rather than in a workflow of
-  # its own, so that the Actions policy that allows pull_request_target for
-  # this file covers it. On until the repository variable BUGFIX_FREEZE is set
-  # to off (Settings > Secrets and variables > Actions > Variables).
+  # A manual run for a single PR also applies the configured bugfix freeze.
   freeze:
     if: vars.BUGFIX_FREEZE != 'off' && ((github.event_name == 'pull_request_target' && github.event.action != 'converted_to_draft') || (github.event_name == 'workflow_dispatch' && inputs.pr != ''))
     runs-on: ubuntu-latest

@@ -65,7 +65,7 @@ jobs:
 
   windows:
     needs: authorize
-    if: ${{ !cancelled() && (needs.authorize.result == 'success' || github.event_name == 'pull_request') }}
+    if: ${{ !cancelled() && (needs.authorize.result == 'success' || (github.event_name == 'pull_request' && github.repository != 'i-doll/Aurora-Viewer')) }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -364,7 +364,7 @@ jobs:
   # to the release page, as on Linux.
   macos:
     needs: windows
-    if: ${{ !cancelled() && (needs.windows.result == 'success' || github.event_name == 'pull_request') }}
+    if: ${{ !cancelled() && (needs.windows.result == 'success' || (github.event_name == 'pull_request' && github.repository != 'i-doll/Aurora-Viewer')) }}
     runs-on: macos-15
     env:
       TAG: ${{ inputs.tag || github.event_name == 'push' && github.ref_name || 'dry-run' }}

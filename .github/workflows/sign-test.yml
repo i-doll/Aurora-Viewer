@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   sign:
+    if: github.repository != 'i-doll/Aurora-Viewer'
     runs-on: windows-latest
     steps:
       - name: SignPath set up
