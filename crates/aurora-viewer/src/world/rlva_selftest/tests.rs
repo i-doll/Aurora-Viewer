@@ -222,7 +222,6 @@ impl Host {
 
     /// What `App::update_rlva` does each frame, for what the cases need.
     fn rlva(&mut self) {
-        use crate::world::rlva::Param;
         let now = self.now;
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.late).into_iter().partition(|(at, _)| *at <= now);
         self.late = later;
@@ -241,14 +240,13 @@ impl Host {
         self.world.rlva_movement_tick();
         let commands = self.world.rlva_pending();
         for (actor, c) in std::mem::take(&mut self.world.rlva.viewer) {
-            if self.world.rlva.drain_version(actor, &c) {
-                continue;
-            }
-            if let Param::Reply(channel) = c.param
-                && let Some(text) = self.world.rlva.camera_reply(&c, 5.0, 0.8)
-            {
-                self.world.rlva.reply(channel, &c.behaviour, text);
-            }
+            let facts = crate::world::rlva::ViewerFacts {
+                aspect: 1.6,
+                distance: 5.0,
+                fov: 0.8,
+                pelvis: 1.0,
+            };
+            self.world.rlva_viewer_step(actor, &c, facts);
         }
         if !self.world.rlva.appearance_busy && self.outfit.is_none() && !self.world.rlva.appearance.is_empty() {
             let (actor, action) = self.world.rlva.appearance.remove(0);
@@ -1232,4 +1230,26 @@ fn rlva_version_viewer_order_and_issuer() {
         assert_eq!(host.replies.len(), 65_536);
         assert_eq!(host.replies.last(), Some(&expected[0]));
     }
+}
+
+#[test]
+fn rlva_viewer_local_writes_precede_reads_in_one_tick() {
+    use crate::world::rlva::Command;
+    let mut host = Host::new();
+    let actor = Uuid::from_u128(101);
+    for text in [
+        "setdebug_renderresolutiondivisor:3=force",
+        "getdebug_renderresolutiondivisor=21",
+        "getcam_avdist=22",
+        "getdebug_aspectratio=23",
+        "versionnum=24",
+    ] {
+        host.world.rlva.viewer.push((actor, Command::parse(text).unwrap()));
+    }
+    host.now += Duration::from_millis(50);
+    host.rlva();
+    assert_eq!(
+        host.replies,
+        [(21, "3".into()), (22, "5.000".into()), (23, "1.600".into()), (24, "3040300".into())]
+    );
 }

@@ -1215,96 +1215,38 @@ impl App {
     }
 
     fn rlva_camera_commands(&mut self) {
-        use crate::world::rlva::{
-            Param,
-            camera::{FocusRequest, FocusTarget},
-        };
+        use crate::world::rlva::camera::{FocusRequest, FocusTarget};
         for (actor, c) in std::mem::take(&mut self.world.rlva.viewer) {
-            if self.world.rlva.drain_version(actor, &c) {
-                continue;
-            }
-            // @getstatus* and @getcommand queued behind these to
-            // keep the replies in order, with the rules they were received
-            // under
-            if let Param::Reply(channel) = c.param {
-                let text = self.world.rlva.inline_at_receipt(actor, &c);
-                if let Some(text) = text {
-                    self.world.rlva.reply(channel, &c.behaviour, text);
-                    continue;
-                }
-            }
-            if c.behaviour.starts_with("getdebug_") {
-                if let Param::Reply(channel) = c.param {
-                    let text = match c.behaviour.as_str() {
-                        "getdebug_avatarsex" => self.world.rlva.pseudo_sex.as_deref().map_or_else(
-                            || {
-                                self.world
-                                    .visual_params(&self.world.agent_id)
-                                    .map(|values| {
-                                        u8::from(self.world.avatar_lib.shape_params.weights(values).get(&80).copied().unwrap_or(0.0) > 0.5)
-                                            .to_string()
-                                    })
-                                    .unwrap_or_default()
-                            },
-                            str::to_owned,
-                        ),
-                        "getdebug_aspectratio" => {
-                            let rect = self.egui_ctx.content_rect();
-                            format!("{:.3}", rect.width() / rect.height().max(1.0))
-                        }
-                        "getdebug_renderresolutiondivisor" => self.world.rlva.resolution_divisor.unwrap_or(1).to_string(),
-                        "getdebug_windlightuseatmosshaders" => "1".to_owned(),
-                        "getdebug_restrainedloveforbidgivetorlv" => u8::from(!self.settings.rlva.allow_shared_offers).to_string(),
-                        "getdebug_restrainedlovenosetenv" => u8::from(!self.settings.rlva.allow_environment_locks).to_string(),
-                        _ => String::new(),
-                    };
-                    self.world.rlva.reply(channel, &c.behaviour, text);
-                }
-                continue;
-            }
-            if self.world.rlva.debug_force(actor, &c) {
-                continue;
-            }
-            if c.behaviour == "getheightoffset" {
-                if let Param::Reply(channel) = c.param {
-                    // an option fails the query, which still answers, with
-                    // nothing (RlvReplyHandler<RLV_BHVR_GETHEIGHTOFFSET>)
-                    let text = if c.option.is_empty() {
-                        format!("{:.2}", self.world.hover_height.value() * 100.0)
-                    } else {
-                        String::new()
-                    };
-                    self.world.rlva.reply(channel, &c.behaviour, text);
-                }
-                continue;
-            }
-            if c.behaviour == "adjustheight" {
-                if self.world.hover_height_available()
-                    && let Some(pelvis_to_foot) = self
+            use crate::world::rlva::{ViewerFacts, ViewerStep};
+            let rect = self.egui_ctx.content_rect();
+            let facts = ViewerFacts {
+                aspect: rect.width() / rect.height().max(1.0),
+                distance: self.camera.position.distance(self.world.agent.position),
+                fov: if c.behaviour == "getcam_fov" {
+                    self.world.rlva.camera_settings(&self.settings.camera, self.camera_aspect()).fov
+                } else {
+                    0.0
+                },
+                pelvis: if c.behaviour == "adjustheight" {
+                    let Some(height) = self
                         .scene
                         .pelvis_to_foot(&self.world.agent_id)
                         .or_else(|| shape_pelvis_to_foot(&self.world))
-                    && let Some(height) = crate::world::rlva::camera::height_offset(&c.option, pelvis_to_foot)
-                {
+                    else {
+                        continue;
+                    };
+                    height
+                } else {
+                    0.0
+                },
+            };
+            match self.world.rlva_viewer_step(actor, &c, facts) {
+                ViewerStep::Handled => continue,
+                ViewerStep::HeightChanged => {
                     self.settings.auto_hover_height = false;
-                    self.world.hover_height.preview(height);
-                    self.world.hover_height.commit();
+                    continue;
                 }
-                continue;
-            }
-            if let Param::Reply(channel) = c.param {
-                let fov = self.world.rlva.camera_settings(&self.settings.camera, self.camera_aspect()).fov;
-                if let Some(reply) = self
-                    .world
-                    .rlva
-                    .camera_reply(&c, self.camera.position.distance(self.world.agent.position), fov)
-                {
-                    self.world.rlva.reply(channel, &c.behaviour, reply);
-                }
-                continue;
-            }
-            if self.world.rlva.camera_force(actor, &c) {
-                continue;
+                ViewerStep::Camera => {}
             }
             match c.behaviour.as_str() {
                 "setcam_mode" => {

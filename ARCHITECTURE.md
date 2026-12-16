@@ -2112,8 +2112,10 @@ The simulator's llOpenFloater ("URLFloater" GenericMessage) is read by
 like any other web link (`open_web_link`: refused schemes, link question,
 browser choice), never with more trust.
 `app/rlva.rs` owns the viewer batch and executes each native action before
-advancing to the next command. `world/rlva/viewer_drain.rs` resolves version
-queries by catalogue entry and issuer, then publishes the reply.
+advancing to the next command. `world/rlva/viewer_drain.rs` handles one
+item for both App and offline tests, using camera and height values sampled
+for that item. The frame loop advances RLVa once even with the UI hidden.
+Drawing Preferences only refreshes settings.
 Camera constraints
 also cover the free camera; HUD text and avatar tags are filtered at drawing.
 Disabling clears rules, queued commands and temporary camera values. No
