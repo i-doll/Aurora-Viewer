@@ -2945,7 +2945,7 @@ fn rlva_environment_forces_respect_other_objects_at_receipt_and_at_dispatch() {
     say(&mut world, A, "@setenv=y");
     say(&mut world, B, "@setenv_preset:midday=force");
     world.rlva_pending();
-    assert!(world.rlva.environment_request.is_some());
+    assert!(world.rlva.environment_request.current().is_some());
     say(&mut world, B, "@setenv_daytime:-1=force");
     assert!(!world.rlva.pending.is_empty());
     world.reset();
@@ -2957,7 +2957,7 @@ fn rlva_environment_forces_respect_other_objects_at_receipt_and_at_dispatch() {
         "the previous session's reset cannot clear a new local choice"
     );
     assert!(!world.eep.rlva_locked && world.rlva.environment.is_none());
-    assert!(world.rlva.environment_request.is_none());
+    assert!(world.rlva.environment_request.current().is_none());
 }
 
 /// An attachment on the demo avatar, with its inventory item.

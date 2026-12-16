@@ -348,7 +348,7 @@ impl World {
         // command came, the user's ENV_LOCAL otherwise
         let locked = command.environment_locked;
         if set && matches!(name, "asset" | "preset" | "daycycle") {
-            self.rlva.environment_request = Some((source, command.clone()));
+            self.rlva.environment_request.start(source, command.clone());
             return true;
         }
         if name == "daytime" {
@@ -487,7 +487,7 @@ impl super::Rlva {
         self.environment_water = None;
         self.environment_day = None;
         self.environment_day_sky_fixed = false;
-        self.environment_request = None;
+        self.environment_request.clear();
     }
 }
 
