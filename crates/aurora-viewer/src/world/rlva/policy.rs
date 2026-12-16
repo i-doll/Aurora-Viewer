@@ -731,7 +731,7 @@ impl World {
             && self.rlva.viewer.is_empty()
             && let Some(text) = self.rlva.inline_reply(source, &c)
         {
-            self.rlva.reply(channel, &c.behaviour, text);
+            self.rlva.publish_inline(channel, &c.behaviour, text);
             return true;
         }
         if c.behaviour.starts_with("getcam_")

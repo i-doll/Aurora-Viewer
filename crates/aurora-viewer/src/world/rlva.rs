@@ -71,6 +71,7 @@ pub(crate) mod numeric;
 pub mod offers;
 pub(crate) mod policy;
 pub use policy::DoubleClickRlva;
+mod operation;
 pub mod preferences;
 pub mod privacy;
 mod relative;
@@ -289,7 +290,6 @@ pub const RESTRICTIONS: &[&str] = &[
     "camtextures",
     "showself",
     "showselfhead",
-    "setoverlay",
     "setoverlay_touch",
     "acceptpermission",
     "accepttp",
@@ -1212,7 +1212,18 @@ impl Rlva {
         {
             return Outcome::Rejected;
         }
-        if effects::MODIFIERS.contains(&c.behaviour.as_str()) {
+        use dictionary::Resolution;
+        let resolved = dictionary::resolve(&c);
+        match resolved {
+            Resolution::UnsetRemoval => return Outcome::Unset,
+            Resolution::Invalid => return Outcome::Rejected,
+            Resolution::OverlayAlpha => {
+                let decision = self.decide_alpha(source, &c.option, std::time::Instant::now());
+                return self.execute(decision, &c.behaviour);
+            }
+            Resolution::Legacy | Resolution::Overlay | Resolution::Version(_) => {}
+        }
+        if matches!(resolved, Resolution::Legacy) && effects::MODIFIERS.contains(&c.behaviour.as_str()) {
             // RlvBehaviourInfo::processModifier (rlvhelper.cpp): a modifier
             // of a behaviour its object does not hold fails
             // (RLV_RET_FAILED_UNHELDBEHAVIOUR); another rule is not enough,
@@ -1250,7 +1261,9 @@ impl Rlva {
                 {
                     return Outcome::Rejected;
                 }
-                if !RESTRICTIONS.contains(&c.behaviour.as_str()) || (c.strict && !supports_strict(&c.behaviour)) || !valid_option(&c) {
+                if matches!(resolved, Resolution::Legacy)
+                    && (!RESTRICTIONS.contains(&c.behaviour.as_str()) || (c.strict && !supports_strict(&c.behaviour)) || !valid_option(&c))
+                {
                     // RlvHandler::processCommand: a removal of what the
                     // object does not hold is RLV_RET_SUCCESS_UNSET, whatever
                     // it names
@@ -1338,7 +1351,7 @@ impl Rlva {
             Param::Reply(channel)
                 if ((channel > 0 && channel != i32::MAX) || (channel == 0 && self.diagnostics.console_source == Some(source)))
                     && !c.strict
-                    && (dictionary::version_kind(&c.behaviour).is_some()
+                    && (matches!(resolved, Resolution::Version(_))
                         || QUERIES.contains(&c.behaviour.as_str())
                         || environment::supports(&c.behaviour, false)
                         || (c.behaviour.starts_with("getdebug_") && c.behaviour.len() > "getdebug_".len())) =>
@@ -1347,12 +1360,16 @@ impl Rlva {
                 // so a script reading one channel gets the replies in order:
                 // one answered here waits behind the queued ones.
                 let reply = if self.pending.is_empty() && self.viewer.is_empty() {
-                    self.inline_reply(source, &c)
+                    if let Resolution::Version(kind) = resolved {
+                        self.version.answer(source, kind, &c)
+                    } else {
+                        self.inline_reply(source, &c)
+                    }
                 } else {
                     None
                 };
                 if let Some(text) = reply {
-                    self.reply(channel, &c.behaviour, text);
+                    self.publish_inline(channel, &c.behaviour, text);
                 } else if self.pending.len() < MAX_QUEUED {
                     let received = self.received();
                     self.pending.push((source, Command { received, ..c }));
