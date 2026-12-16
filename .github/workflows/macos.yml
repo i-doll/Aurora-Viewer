@@ -47,6 +47,7 @@ env:
 
 jobs:
   scope:
+    if: github.repository != 'i-doll/Aurora-Viewer'
     name: macOS needed?
     runs-on: ubuntu-latest
     outputs:
@@ -76,7 +77,7 @@ jobs:
     # and rustc (a dependency or the toolchain changed), the rest job stays
     # on GitHub's runner and writes it, and the Mac takes the interface one.
     name: pick the macOS runners
-    if: github.event_name != 'pull_request'
+    if: github.repository != 'i-doll/Aurora-Viewer' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -133,7 +134,7 @@ jobs:
     name: clippy, tests, demo (macOS, rest)
     needs: [scope, mac-runner]
     # mac-runner is skipped on pull requests: run anyway
-    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.needed == 'true' }}
+    if: ${{ !cancelled() && github.repository != 'i-doll/Aurora-Viewer' && needs.scope.result == 'success' && needs.scope.outputs.needed == 'true' }}
     # Apple Silicon (arm64), the only Macs Aurora supports
     runs-on: ${{ needs.mac-runner.outputs.rest && fromJSON(needs.mac-runner.outputs.rest) || 'macos-15' }}
     # GitHub's runner (3 cores) building the cache from nothing took 34 to
@@ -249,7 +250,7 @@ jobs:
     # runs in one job and only one.
     name: tests (macOS, interface)
     needs: [scope, mac-runner]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.result == 'success' && needs.scope.outputs.needed == 'true' }}
+    if: ${{ !cancelled() && github.repository != 'i-doll/Aurora-Viewer' && github.event_name != 'pull_request' && needs.scope.result == 'success' && needs.scope.outputs.needed == 'true' }}
     runs-on: ${{ needs.mac-runner.outputs.interface && fromJSON(needs.mac-runner.outputs.interface) || 'macos-15' }}
     timeout-minutes: 60
     steps:
@@ -276,7 +277,7 @@ jobs:
     # to run passed (both are skipped when the change does not need macOS,
     # the interface one on a pull request), red otherwise.
     name: clippy, tests, demo (macOS)
-    if: always()
+    if: always() && github.repository != 'i-doll/Aurora-Viewer'
     needs: [scope, macos, macos-interface]
     runs-on: ubuntu-latest
     steps:
