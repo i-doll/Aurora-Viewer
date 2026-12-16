@@ -52,6 +52,8 @@ pub struct Watchdog {
     pub deny_locked_replacement: bool,
     pub known: BTreeMap<Uuid, Attachment>,
     pub sources: BTreeMap<Uuid, Uuid>,
+    // Inventory IDs survive a re-wear. Detach belongs to a specific root UUID.
+    pub(super) issuer_roots: BTreeMap<Uuid, Uuid>,
     pub pending: BTreeMap<Uuid, Reattach>,
     pub rejected: BTreeSet<Uuid>,
     pub wears: BTreeMap<Uuid, Wear>,
