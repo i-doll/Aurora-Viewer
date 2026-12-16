@@ -278,235 +278,6 @@ const MAX_QUEUED: usize = 65_536;
 /// cannot be in a behaviour read from chat, which is split on commas.
 const NOTICE: &str = "notify,queued";
 
-/// Commands listed here have a consumer. Do not advertise unfinished handlers
-/// through @getcommand: scripts use it to decide whether a feature is safe.
-pub const RESTRICTIONS: &[&str] = &[
-    "showloc",
-    "shownames",
-    "shownearby",
-    "setsphere",
-    "setcam_avdist",
-    "setcam_textures",
-    "camavdist",
-    "camtextures",
-    "showself",
-    "showselfhead",
-    "setoverlay_touch",
-    "acceptpermission",
-    "accepttp",
-    "accepttprequest",
-    "allowidle",
-    "notify",
-    "tplure",
-    "tprequest",
-    "edit",
-    "editobj",
-    "editattach",
-    "editworld",
-    "viewtransparent",
-    "viewwireframe",
-    "viewnote",
-    "viewscript",
-    "viewtexture",
-    "setenv",
-    "setdebug",
-    "attachthis",
-    "attachallthis",
-    "attachthis_except",
-    "attachallthis_except",
-    "detachthis",
-    "detachallthis",
-    "detachthis_except",
-    "detachallthis_except",
-    "shownametags",
-    "showhovertext",
-    "showhovertextall",
-    "showhovertexthud",
-    "showhovertextworld",
-    "share",
-    "sendgesture",
-    "setcam",
-    "setcam_avdistmin",
-    "setcam_avdistmax",
-    "setcam_origindistmin",
-    "setcam_origindistmax",
-    "setcam_eyeoffset",
-    "setcam_eyeoffsetscale",
-    "setcam_focusoffset",
-    "setcam_fovmin",
-    "setcam_fovmax",
-    "setcam_mouselook",
-    "setcam_unlock",
-    "camdistmin",
-    "camdistmax",
-    "camzoommin",
-    "camzoommax",
-    "camunlock",
-    "touchfar",
-    "addattach",
-    "remattach",
-    "detach",
-    "addoutfit",
-    "remoutfit",
-    "sharedwear",
-    "sharedunwear",
-    "unsharedwear",
-    "unsharedunwear",
-    "touchall",
-    "touchworld",
-    "touchattach",
-    "touchattachself",
-    "touchattachother",
-    "touchhud",
-    "touchthis",
-    "touchme",
-    "interact",
-    "fartouch",
-    "sittp",
-    "alwaysrun",
-    "buy",
-    "chatnormal",
-    "chatshout",
-    "chatwhisper",
-    "emote",
-    "fly",
-    "jump",
-    "pay",
-    "permissive",
-    "recvchat",
-    "recvchatfrom",
-    "recvemote",
-    "recvemotefrom",
-    "recvim",
-    "recvimfrom",
-    "redirchat",
-    "rediremote",
-    "rez",
-    "sendchannel",
-    "sendchannel_except",
-    "sendchat",
-    "sendim",
-    "sendimto",
-    "setgroup",
-    "showinv",
-    "showminimap",
-    "showworldmap",
-    "sit",
-    "standtp",
-    "startim",
-    "startimto",
-    "temprun",
-    "tplm",
-    "tploc",
-    "tplocal",
-    "unsit",
-];
-pub const FORCES: &[&str] = &[
-    "setdebug_renderresolutiondivisor",
-    "setdebug_avatarsex",
-    "adjustheight",
-    "setcam_eyeoffset",
-    "setcam_eyeoffsetscale",
-    "setcam_focusoffset",
-    "setcam_fov",
-    "setcam_focus",
-    "setcam_mode",
-    "attach",
-    "attachover",
-    "attachall",
-    "attachallover",
-    "attachoverorreplace",
-    "attachalloverorreplace",
-    "attachthis",
-    "attachallthis",
-    "attachthisover",
-    "attachallthisover",
-    "attachthisoverorreplace",
-    "attachallthisoverorreplace",
-    "addoutfit",
-    "addoutfitover",
-    "addoutfitall",
-    "addoutfitallover",
-    "addoutfitthis",
-    "addoutfitallthis",
-    "addoutfitthisover",
-    "addoutfitallthisover",
-    "detachthis",
-    "detachallthis",
-    "detach",
-    "detachall",
-    "detachme",
-    "remattach",
-    "remoutfit",
-    "fly",
-    "setgroup",
-    "setrot",
-    "sit",
-    "sitground",
-    "tpto",
-    "unsit",
-];
-pub const QUERIES: &[&str] = &[
-    "getcam_textures",
-    "getdebug_avatarsex",
-    "getdebug_aspectratio",
-    "getdebug_renderresolutiondivisor",
-    "getdebug_restrainedloveforbidgivetorlv",
-    "getdebug_restrainedlovenosetenv",
-    "getdebug_windlightuseatmosshaders",
-    "getcam_avdist",
-    "getheightoffset",
-    "getcam_avdistmin",
-    "getcam_avdistmax",
-    "getcam_fov",
-    "getcam_fovmin",
-    "getcam_fovmax",
-    "getinv",
-    "getinvworn",
-    "findfolder",
-    "findfolders",
-    "getattach",
-    "getattachnames",
-    "getaddattachnames",
-    "getremattachnames",
-    "getoutfit",
-    "getoutfitnames",
-    "getaddoutfitnames",
-    "getremoutfitnames",
-    "getpath",
-    "getpathnew",
-    "getcommand",
-    "getgroup",
-    "getsitid",
-    "getstatus",
-    "getstatusall",
-];
-
-fn supports_strict(name: &str) -> bool {
-    matches!(
-        name,
-        "recvchat"
-            | "recvchatfrom"
-            | "recvemote"
-            | "recvemotefrom"
-            | "recvim"
-            | "recvimfrom"
-            | "sendim"
-            | "sendimto"
-            | "startim"
-            | "startimto"
-            | "sendchannel"
-            | "sendchannel_except"
-            | "share"
-            | "accepttp"
-            | "accepttprequest"
-            | "tplure"
-            | "tprequest"
-            | "shownametags"
-            | "shownames"
-    )
-}
-
 fn canonical(name: &str) -> &str {
     match name {
         "camdistmin" => "setcam_avdistmin",
@@ -1197,42 +968,28 @@ impl Rlva {
                     Err(reason) => (Outcome::Rejected, Some(reason)),
                 };
             }
-            if c.behaviour == "setoverlay_tween" {
+            if dictionary::route(&c.behaviour) == dictionary::Route::Tween {
                 return match self.visuals.tween(source, &c.option, now()) {
                     Ok(()) => (Outcome::Processed, None),
                     Err(reason) => (Outcome::Rejected, Some(reason)),
                 };
             }
         }
-        let failure = self.failure(source, Some(&c));
-        (self.process_legacy(source, c), failure)
-    }
-
-    fn process_legacy(&mut self, source: Uuid, c: Command) -> diagnostics::Outcome {
-        use diagnostics::Outcome;
         if self.refused(source, &c)
             || (!self.preferences.command_available(&c.behaviour) && !matches!(c.param, Param::Remove | Param::Clear))
         {
-            return Outcome::Rejected;
+            return (Outcome::Rejected, self.failure(source, Some(&c)));
         }
         use dictionary::Resolution;
         let resolved = dictionary::resolve(&c);
         match resolved {
-            Resolution::UnsetRemoval => return Outcome::Unset,
-            Resolution::Invalid => return Outcome::Rejected,
-            Resolution::OverlayAlpha => return Outcome::Rejected,
-            Resolution::Legacy | Resolution::Overlay | Resolution::Version(_) => {}
+            Resolution::UnsetRemoval => return (Outcome::Unset, None),
+            Resolution::Invalid => return (Outcome::Rejected, self.failure(source, Some(&c))),
+            Resolution::OverlayAlpha => return (Outcome::Rejected, self.failure(source, Some(&c))),
+            Resolution::Standard | Resolution::Overlay | Resolution::Version(_) => {}
         }
-        if matches!(resolved, Resolution::Legacy) && effects::MODIFIERS.contains(&c.behaviour.as_str()) {
-            // RlvBehaviourInfo::processModifier (rlvhelper.cpp): a modifier
-            // of a behaviour its object does not hold fails
-            // (RLV_RET_FAILED_UNHELDBEHAVIOUR); another rule is not enough,
-            // or a later @setoverlay=n would start from values set before it.
-            let base = if c.behaviour.starts_with("setoverlay_") {
-                "setoverlay"
-            } else {
-                "setsphere"
-            };
+        if let dictionary::Route::Modifier(base) = dictionary::route(&c.behaviour) {
+            // Only the issuing object's own base can authorise a modifier.
             let held = self
                 .view()
                 .rules
@@ -1240,9 +997,9 @@ impl Rlva {
                 .is_some_and(|rs| rs.iter().any(|r| r.behaviour == base && r.option.is_empty()));
             if c.param == Param::Force && !c.strict && held {
                 self.visuals.command(source, &c, std::time::Instant::now());
-                return Outcome::Processed;
+                return (Outcome::Processed, None);
             }
-            return Outcome::Rejected;
+            return (Outcome::Rejected, self.failure(source, Some(&c)));
         }
         let mut outcome = Outcome::Processed;
         let was_environment_locked = self.has("setenv");
@@ -1254,24 +1011,26 @@ impl Rlva {
                     && self.visuals.sphere_order.len() >= 6
                     && !self.visuals.sphere_order.contains(&source)
                 {
-                    return Outcome::Rejected;
+                    return (Outcome::Rejected, self.failure(source, Some(&c)));
                 }
                 if c.param == Param::Add
                     && matches!(c.behaviour.as_str(), "setcam" | "setenv" | "setdebug")
                     && self.has_except(&c.behaviour, source)
                 {
-                    return Outcome::Rejected;
+                    return (Outcome::Rejected, self.failure(source, Some(&c)));
                 }
-                if matches!(resolved, Resolution::Legacy)
-                    && (!RESTRICTIONS.contains(&c.behaviour.as_str()) || (c.strict && !supports_strict(&c.behaviour)) || !valid_option(&c))
+                if matches!(resolved, Resolution::Standard)
+                    && (!dictionary::supports(&c.behaviour, dictionary::ADD)
+                        || (c.strict && !dictionary::strict(&c.behaviour))
+                        || !valid_option(&c))
                 {
                     // RlvHandler::processCommand: a removal of what the
                     // object does not hold is RLV_RET_SUCCESS_UNSET, whatever
                     // it names
                     return if c.param == Param::Remove {
-                        Outcome::Unset
+                        (Outcome::Unset, None)
                     } else {
-                        Outcome::Rejected
+                        (Outcome::Rejected, self.failure(source, Some(&c)))
                     };
                 }
                 let rule = Rule::from(&c);
@@ -1292,15 +1051,11 @@ impl Rlva {
                     self.lookups.remove(&source);
                 }
             }
-            Param::Force
-                if !c.strict
-                    && (FORCES.contains(&c.behaviour.as_str()) || environment::supports(&c.behaviour, true))
-                    && self.pending.len() < MAX_QUEUED =>
-            {
+            Param::Force if !c.strict && dictionary::queued(&c.behaviour, true) && self.pending.len() < MAX_QUEUED => {
                 // A foreign environment lock refuses the force when received.
                 // Releasing it before the queue drains must not revive that command.
                 if was_environment_locked && c.behaviour.starts_with("setenv_") && self.has_except("setenv", source) {
-                    return Outcome::Rejected;
+                    return (Outcome::Rejected, self.failure(source, Some(&c)));
                 }
                 let received = self.received();
                 self.pending.push((
@@ -1316,10 +1071,7 @@ impl Rlva {
             Param::Reply(channel)
                 if ((channel > 0 && channel != i32::MAX) || (channel == 0 && self.diagnostics.console_source == Some(source)))
                     && !c.strict
-                    && (matches!(resolved, Resolution::Version(_))
-                        || QUERIES.contains(&c.behaviour.as_str())
-                        || environment::supports(&c.behaviour, false)
-                        || (c.behaviour.starts_with("getdebug_") && c.behaviour.len() > "getdebug_".len())) =>
+                    && dictionary::queued(&c.behaviour, false) =>
             {
                 // RlvHandler::processCommand answers every query as it comes,
                 // so a script reading one channel gets the replies in order:
@@ -1340,10 +1092,10 @@ impl Rlva {
                     self.pending.push((source, Command { received, ..c }));
                     outcome = Outcome::Queued;
                 } else {
-                    outcome = Outcome::Rejected;
+                    return (Outcome::Rejected, self.failure(source, Some(&c)));
                 }
             }
-            _ => outcome = Outcome::Rejected,
+            _ => return (Outcome::Rejected, self.failure(source, Some(&c))),
         }
         if was_environment_locked && !self.has("setenv") {
             self.clear_environment();
@@ -1359,7 +1111,7 @@ impl Rlva {
                 .is_some_and(|rs| rs.iter().any(|r| r.behaviour == name && r.option.is_empty()));
             self.visuals.activate(source, name, active);
         }
-        outcome
+        (outcome, None)
     }
 
     /// The queries answered from RLVa's own state: @version*, @getstatus*
@@ -1460,7 +1212,7 @@ impl Rlva {
         }
         let all_issuers = self.has("permissive");
         let strict = self.has(behaviour)
-            && supports_strict(behaviour)
+            && dictionary::strict(behaviour)
             && (all_issuers
                 || self
                     .view()
