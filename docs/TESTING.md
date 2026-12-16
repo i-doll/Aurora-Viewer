@@ -9892,10 +9892,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 - **`AURORA_DEMO_RLVA`**: `enabled` opens Preferences > RLVa and
   applies synthetic object restrictions at frame 700. `disabled` delivers
   the same commands while the global opt-in stays off; `released` enables
-  them, then stops RLVa at frame 760 as the next start of the viewer would.
+  them, then stops RLVa at frame 760 as the next login would.
   Capture after frame 800 in EN and FR: verify the switch, the active list
   and the empty released list. `restart` turns the switch off at frame 760
-  as the user would: the "RLVa will be disabled after you restart" alert
+  as the user would: the "RLVa will be disabled the next time you log in" alert
   shows, the page says the same under the switch, and the restrictions stay
   (the log's `restrictions kept=true` at frame 800); capture after frame 800.
   This scenario never saves the opt-in to the normal viewer's preferences.
