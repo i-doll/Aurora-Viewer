@@ -3665,6 +3665,98 @@ fn parity_demo_world() -> crate::world::World {
     world
 }
 
+#[test]
+fn rlva_relay_seen_between_gc_passes_does_not_leave_a_second_set_of_locks() {
+    let mut r = enabled();
+    let now = std::time::Instant::now();
+    let locks = "@unsit=n,touchworld=n,fartouch=n,touchattachother=n,touchattachself=n";
+    command(&mut r, A, locks);
+    r.collect(now, |_| false);
+    r.collect(now + std::time::Duration::from_secs(1), |id| id == A);
+    command(&mut r, B, locks);
+    r.preferences.debug_commands = true;
+    for release in [
+        "@unsit=y",
+        "@touchworld=y",
+        "@fartouch=y",
+        "@touchattachother=y",
+        "@touchattachself=y",
+    ] {
+        command(&mut r, B, release);
+        assert_eq!(r.take_debug_line().unwrap(), format!(" executes: {release}"));
+    }
+    assert_eq!(r.restrictions().len(), 5);
+    r.collect(now + std::time::Duration::from_secs(30), |_| false);
+    assert!(r.restrictions().is_empty());
+}
+
+#[test]
+fn rlva_relay_releases_only_its_own_sit_and_touch_restrictions() {
+    let mut world = parity_demo_world();
+    let relay = worn_attachment(&mut world, 0x7011, 31);
+    let other = worn_attachment(&mut world, 0x7012, 6);
+    let mut say = |id, text: &str| {
+        let mut message = chat(text);
+        message.source_id = id;
+        message.owner_id = world.agent_id;
+        world.apply(aurora_net::NetEvent::Chat(message));
+    };
+    say(other, "@unsit=n");
+    say(relay, "@unsit=n,touchworld=n,fartouch=n,touchattachother=n,touchattachself=n");
+    for release in [
+        "@unsit=y",
+        "@touchworld=y",
+        "@fartouch=y",
+        "@touchattachother=y",
+        "@touchattachself=y",
+    ] {
+        say(relay, release);
+    }
+    assert!(world.rlva.has("unsit"));
+    assert!(!world.rlva.has_except("unsit", other));
+    assert_eq!(world.rlva.restrictions().len(), 1);
+    command(&mut world.rlva, other, "@unsit=y");
+    assert!(world.rlva.restrictions().is_empty());
+}
+
+#[test]
+fn rlva_unlinked_attachment_kill_releases_a_child_before_the_first_watchdog_tick() {
+    use aurora_net::NetEvent;
+    let mut world = parity_demo_world();
+    world.movement_complete = false;
+    let handle = world.main_region.unwrap();
+    let item = Uuid::from_u128(0x7021);
+    let mut root = crate::demo::outfit_attachment(&attach_request(item, 31, true));
+    root.full_id = Uuid::from_u128(0x7022);
+    let local = root.local_id;
+    world.objects.upsert(handle, root.clone());
+    let child = parity_prim(&mut world, 0x7023, local);
+    let mut message = chat("@unsit=n,touchworld=n,fartouch=n,touchattachother=n,touchattachself=n");
+    message.source_id = child;
+    message.owner_id = world.agent_id;
+    world.apply(NetEvent::Chat(message));
+    assert_eq!(world.rlva.restrictions().len(), 5);
+    let child_local = parity_local(&world, child);
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![child_local],
+    });
+    root.parent_id = 0;
+    root.state = 0;
+    root.name_values.clear();
+    world.apply(NetEvent::ObjectUpdates {
+        handle,
+        objects: vec![root],
+    });
+    assert_eq!(world.rlva.restrictions().len(), 5, "unlink alone can be a drop");
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![local],
+    });
+    assert!(world.rlva.restrictions().is_empty());
+    assert!(!world.rlva.watchdog.issuer_roots.contains_key(&child));
+}
+
 /// RlvHandler::onDetach: a killed attachment clears the restrictions of
 /// every object rooted on it and the listeners hear "/clear"; a kill ignored
 /// during a teleport keeps the attachment and its restrictions.
