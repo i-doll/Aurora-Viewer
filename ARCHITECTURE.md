@@ -2144,9 +2144,8 @@ indexes accepted forms, strict and experimental flags, modifier ownership
 and viewer routing. `@getcommand` enumerates visible rows in registration
 order. Debug, environment and local modifier extensions stay unlisted. `rlva/startup.rs` keeps the settings RLVa reads once when it starts
 (at the login) and retains the commands received before the login completes.
-`rlva/switch.rs` holds whether RLVa runs in this start of the viewer, apart
-from its saved switch: it starts with a login, and once it runs a change
-applies at the next start.
+`rlva/switch.rs` samples the saved preference at each login before choosing
+the start location. Current restrictions stay in effect until logout.
 `collection.rs` is shared by forced wear and worn-inventory queries:
 it folds point folders and single-level folder links, includes gestures,
 honors shared-wear and prefix preferences, and reports missing targets for
