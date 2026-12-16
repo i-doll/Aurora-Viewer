@@ -41,6 +41,7 @@ env:
 
 jobs:
   windows:
+    if: github.repository != 'i-doll/Aurora-Viewer' || inputs.publish
     runs-on: windows-2022
     timeout-minutes: 120
     steps:

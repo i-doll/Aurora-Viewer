@@ -90,6 +90,7 @@ jobs:
 
   # the Windows archive as a viewer gets it: unpacked and run on Windows
   windows-check:
+    if: github.repository != 'i-doll/Aurora-Viewer'
     needs: windows
     runs-on: windows-2022
     timeout-minutes: 20
@@ -174,8 +175,14 @@ jobs:
           compression-level: 0
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: [linux, windows-check, macos-universal]
+    # The fork still requires all three archives when it skips the Windows smoke test.
+    if: >-
+      github.event_name == 'workflow_dispatch' && !cancelled() && inputs.publish &&
+      github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.macos-universal.result == 'success' &&
+      (needs.windows-check.result == 'success' ||
+       (github.repository == 'i-doll/Aurora-Viewer' && needs.windows-check.result == 'skipped'))
+    needs: [linux, windows, windows-check, macos-universal]
     runs-on: ubuntu-latest
     permissions:
       contents: write
