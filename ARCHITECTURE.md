@@ -2053,7 +2053,11 @@ fallback; their actual URI stays available through the copy-link menu.
 RLVa is an explicit opt-in (`Settings::rlva_enabled`, false by
 default), exposed in Preferences > RLVa with the session's active
 restrictions. `world/rlva.rs` owns parsing, object-scoped rules, strict
-exceptions, protocol replies and garbage collection. The shared exception
+exceptions, protocol replies and garbage collection.
+`world/rlva/operation.rs` checks the issuer's overlay ownership and parses
+the alpha value after command resolution. The resulting owned operation
+separates the decision from mutating visual state or publishing a reply.
+The shared exception
 checker requires secure issuers by default and all issuers under permissive=n;
 non-strict behaviours keep permissive exceptions. Channel exclusions reuse
 that checker and require the native general restriction. Its `policy.rs` checks
