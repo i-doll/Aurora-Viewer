@@ -238,7 +238,10 @@ impl Host {
             self.send(command, actor);
         }
         self.world.rlva_movement_tick();
-        let commands = self.world.rlva_pending();
+        let commands = self.world.rlva_pending_at(crate::world::rlva::Tick {
+            monotonic: now,
+            wall: std::time::SystemTime::UNIX_EPOCH,
+        });
         for (actor, c) in std::mem::take(&mut self.world.rlva.viewer) {
             let facts = crate::world::rlva::ViewerFacts {
                 aspect: 1.6,

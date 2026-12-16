@@ -264,6 +264,14 @@ fn valid_reply_channel(channel: i32) -> bool {
     channel > 0 && channel != i32::MAX
 }
 
+/// Queue work uses one sample per tick. Never derive elapsed waits from a
+/// wall clock that may be corrected while an operation is pending.
+#[derive(Clone, Copy)]
+pub(crate) struct Tick {
+    pub monotonic: std::time::Instant,
+    pub wall: std::time::SystemTime,
+}
+
 /// Memory bounds the Legacy Viewer does not have (RlvObject::addCommand,
 /// RlvHandler::processCommand, rlvhelper.cpp and rlvhandler.cpp keep
 /// everything). They sit far above what scripts do, so that only a flood of
