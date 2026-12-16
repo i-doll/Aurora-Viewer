@@ -115,21 +115,18 @@ pub struct Command {
     pub received: Received,
 }
 
-/// Every object's rules at one moment.
-#[derive(Debug)]
-pub struct LockSnapshot {
-    revision: u64,
-    rules: BTreeMap<Uuid, BTreeSet<Rule>>,
-}
+mod rule_store;
+use rule_store::RuleStore;
+use std::sync::Arc;
 
 /// The rules a queued command was received under. RlvHandler::processCommand
 /// (rlvhandler.cpp) runs a force or a query when it arrives, so a lock set
 /// or released after it, later in the same message included, changes
 /// nothing for it; here such a command waits for the frame's turn, or for an
-/// outfit change to end, and reads those rules then (`Rlva::rewind`). Not a
+/// outfit change to end, and reads those rules then (through the immutable read view). Not a
 /// part of what the command says: it takes no part in comparisons.
 #[derive(Debug, Clone, Default)]
-pub struct Received(Option<std::sync::Arc<LockSnapshot>>);
+pub struct Received(Option<Arc<RuleStore>>);
 
 impl PartialEq for Received {
     fn eq(&self, _: &Self) -> bool {
@@ -138,13 +135,6 @@ impl PartialEq for Received {
 }
 
 impl Eq for Received {}
-
-/// The current rules, set aside while a queued command reads those it was
-/// received under (`Rlva::rewind`, `Rlva::resume`).
-pub struct LiveRules {
-    revision: u64,
-    rules: BTreeMap<Uuid, BTreeSet<Rule>>,
-}
 
 impl Command {
     pub fn parse(text: &str) -> Option<Self> {
@@ -656,17 +646,8 @@ pub struct Rlva {
     pub version: version::Version,
     pub diagnostics: diagnostics::Diagnostics,
     pub im: im_queries::Queries,
-    rules: BTreeMap<Uuid, BTreeSet<Rule>>,
-    /// The rules of each object in the order it issued them, as
-    /// RlvObject::m_Commands keeps them: what @getstatus lists.
-    issued: BTreeMap<Uuid, Vec<Rule>>,
-    /// Every rule in the order it was stored, whatever its object, as
-    /// RlvHandler::addException (rlvhandler.cpp) appends to the
-    /// m_Exceptions multimap: what @redirchat walks.
-    issued_order: Vec<(Uuid, Rule)>,
-    /// The rules as the last queued command found them, shared by every
-    /// command queued until they change.
-    snapshot: Option<std::sync::Arc<LockSnapshot>>,
+    live: Arc<RuleStore>,
+    historical: Option<Arc<RuleStore>>,
     pub pending: Vec<(Uuid, Command)>,
     pub out: Vec<NetCommand>,
     pub appearance: Vec<(Uuid, super::appearance::Action)>,
@@ -704,10 +685,6 @@ pub struct Rlva {
     /// `@setcam_unlock` and RLVa's own view (CAMERA_RLV_SETCAM_VIEW) as the
     /// camera last saw them (`camera_toggles`).
     camera_seen: (bool, bool),
-    /// When each value of the modifiers without a comparator was added
-    /// (`camera_rule`): the first one added wins.
-    modifier_order: BTreeMap<(Uuid, String, String), u64>,
-    modifier_seq: u64,
     pub(crate) environment_request: session::EnvironmentRequest,
     pub pseudo_sex: Option<String>,
     pub resolution_divisor: Option<u32>,
@@ -730,7 +707,6 @@ pub struct Rlva {
     /// an item, with its folder: the wear locks read that folder
     /// (`rlva_can_add_in`).
     pub(crate) wear_entries: std::collections::HashMap<Uuid, (Uuid, std::time::Instant)>,
-    pub revision: u64,
     gc: Option<std::time::Instant>,
     lookups: BTreeMap<Uuid, (bool, u8)>,
     startup: startup::Startup,
@@ -768,12 +744,12 @@ impl HoverTexts {
     pub fn get(&self, rlva: &Rlva, object: Uuid, raw: &str, filter: impl FnOnce(&str) -> String) -> String {
         {
             let mut key = self.key.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if key.1.is_none() || key.0 != rlva.revision {
+            if key.1.is_none() || key.0 != rlva.view().revision {
                 let now = Some(rlva.hover_refresh_key());
                 if key.1 != now {
                     self.shown().clear();
                 }
-                *key = (rlva.revision, now);
+                *key = (rlva.view().revision, now);
             }
         }
         if let Some((received, text)) = self.shown().get(&object)
@@ -809,7 +785,7 @@ impl Rlva {
 
     pub fn inventory_locked(&self) -> bool {
         self.enabled
-            && self.rules.values().any(|rs| {
+            && self.view().rules.values().any(|rs| {
                 rs.iter().any(|r| {
                     matches!(
                         r.behaviour.as_str(),
@@ -839,7 +815,8 @@ impl Rlva {
         if !self.enabled {
             return Vec::new();
         }
-        self.rules
+        self.view()
+            .rules
             .iter()
             .flat_map(|(id, rules)| rules.iter().map(move |r| (*id, rule_text(r))))
             .collect()
@@ -894,11 +871,8 @@ impl Rlva {
         self.environment_request.reset();
         self.startup = Default::default();
         self.debug_line = None;
-        self.rules.clear();
-        self.issued.clear();
-        self.issued_order.clear();
-        self.modifier_order.clear();
-        self.snapshot = None;
+        self.live = Arc::new(RuleStore::empty_after(self.live.revision));
+        self.historical = None;
         self.rename = Default::default();
         self.offers = Default::default();
         self.controllers = Default::default();
@@ -936,7 +910,6 @@ impl Rlva {
         self.wear_entries.clear();
         self.lookups.clear();
         self.gc = None;
-        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn forget(&mut self, source: Uuid) {
@@ -950,11 +923,8 @@ impl Rlva {
         }
         self.environment_request.cancel(source);
         self.lookups.remove(&source);
-        self.issued.remove(&source);
-        self.issued_order.retain(|(id, _)| *id != source);
-        self.modifier_order.retain(|(id, _, _), _| *id != source);
-        if self.rules.remove(&source).is_some() {
-            self.revision = self.revision.wrapping_add(1);
+        if self.live.rules.contains_key(&source) {
+            RuleStore::remove(&mut self.live, source, |_| true);
         }
         // RlvBehaviourToggleHandler<RLV_BHVR_SETENV> (rlvhandler.cpp): ENV_EDIT
         // goes with the last `@setenv=n`, not with the object that wrote it;
@@ -978,7 +948,7 @@ impl Rlva {
     /// (rlvhandler.cpp), which the @notify listeners of the other objects
     /// hear as "/clear" (RlvBehaviourNotifyHandler::onCommand, rlvhelper.cpp).
     pub fn release(&mut self, source: Uuid) {
-        let held = self.rules.contains_key(&source);
+        let held = self.view().rules.contains_key(&source);
         self.forget(source);
         if held {
             self.notify("clear");
@@ -995,28 +965,16 @@ impl Rlva {
         self.notify("clear");
     }
 
-    /// The last rule of an issuer went: its RlvObject is erased
-    /// (RlvHandler::processCommand), and with it the order of its rules and
-    /// what the collector knew of it.
-    fn drop_if_empty(&mut self, source: Uuid) {
-        if self.rules.get(&source).is_some_and(BTreeSet::is_empty) {
-            self.rules.remove(&source);
-            self.issued.remove(&source);
-            self.issued_order.retain(|(id, _)| *id != source);
-            self.lookups.remove(&source);
-        }
-    }
-
     /// RlvObject::RlvObject (rlvhelper.cpp) looks its object up when its
     /// first restriction is stored (m_fLookup), not at the first collection:
     /// an issuer seen then and gone before that collection expires at once
     /// instead of after twenty misses. Run when rules were just stored;
     /// `collect` covers the issuers that came another way.
     pub fn resolve_sources(&mut self, present: impl Fn(Uuid) -> bool) {
-        if self.lookups.len() == self.rules.len() {
+        if self.lookups.len() == self.view().rules.len() {
             return;
         }
-        for &id in self.rules.keys() {
+        for &id in self.live.rules.keys() {
             self.lookups.entry(id).or_insert_with(|| (present(id), 0));
         }
     }
@@ -1046,11 +1004,12 @@ impl Rlva {
         for id in expired {
             self.release(id);
         }
-        self.lookups.retain(|id, _| self.rules.contains_key(id));
+        self.lookups.retain(|id, _| self.live.rules.contains_key(id));
     }
 
     pub fn rules_for<'a>(&'a self, name: &str, actor: Uuid) -> impl Iterator<Item = (Uuid, &'a str)> {
-        self.rules
+        self.view()
+            .rules
             .iter()
             .filter(move |(id, _)| self.enabled && **id != actor)
             .flat_map(|(id, rs)| rs.iter().map(move |r| (*id, r)))
@@ -1154,35 +1113,19 @@ impl Rlva {
         self.debug_line.take()
     }
 
-    /// The rules of this moment, for a command that is queued.
-    fn received(&mut self) -> Received {
-        if self.snapshot.as_ref().is_none_or(|s| s.revision != self.revision) {
-            self.snapshot = Some(std::sync::Arc::new(LockSnapshot {
-                revision: self.revision,
-                rules: self.rules.clone(),
-            }));
-        }
-        Received(self.snapshot.clone())
+    fn view(&self) -> &RuleStore {
+        self.historical.as_deref().unwrap_or(&self.live)
     }
 
-    /// Puts back the rules a queued command was received under, when they
-    /// changed since, for the time it runs. `resume` restores what this
-    /// returns. The revision goes back with them, so that what is cached by
-    /// revision (the folder and wear locks) is resolved for these rules,
-    /// then again for the current ones.
-    pub(crate) fn rewind(&mut self, command: &Command) -> Option<LiveRules> {
-        let then = command.received.0.as_ref().filter(|then| then.revision != self.revision)?;
-        Some(LiveRules {
-            revision: std::mem::replace(&mut self.revision, then.revision),
-            rules: std::mem::replace(&mut self.rules, then.rules.clone()),
-        })
+    fn received(&self) -> Received {
+        Received(Some(self.live.clone()))
     }
 
-    pub(crate) fn resume(&mut self, live: Option<LiveRules>) {
-        if let Some(live) = live {
-            self.rules = live.rules;
-            self.revision = live.revision;
-        }
+    pub(crate) fn inline_at_receipt(&mut self, actor: Uuid, c: &Command) -> Option<String> {
+        let previous = std::mem::replace(&mut self.historical, c.received.0.clone());
+        let reply = self.inline_reply(actor, c);
+        self.historical = previous;
+        reply
     }
 
     /// A blocked object (anything but a release) and a command disabled by a
@@ -1264,6 +1207,7 @@ impl Rlva {
                 "setsphere"
             };
             let held = self
+                .view()
                 .rules
                 .get(&source)
                 .is_some_and(|rs| rs.iter().any(|r| r.behaviour == base && r.option.is_empty()));
@@ -1304,58 +1248,22 @@ impl Rlva {
                     };
                 }
                 let rule = Rule::from(&c);
-                let changed = if c.param == Param::Add {
-                    if self.rules.len() >= MAX_ISSUERS && !self.rules.contains_key(&source) {
-                        return Outcome::Rejected;
-                    }
-                    let rules = self.rules.entry(source).or_default();
-                    if rules.len() >= MAX_RULES && !rules.contains(&rule) {
-                        return Outcome::Rejected;
-                    }
-                    let added = rules.insert(rule.clone());
-                    if added {
-                        self.issued_order.push((source, rule.clone()));
-                        self.note_modifier_added(source, &rule);
-                        self.issued.entry(source).or_default().push(rule);
-                    }
-                    added
+                outcome = if c.param == Param::Add {
+                    RuleStore::add(&mut self.live, source, rule)
+                } else if RuleStore::remove(&mut self.live, source, |candidate| *candidate == rule) {
+                    Outcome::Processed
                 } else {
-                    let removed = self.rules.get_mut(&source).is_some_and(|rules| rules.remove(&rule));
-                    if removed && let Some(order) = self.issued.get_mut(&source) {
-                        order.retain(|r| *r != rule);
-                    }
-                    if removed {
-                        self.issued_order.retain(|(id, r)| *id != source || *r != rule);
-                    }
-                    removed
+                    Outcome::Unset
                 };
-                self.drop_if_empty(source);
-                if changed {
-                    self.revision = self.revision.wrapping_add(1);
-                } else {
-                    outcome = if c.param == Param::Add {
-                        Outcome::Duplicate
-                    } else {
-                        Outcome::Unset
-                    };
+                if !self.live.rules.contains_key(&source) {
+                    self.lookups.remove(&source);
                 }
             }
-            // RlvHandler::processClearCommand returns RLV_RET_SUCCESS, with
-            // something to clear or not.
             Param::Clear => {
-                if let Some(rules) = self.rules.get_mut(&source) {
-                    let old = rules.len();
-                    rules.retain(|r| !rule_text(r).contains(&c.option));
-                    if rules.len() != old {
-                        self.revision = self.revision.wrapping_add(1);
-                        if let Some(order) = self.issued.get_mut(&source) {
-                            order.retain(|r| !rule_text(r).contains(&c.option));
-                        }
-                        self.issued_order
-                            .retain(|(id, r)| *id != source || !rule_text(r).contains(&c.option));
-                    }
+                RuleStore::remove(&mut self.live, source, |rule| rule_text(rule).contains(&c.option));
+                if !self.live.rules.contains_key(&source) {
+                    self.lookups.remove(&source);
                 }
-                self.drop_if_empty(source);
             }
             Param::Force
                 if !c.strict
@@ -1418,6 +1326,7 @@ impl Rlva {
         }
         for name in ["setsphere", "setoverlay"] {
             let active = self
+                .view()
                 .rules
                 .get(&source)
                 .is_some_and(|rs| rs.iter().any(|r| r.behaviour == name && r.option.is_empty()));
@@ -1465,6 +1374,7 @@ impl Rlva {
         let filter = tokens.next().unwrap_or_default();
         let separator = tokens.next().filter(|s| !s.is_empty()).unwrap_or("/");
         let rules: Vec<_> = self
+            .view()
             .issued
             .iter()
             .filter(|(id, _)| source.is_none_or(|s| s == **id))
@@ -1481,6 +1391,7 @@ impl Rlva {
     pub fn has(&self, behaviour: &str) -> bool {
         self.enabled
             && self
+                .view()
                 .rules
                 .values()
                 .any(|rules| rules.iter().any(|r| canonical(&r.behaviour) == canonical(behaviour) && r.general()))
@@ -1489,6 +1400,7 @@ impl Rlva {
     pub fn has_except(&self, behaviour: &str, actor: Uuid) -> bool {
         self.enabled
             && self
+                .view()
                 .rules
                 .iter()
                 .any(|(id, rules)| *id != actor && rules.iter().any(|r| canonical(&r.behaviour) == canonical(behaviour) && r.general()))
@@ -1516,7 +1428,7 @@ impl Rlva {
                     && (option_names(&r.option, target) || channel.is_some_and(|c| numeric::stoi(&r.option) == Some(c)))
             })
         };
-        if !self.rules.values().any(exception) {
+        if !self.view().rules.values().any(exception) {
             return false;
         }
         let all_issuers = self.has("permissive");
@@ -1524,6 +1436,7 @@ impl Rlva {
             && supports_strict(behaviour)
             && (all_issuers
                 || self
+                    .view()
                     .rules
                     .values()
                     .any(|rs| rs.iter().any(|r| r.behaviour == behaviour && r.general() && r.strict)));
@@ -1531,7 +1444,8 @@ impl Rlva {
             // Native object selection checks empty-option restrictions.
             // A range is reference-counted but supplies no required object
             // here; at least one actual matching exception is still needed.
-            self.rules
+            self.view()
+                .rules
                 .values()
                 .filter(|rs| {
                     rs.iter()
@@ -1546,6 +1460,7 @@ impl Rlva {
     pub fn targets(&self, behaviour: &str, target: &str) -> bool {
         self.enabled
             && self
+                .view()
                 .rules
                 .values()
                 .any(|rs| rs.iter().any(|r| r.behaviour == behaviour && option_names(&r.option, target)))
@@ -1565,11 +1480,13 @@ impl Rlva {
         let all_issuers = self.has("permissive");
         let strict = all_issuers
             || self
+                .view()
                 .rules
                 .values()
                 .any(|rs| rs.iter().any(|r| r.behaviour == behaviour && r.strict));
         !strict
             || self
+                .view()
                 .rules
                 .values()
                 .filter(|rs| {
