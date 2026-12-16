@@ -240,7 +240,10 @@ impl Host {
         }
         self.world.rlva_movement_tick();
         let commands = self.world.rlva_pending();
-        for (_, c) in std::mem::take(&mut self.world.rlva.viewer) {
+        for (actor, c) in std::mem::take(&mut self.world.rlva.viewer) {
+            if self.world.rlva.drain_version(actor, &c) {
+                continue;
+            }
             if let Param::Reply(channel) = c.param
                 && let Some(text) = self.world.rlva.camera_reply(&c, 5.0, 0.8)
             {
@@ -1189,8 +1192,8 @@ fn rlva_version_viewer_order_and_issuer() {
     assert_eq!(host.world.rlva.pending.len(), 3);
     host.now += Duration::from_millis(50);
     host.rlva();
-    // Pre-migration Host drops both versions. The App emits 42 then 43.
-    assert_eq!(host.replies, [(41, "5.000".into())]);
+    // Before the shared drain the Host emitted only the camera reply.
+    assert_eq!(host.replies, [(41, "5.000".into()), (42, "2092800".into()), (43, "3040300".into())]);
     assert_eq!(host.world.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 2);
     for reverse in [false, true] {
         host.replies.clear();
@@ -1206,6 +1209,27 @@ fn rlva_version_viewer_order_and_issuer() {
         host.now += Duration::from_millis(50);
         host.rlva();
         assert!(host.world.rlva.viewer.is_empty());
-        assert_eq!(host.replies, [(41, "5.000".into())]);
+        let mut expected = [(41, "5.000".into()), (42, "2092800".into())];
+        if reverse {
+            expected.reverse();
+        }
+        assert_eq!(host.replies, expected);
+        host.replies.clear();
+        let mut batch = vec![
+            (modern, Command::parse("getcam_avdist=41").unwrap()),
+            (legacy, Command::parse("versionnum=42").unwrap()),
+        ];
+        if reverse {
+            batch.reverse();
+        }
+        host.world.rlva.viewer = batch;
+        host.world.rlva.out.resize_with(65_535, || NetCommand::ChatReply {
+            channel: 1,
+            message: String::new(),
+        });
+        host.now += Duration::from_millis(50);
+        host.rlva();
+        assert_eq!(host.replies.len(), 65_536);
+        assert_eq!(host.replies.last(), Some(&expected[0]));
     }
 }
