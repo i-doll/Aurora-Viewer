@@ -3833,6 +3833,17 @@ impl Scene {
         Self::object_transform_raw(world, idx, now, 0, None)
     }
 
+    /// Standing leg measurement from the same rest joints used for posing.
+    /// Seated transforms, animation and the current hover offset do not enter
+    /// the measurement. The caller supplies a fallback before the avatar arrives.
+    pub(crate) fn agent_pelvis_to_foot(&mut self, world: &World, now: Instant) -> Option<f32> {
+        let id = world.agent_id;
+        let idx = world.objects.index_of_uuid(&id)?;
+        world.objects.get(idx).filter(|object| object.is_avatar())?;
+        self.skeleton_of(world, id, idx, now);
+        self.pelvis_to_foot(&id)
+    }
+
     /// An avatar's standing height from its shape, before mesh joint
     /// overrides (the server's agent size), once its skeleton is built.
     pub fn neutral_body_height(&self, avatar: &Uuid) -> Option<f32> {
@@ -10718,6 +10729,37 @@ mod tests {
         camera.update(&mut world, &settings, &input);
         assert!(camera.position.abs_diff_eq(eyes, 2e-5));
         assert!(camera.forward().abs_diff_eq(aim, 2e-5));
+    }
+
+    #[test]
+    fn rlva_adjustheight_reads_the_current_leg_length_even_while_seated() {
+        let mut world = World::new(Arc::new(AvatarLibrary::load()));
+        world.agent_id = crate::demo::DEMO_AGENT;
+        let lib = world.avatar_lib.clone();
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        let now = Instant::now();
+        let measure = |values: &[u8]| {
+            let shape = lib.shape_params.shape(values, &lib.rig);
+            shape::body_size(&lib.rig, &shape.local_pos, &shape.scale).0
+        };
+        assert_eq!(scene.agent_pelvis_to_foot(&world, now), None);
+        for frame in [250, 300] {
+            for event in crate::demo::sit_events(frame) {
+                world.apply(event);
+            }
+        }
+        let idx = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        assert_ne!(world.objects.get(idx).unwrap().parent_id, 0);
+        let mut previous = None;
+        for height in [0.1, 0.9] {
+            let values = lib.shape_params.values_with(&[(33, height)]);
+            let expected = measure(&values);
+            world.preview_shape(Some(values));
+            let foot = scene.agent_pelvis_to_foot(&world, now).unwrap();
+            assert_eq!(foot, expected);
+            assert_ne!(previous, Some(foot));
+            previous = Some(foot);
+        }
     }
 
     #[test]
