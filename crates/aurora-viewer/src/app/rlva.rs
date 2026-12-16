@@ -199,10 +199,8 @@ impl App {
         matches!(self.screen, super::Screen::Login) && !self.login_form.busy
     }
 
-    /// The preference, followed: once RLVa runs, a change applies at the
-    /// next start of the viewer, with the Legacy Viewer's alert
-    /// (RlvSettings::onChangedSettingMain; world/rlva/switch.rs). The login
-    /// screen has no alerts: the Preferences page says it there.
+    /// Changes during a session wait until the next login. The login
+    /// screen shows the preference without an in-world alert.
     fn rlva_follow_switch(&mut self) {
         let can_enable = self.rlva_can_enable();
         if let Some(notice) = self.rlva_switch.follow(self.settings.rlva_enabled, can_enable) {
@@ -231,7 +229,7 @@ impl App {
         self.rlva_follow_switch();
         let phase = self.rlva_phase();
         self.world.rlva_startup(phase, &self.settings.rlva, now);
-        // RLVa not running (a demo's stand-in for the next start) drops the
+        // RLVa not running (a demo's stand-in for the next login) drops the
         // open @list / @except questions; the IM queries option does not: it
         // only stops new ones (RlvHandler::processIMQuery), and a question
         // already shown still answers (RlvHandler::onIMQueryListResponse)
@@ -1058,7 +1056,7 @@ impl App {
             );
         }
         // the user turns RLVa off in the session: the alert, and the
-        // restrictions held until the next start
+        // restrictions held until the next login
         if mode == "restart" && self.frame_count == 760 {
             self.settings.rlva_enabled = false;
         }
@@ -1069,7 +1067,7 @@ impl App {
                 self.world.rlva.has("fly") && self.world.rlva.has("sendchat")
             );
         }
-        // the next start with RLVa off, in the same session
+        // the next login with RLVa off, in the same session
         if (mode == "released" || mode.ends_with("-released")) && self.frame_count == 760 {
             self.rlva_demo_switch(false);
             log::info!(
@@ -1080,7 +1078,7 @@ impl App {
     }
 
     /// A demo turns RLVa on or off at once, the preference with it: it
-    /// stands for the next start of the viewer (world/rlva/switch.rs). The
+    /// stands for the next login (world/rlva/switch.rs). The
     /// demo never saves the settings.
     pub(super) fn rlva_demo_switch(&mut self, on: bool) {
         self.settings.rlva_enabled = on;
