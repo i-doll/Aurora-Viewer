@@ -228,7 +228,14 @@ Viewer.)
   head, the origin's from the place the avatar's own view gives the camera,
   and one of the two holds the camera at a time: the avatar's when its two
   ends are equal (`camdistmax:0` alone is such a lock), else the origin's
-  when there is one. Nothing forces mouselook.
+  when there is one. By default a zero distance limit only pins the view.
+  In Preferences → RLVa, **Lock Mouselook at zero camera distance** makes
+  `@camdistmax:0=n` (also `@setcam_avdistmax:0=n`) enter and hold desktop
+  Mouselook while the effective maximum is zero. Mouselook must be enabled
+  and allowed by RLVa. Removing the last limit or turning off the option
+  restores the previous zoom after automatic entry. If you were already in
+  Mouselook, you stay there and can leave normally. A one-shot
+  `@setcam_mode:mouselook=force` does not establish a lock.
 - Vision: per-object setsphere blend, fixed/variable blur, chromatic
   aberration and pixelation; avatar/camera origins, distance/value extension
   and tweened local modifiers. At most six sphere effects run in order on

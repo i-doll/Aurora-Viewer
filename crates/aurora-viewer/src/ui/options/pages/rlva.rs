@@ -56,6 +56,11 @@ pub fn page(cx: &mut Cx) {
             &field!(rlva.experimental_commands),
         );
         cx.toggle(
+            tr!("rlva-lock-mouselook"),
+            tr!("rlva-lock-mouselook-hint"),
+            &field!(rlva.lock_mouselook),
+        );
+        cx.toggle(
             tr!("rlva-debug-commands"),
             &format!("{} {}", tr!("rlva-debug-commands-hint"), tr!("rlva-debug-commands-chat")),
             &field!(rlva.debug_commands),

@@ -568,7 +568,7 @@ impl App {
     /// under its other camera rules the track is bounded like the avatar's
     /// view), or the view is a headset's.
     pub(super) fn director_restricted(&self) -> bool {
-        self.world.rlva.camera_view_held() || self.vr_camera.is_some()
+        self.world.rlva.camera_view_held() || self.camera.rlva_mouselook_locked() || self.vr_camera.is_some()
     }
 
     /// The current view, as a keyframe keeps it.
