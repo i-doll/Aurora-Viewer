@@ -16,11 +16,11 @@ use super::{Command, Param, Rlva, Uuid};
 impl Rlva {
     pub(crate) fn drain_version(&mut self, actor: Uuid, command: &Command) -> bool {
         let Param::Reply(channel) = command.param else { return false };
-        if !matches!(command.behaviour.as_str(), "version" | "versionnew" | "versionnum") {
+        let Some(kind) = super::dictionary::version_kind(&command.behaviour) else {
             return false;
-        }
+        };
         let live = self.rewind(command);
-        let text = self.inline_reply(actor, command);
+        let text = self.version.answer(actor, kind, command);
         self.resume(live);
         if let Some(text) = text {
             self.reply(channel, &command.behaviour, text);

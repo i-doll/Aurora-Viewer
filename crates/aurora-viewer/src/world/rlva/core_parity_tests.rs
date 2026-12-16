@@ -544,3 +544,65 @@ fn rlva_catalogue_workload() {
         eprintln!("RLVa workload {elapsed:?}, peak output {}", r.out.len());
     }
 }
+
+#[test]
+fn rlva_version_capacity_and_read_time() {
+    use diagnostics::Outcome::*;
+    let mut r = enabled();
+    let query = Command::parse("versionnum=42").unwrap();
+    r.pending.resize(MAX_QUEUED - 1, (A, query.clone()));
+    assert_eq!(r.process(B, query.clone()), Queued);
+    assert_eq!(r.process(B, query.clone()), Rejected);
+    assert_eq!(r.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 0);
+    r.pending.clear();
+    r.out.resize_with(MAX_QUEUED - 1, || NetCommand::ChatReply {
+        channel: 1,
+        message: String::new(),
+    });
+    let item = aurora_net::inventory::InvItem {
+        creator: B,
+        ..Default::default()
+    };
+    r.version.prepare(&format!("creator:{B}"), A, Some(&item));
+    assert!(r.drain_version(A, &query));
+    assert!(r.drain_version(B, &query));
+    assert_eq!(r.out.len(), MAX_QUEUED);
+    assert!(matches!(r.out.last(),Some(NetCommand::ChatReply{channel:42,message}) if message=="2092800"));
+    assert_eq!(r.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn rlva_version_routing_never_evaluates_a_full_viewer_queue() {
+    let mut w = world();
+    let camera = Command::parse("getcam_avdist=41").unwrap();
+    for size in [MAX_QUEUED - 1, MAX_QUEUED] {
+        w.rlva.viewer.clear();
+        w.rlva.viewer.resize(size, (A, camera.clone()));
+        say(&mut w.rlva, B, "@versionnum=42");
+        let _ = w.rlva_pending();
+        assert_eq!(w.rlva.viewer.len(), MAX_QUEUED);
+        assert_eq!(w.rlva.viewer.last().unwrap().0, if size == MAX_QUEUED { A } else { B });
+        assert_eq!(w.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn rlva_deferred_version_reads_current_compatibility_once() {
+    let mut w = world();
+    let item = aurora_net::inventory::InvItem {
+        creator: B,
+        ..Default::default()
+    };
+    let preference = format!("creator:{B}");
+    w.rlva.version.prepare(&preference, A, None);
+    w.rlva.viewer.push((B, Command::parse("getcam_avdist=41").unwrap()));
+    say(&mut w.rlva, A, "@versionnum=42");
+    let _ = w.rlva_pending();
+    assert_eq!(w.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 0);
+    w.rlva.version.prepare(&preference, A, Some(&item));
+    let (issuer, c) = w.rlva.viewer.pop().unwrap();
+    assert_eq!(issuer, A);
+    assert!(w.rlva.drain_version(issuer, &c));
+    assert_eq!(replies(&mut w.rlva), [reply(42, "2092800")]);
+    assert_eq!(w.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 1);
+}

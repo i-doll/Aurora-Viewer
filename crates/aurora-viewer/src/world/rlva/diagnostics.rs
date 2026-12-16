@@ -302,7 +302,8 @@ impl Rlva {
                 let known = match c.param {
                     Param::Force => super::FORCES.contains(&c.behaviour.as_str()) || super::environment::supports(&c.behaviour, true),
                     _ => {
-                        super::QUERIES.contains(&c.behaviour.as_str())
+                        super::dictionary::version_kind(&c.behaviour).is_some()
+                            || super::QUERIES.contains(&c.behaviour.as_str())
                             || super::environment::supports(&c.behaviour, false)
                             || c.behaviour.starts_with("getdebug_")
                     }

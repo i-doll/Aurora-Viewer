@@ -312,3 +312,14 @@ fn rlva_catalogue_rows_are_unambiguous() {
     assert_eq!(version_kind("versionnumber"), None);
     assert_eq!(commands("version", REPLY, true), ["version", "versionnew", "versionnum"]);
 }
+
+#[test]
+fn rlva_versions_have_one_authority() {
+    for row in ENTRIES {
+        if let Route::Version(_) = row.route {
+            assert!(!super::QUERIES.contains(&row.name));
+            assert!(!super::FORCES.contains(&row.name));
+            assert!(!super::RESTRICTIONS.contains(&row.name));
+        }
+    }
+}
