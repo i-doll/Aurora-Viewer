@@ -168,6 +168,7 @@ impl World {
         let folders = Arc::new(LockedFolders {
             rules: self.rlva_context_folders_of(
                 self.rlva
+                    .view()
                     .rules
                     .iter()
                     .flat_map(|(source, rules)| rules.iter().map(move |r| (*source, r)))
@@ -721,6 +722,7 @@ impl World {
         // empty, without walking the folder's ancestors.
         if !self
             .rlva
+            .view()
             .rules
             .iter()
             .any(|(source, rules)| *source != except && rules.iter().any(|r| folder_rule(&r.behaviour)))
@@ -745,14 +747,10 @@ impl World {
         // holds. An exception granted by one issuer cannot release another
         // issuer's subtree lock.
         let mut nearest = std::collections::BTreeMap::<Uuid, (usize, bool, Vec<(String, String)>)>::new();
-        for (source, rules) in &self.rlva.rules {
+        for (source, ordered) in &self.rlva.view().issued {
             if *source == except {
                 continue;
             }
-            let ordered: Vec<&super::Rule> = match self.rlva.issued.get(source) {
-                Some(issued) if issued.len() == rules.len() => issued.iter().collect(),
-                _ => rules.iter().collect(),
-            };
             for rule in ordered {
                 let name = rule.behaviour.as_str();
                 let global = name
@@ -847,6 +845,7 @@ impl World {
 
     fn rlva_explicit_folder_descendant(&self, locks: &FolderLocks, folder: Uuid, actor: Uuid) -> bool {
         self.rlva
+            .view()
             .rules
             .iter()
             .filter(|(source, _)| **source != actor)
@@ -1560,6 +1559,7 @@ impl World {
     /// A rule a folder lock check can match (`folder_rule`) is set.
     pub(super) fn rlva_has_folder_rule(&self) -> bool {
         self.rlva
+            .view()
             .rules
             .values()
             .any(|rules| rules.iter().any(|r| folder_rule(&r.behaviour)))
@@ -1567,6 +1567,7 @@ impl World {
     /// A lock on every shared or every unshared folder (`placement_rule`) is set.
     pub(super) fn rlva_has_placement_rule(&self) -> bool {
         self.rlva
+            .view()
             .rules
             .values()
             .any(|rules| rules.iter().any(|r| placement_rule(&r.behaviour)))

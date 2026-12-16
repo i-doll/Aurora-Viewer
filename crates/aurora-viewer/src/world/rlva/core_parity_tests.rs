@@ -642,3 +642,17 @@ fn rlva_overlay_reports_the_actual_failure() {
         say(&mut r, A, "@clear");
     }
 }
+
+#[test]
+fn rlva_equal_count_replacement_preserves_receipt_order() {
+    let mut r = enabled();
+    say(&mut r, A, "@fly=n,getcam_avdist=41,getstatus=42,fly=y,jump=n");
+    let (actor, query) = r.pending.pop().unwrap();
+    assert_eq!(r.inline_at_receipt(actor, &query).as_deref(), Some("/fly"));
+    assert!(r.has("jump") && !r.has("fly"));
+    say(&mut r, A, "@clear");
+    for _ in 0..1000 {
+        say(&mut r, A, "@setcam_eyeoffset:1/2/3=n,setcam_eyeoffset:1/2/3=y");
+    }
+    assert!(r.live.issued_order.is_empty() && r.live.rules.is_empty() && r.live.issued.is_empty());
+}

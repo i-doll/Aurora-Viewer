@@ -388,6 +388,7 @@ impl super::super::World {
     fn rlva_bind_sources(&mut self) {
         let bindings: Vec<_> = self
             .rlva
+            .view()
             .rules
             .keys()
             .filter_map(|source| self.rlva_attachment_item(*source).map(|item| (*source, item)))
