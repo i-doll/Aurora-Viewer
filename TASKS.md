@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 RLVa adjusted hover height (#5637). Extended commands use the shaped skeleton’s pelvis-to-foot distance as in Firestorm. Navigation retains its existing distance estimate. Human validation pending.
 - 🔧 RLVa switch (#5936). Aurora samples the preference on each login instead of requiring a Firestorm-style restart. Current restrictions remain until logout (#1866). Human validation pending.
 - 🔧 RLVa Mouselook lock. Aurora optionally enters and holds desktop Mouselook at an effective zero avatar distance maximum. Firestorm’s distance clamp remains the default. The optional lock respects Mouselook prohibitions and restores zoom only after automatic entry. Human validation pending.
 - 🔧 RLVa command catalogue. Registration now supplies the accepted forms, experimental and strict flags, viewer routing and modifier base. Unlisted extensions stay out of discovery. Existing environment handlers retain dynamic names. Human validation pending.

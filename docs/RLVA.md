@@ -205,7 +205,9 @@ where the creators' permission rule requires it.
   offsets, fov, focus and camera mode, with distance/FOV queries.
   camdistmin/max, camzoommin/max, camunlock and touchfar compatibility names
   preserve independent removal; adjustheight and getheightoffset use the
-  native hover-height path.
+  native hover-height path. The extended `@adjustheight` forms use the
+  avatar’s shaped pelvis-to-foot length, including loaded joint overrides.
+  The single value remains a distance in centimetres.
   Inactive camera limits reply with an empty string; active numeric replies
   use three decimals. UUID focus fits the object's scale by default, targets
   an avatar's posed head and retains object tracking; position focus defaults

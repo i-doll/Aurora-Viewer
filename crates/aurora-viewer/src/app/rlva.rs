@@ -333,7 +333,7 @@ impl App {
             assert_eq!(self.world.rlva.viewer.len(), 3);
         }
         self.rlva_environment_asset();
-        self.rlva_camera_commands();
+        self.rlva_camera_commands(now);
         if !self.world.rlva.appearance_busy && self.appearance_ui.pending.is_none() && !self.world.rlva.appearance.is_empty() {
             let (actor, action) = self.world.rlva.appearance.remove(0);
             if !self.world.rlva_force_settled(&action, now) {
@@ -1214,8 +1214,11 @@ impl App {
         }
     }
 
-    fn rlva_camera_commands(&mut self) {
+    fn rlva_camera_commands(&mut self, now: Instant) {
         use crate::world::rlva::camera::{FocusRequest, FocusTarget};
+        // Firestorm's @adjustheight uses the shaped leg length. Resolve it
+        // once per batch, only for the forms that actually use it (#5637).
+        let mut pelvis = None;
         for (actor, c) in std::mem::take(&mut self.world.rlva.viewer) {
             use crate::world::rlva::{ViewerFacts, ViewerStep};
             let rect = self.egui_ctx.content_rect();
@@ -1227,12 +1230,12 @@ impl App {
                 } else {
                     0.0
                 },
-                pelvis: if c.behaviour == "adjustheight" {
-                    let Some(height) = self
-                        .scene
-                        .pelvis_to_foot(&self.world.agent_id)
-                        .or_else(|| shape_pelvis_to_foot(&self.world))
-                    else {
+                pelvis: if c.behaviour == "adjustheight" && c.option.contains(';') {
+                    let Some(height) = *pelvis.get_or_insert_with(|| {
+                        self.scene
+                            .agent_pelvis_to_foot(&self.world, now)
+                            .or_else(|| shape_pelvis_to_foot(&self.world))
+                    }) else {
                         continue;
                     };
                     height
