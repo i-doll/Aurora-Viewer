@@ -2146,14 +2146,16 @@ browser choice), never with more trust.
 advancing to the next command. `world/rlva/viewer_drain.rs` handles one
 item for both App and offline tests, using camera and height values sampled
 for that item. The frame loop advances RLVa once even with the UI hidden.
-Drawing Preferences only refreshes settings.
+Drawing Preferences only refreshes settings. Queue processing takes a monotonic
+sample for elapsed waits and a wall-clock sample for day cycles.
 Camera constraints
 also cover the free camera; HUD text and avatar tags are filtered at drawing.
 Disabling clears rules, queued commands and temporary camera values. No
 restriction is saved to settings or restored for a later account.
 Forced outfit transactions retain their issuer through the asynchronous COF
-reply and attachment sync. A later query waits until the preceding outfit
-transaction finishes. Inventory moves/copies compare lock sources, and
+reply and attachment sync. While a forced outfit transaction waits for
+confirmation, eligible queries can read the last confirmed state.
+A query awaiting its own data holds the replies behind it. Inventory moves/copies compare lock sources, and
 renaming or removing a parent cannot invalidate explicit folder locks.
 `app/teleport_lookup.rs` retains the issuer, destination and orientation of
 named teleports behind a single request ticket. Map resolution only returns
@@ -2168,9 +2170,10 @@ uses local position plus X; explicit headings remain unit vectors.
 syntax. `rlva/numeric.rs` reads every number and key of a command as the
 Legacy Viewer does (`std::stoi`, `std::stof`, LLStringUtil::convertTo*,
 `sscanf` vectors, LLUUID::set and parseUUID); the places that compute with a
-value keep their own guards against `inf` and `nan`. `rlva/dictionary.rs` is
-the Legacy behaviour dictionary in registration order, which @getcommand
-lists. `rlva/startup.rs` keeps the settings RLVa reads once when it starts
+value keep their own guards against `inf` and `nan`. `rlva/dictionary.rs`
+indexes accepted forms, strict and experimental flags, modifier ownership
+and viewer routing. `@getcommand` enumerates visible rows in registration
+order. Debug, environment and local modifier extensions stay unlisted. `rlva/startup.rs` keeps the settings RLVa reads once when it starts
 (at the login) and retains the commands received before the login completes.
 `rlva/switch.rs` holds whether RLVa runs in this start of the viewer, apart
 from its saved switch: it starts with a login, and once it runs a change

@@ -835,11 +835,18 @@ impl World {
 
     /// Queries requiring world state and force commands are consumed in their
     /// original order. The issuing object may bypass only its own locks.
+    #[cfg(test)]
     pub fn rlva_pending(&mut self) -> Vec<(Uuid, NetCommand)> {
-        self.rlva_relative_tick(std::time::Instant::now());
+        self.rlva_pending_at(super::Tick {
+            monotonic: std::time::Instant::now(),
+            wall: std::time::SystemTime::UNIX_EPOCH,
+        })
+    }
+    pub(crate) fn rlva_pending_at(&mut self, tick: super::Tick) -> Vec<(Uuid, NetCommand)> {
+        self.rlva_relative_tick(tick.monotonic);
         let mut commands = Vec::new();
         if self.rlva.appearance_busy || !self.rlva.appearance.is_empty() {
-            self.rlva_answer_held_replies(&mut commands);
+            self.rlva_answer_held_replies(tick, &mut commands);
             return commands;
         }
         let mut pending = std::mem::take(&mut self.rlva.pending).into_iter();
@@ -861,12 +868,12 @@ impl World {
             {
                 continue;
             }
-            let go_on = self.rlva_at_receipt(source, c, &mut pending, &mut commands);
+            let go_on = self.rlva_at_receipt(tick, source, c, &mut pending, &mut commands);
             if !go_on {
                 break;
             }
         }
-        self.rlva_answer_held_replies(&mut commands);
+        self.rlva_answer_held_replies(tick, &mut commands);
         commands
     }
 
@@ -877,7 +884,7 @@ impl World {
     /// COF update: a query after a forced wear reads the outfit before the
     /// change has landed. Only a query that waits for data of its own (an
     /// inventory not loaded yet) holds the replies after it.
-    fn rlva_answer_held_replies(&mut self, commands: &mut Vec<(Uuid, NetCommand)>) {
+    fn rlva_answer_held_replies(&mut self, tick: super::Tick, commands: &mut Vec<(Uuid, NetCommand)>) {
         if !self.rlva.pending.iter().any(|(_, c)| matches!(c.param, super::Param::Reply(_))) {
             return;
         }
@@ -888,7 +895,7 @@ impl World {
                 kept.push((source, c));
                 continue;
             }
-            let go_on = self.rlva_at_receipt(source, c, &mut Vec::new().into_iter(), commands);
+            let go_on = self.rlva_at_receipt(tick, source, c, &mut Vec::new().into_iter(), commands);
             if !go_on {
                 blocked = true;
                 kept.append(&mut self.rlva.pending);
@@ -900,13 +907,14 @@ impl World {
     // Only the read view changes. Mutations always target the live store.
     fn rlva_at_receipt(
         &mut self,
+        tick: super::Tick,
         source: Uuid,
         c: super::Command,
         pending: &mut std::vec::IntoIter<(Uuid, super::Command)>,
         commands: &mut Vec<(Uuid, NetCommand)>,
     ) -> bool {
         let previous = std::mem::replace(&mut self.rlva.historical, c.received.0.clone());
-        let go_on = self.rlva_run_queued(source, c, pending, commands);
+        let go_on = self.rlva_run_queued(tick, source, c, pending, commands);
         self.rlva.historical = previous;
         go_on
     }
@@ -915,6 +923,7 @@ impl World {
     /// for what this one started.
     fn rlva_run_queued(
         &mut self,
+        tick: super::Tick,
         source: Uuid,
         c: super::Command,
         pending: &mut std::vec::IntoIter<(Uuid, super::Command)>,
@@ -936,7 +945,7 @@ impl World {
         if !self.rlva.controllers.accepts(source, c.param) {
             return true;
         }
-        if self.rlva_environment_command(source, &c) {
+        if self.rlva_environment_command(source, &c, tick.wall) {
             return true;
         }
         // A reply from RLVa's own state, queued to keep the order of the
@@ -981,7 +990,7 @@ impl World {
             return true;
         }
         if super::inventory::force_kind(&c.behaviour).is_some() {
-            if !self.rlva_inventory_force(source, &c) {
+            if !self.rlva_inventory_force_at(source, &c, tick.monotonic) {
                 self.rlva.pending.push((source, c));
             }
             // The next force command of the same object joins this one's
@@ -998,7 +1007,7 @@ impl World {
             return true;
         }
         if c.behaviour == "setgroup" {
-            commands.extend(self.rlva_group_force(source, &c, std::time::Instant::now()));
+            commands.extend(self.rlva_group_force(source, &c, tick.monotonic));
             return true;
         }
         let command = match c.behaviour.as_str() {

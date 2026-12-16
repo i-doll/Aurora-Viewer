@@ -5133,3 +5133,22 @@ fn rlva_teleport_offer_preflight_and_dispatch_agree() {
         );
     }
 }
+
+#[test]
+fn rlva_queue_waits_use_injected_elapsed_time_even_if_wall_clock_moves_back() {
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    command(&mut world.rlva, A, "@attachthis=force");
+    let mut tick = Tick {
+        monotonic: std::time::Instant::now() + std::time::Duration::from_secs(90),
+        wall: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(300),
+    };
+    world.rlva_pending_at(tick);
+    tick.monotonic += std::time::Duration::from_secs(30);
+    tick.wall = std::time::SystemTime::UNIX_EPOCH;
+    world.rlva_pending_at(tick);
+    assert_eq!(world.rlva.relative.issuers().collect::<Vec<_>>(), [A]);
+    tick.monotonic += std::time::Duration::from_nanos(1);
+    world.rlva_pending_at(tick);
+    assert!(world.rlva.relative.issuers().next().is_none());
+}
