@@ -8598,6 +8598,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   filtered_rows=2`; `chat-silent` disables ellipses and reports zero filtered
   rows while OOC and directed chat remain visible. `version` logs legacy/new
   handshakes with numeric `3040300` and implementation `2040213` at frame 740.
+  `version-order` checks camera and two issuers’ numeric replies at frame 740.
   `version-compat` seeds an owned attachment matching a creator compatibility
   entry and logs numeric `2092800`, retaining the same implementation number.
   `chat-home` enables the native `tph` shortcut, applies tplm and invokes the
