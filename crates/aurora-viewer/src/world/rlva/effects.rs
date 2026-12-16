@@ -237,6 +237,27 @@ impl Overlay {
 }
 
 impl Visuals {
+    pub(super) fn tween(&mut self, source: Uuid, option: &str, now: Instant) -> Result<(), &'static str> {
+        let overlay = self.overlays.get_mut(&source).ok_or("base behaviour not held")?;
+        let mut parts = option.split(';');
+        let (Some(alpha), Some(tint), Some(duration), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            return Err("invalid option");
+        };
+        let duration = scalar(duration).ok_or("invalid option")?;
+        let alpha = scalar(alpha);
+        let tint = vector(tint);
+        if alpha.is_none() && tint.is_none() {
+            return Err("invalid option");
+        }
+        if let Some(value) = alpha {
+            overlay.alpha.set([value], duration, now);
+        }
+        if let Some(value) = tint {
+            overlay.tint.set(value, duration, now);
+        }
+        Ok(())
+    }
+
     pub(super) fn set_alpha(&mut self, source: Uuid, value: Alpha, now: Instant) {
         if let Some(overlay) = self.overlays.get_mut(&source) {
             overlay.set_alpha(value, now);
@@ -284,18 +305,7 @@ impl Visuals {
             if query || !self.overlay_order.contains(&source) {
                 return None;
             }
-            let parts: Vec<_> = c.option.split(';').collect();
-            if let [alpha, tint, duration] = parts.as_slice()
-                && let Some(duration) = scalar(duration)
-            {
-                let overlay = self.overlays.get_mut(&source)?;
-                if let Some(alpha) = scalar(alpha) {
-                    overlay.alpha.set([alpha], duration, now);
-                }
-                if let Some(tint) = vector(tint) {
-                    overlay.tint.set(tint, duration, now);
-                }
-            }
+            let _ = self.tween(source, &c.option, now);
             return None;
         }
         // RlvBehaviourInfo::processModifier (rlvhelper.cpp): there is

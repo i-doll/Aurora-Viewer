@@ -1155,10 +1155,13 @@ impl App {
     fn rlva_environment_asset(&mut self) {
         use crate::scene::settings::SettingsState;
         use crate::world::{eep::Settings as Environment, env_select::SettingsKind};
-        let Some((actor, command)) = self.world.rlva.environment_request.take() else {
+        let Some((ticket, actor, command)) = self.world.rlva.environment_request.poll() else {
             return;
         };
-        if !self.world.rlva.enabled() || self.world.rlva.has_except("setenv", actor) {
+        if !self.world.rlva.enabled()
+            || self.world.rlva.has_except("setenv", actor)
+            || !self.world.rlva.controllers.accepts(actor, command.param)
+        {
             return;
         }
         let kind = if command.behaviour == "setenv_daycycle" {
@@ -1173,7 +1176,7 @@ impl App {
                 for id in folders.into_iter().take(16) {
                     self.world.inventory.request(id);
                 }
-                self.world.rlva.environment_request = Some((actor, command));
+                self.world.rlva.environment_request.defer(ticket, actor, command);
                 return;
             }
         };
@@ -1181,7 +1184,7 @@ impl App {
             return;
         };
         match self.scene.settings.get(asset) {
-            SettingsState::Pending => self.world.rlva.environment_request = Some((actor, command)),
+            SettingsState::Pending => self.world.rlva.environment_request.defer(ticket, actor, command),
             SettingsState::Failed => {}
             // LLEnvironment::setEnvironment(target, settings) by its type:
             // the user's ENV_LOCAL without a lock, ENV_EDIT under it, where a
