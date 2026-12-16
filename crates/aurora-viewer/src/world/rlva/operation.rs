@@ -19,29 +19,26 @@ pub(super) enum Operation {
 }
 
 pub(super) enum Decision {
-    Done(Outcome),
     Emit(Operation),
 }
 
 impl Rlva {
-    pub(super) fn decide_alpha(&self, issuer: Uuid, option: &str, now: Instant) -> Decision {
+    pub(super) fn decide_alpha(&self, issuer: Uuid, option: &str, now: Instant) -> Result<Decision, &'static str> {
         if !self
             .rules
             .get(&issuer)
             .is_some_and(|rules| rules.iter().any(|rule| rule.behaviour == "setoverlay" && rule.option.is_empty()))
         {
-            return Decision::Done(Outcome::Rejected);
+            return Err("base behaviour not held");
         }
         match Alpha::parse(option) {
-            Some(value) => Decision::Emit(Operation::SetAlpha { issuer, value, now }),
-            // Preserve the accepted no-op for an invalid scalar on a held base.
-            None => Decision::Done(Outcome::Processed),
+            Some(value) => Ok(Decision::Emit(Operation::SetAlpha { issuer, value, now })),
+            None => Err("invalid option"),
         }
     }
 
     pub(super) fn execute(&mut self, decision: Decision, behaviour: &str) -> Outcome {
         match decision {
-            Decision::Done(outcome) => return outcome,
             Decision::Emit(Operation::SetAlpha { issuer, value, now }) => self.visuals.set_alpha(issuer, value, now),
             // Capacity drops remain silent. They never rewrite a receipt.
             Decision::Emit(Operation::Reply { channel, text }) => self.reply(channel, behaviour, text),

@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 RLVa session and outcomes. Invalid overlay alpha and malformed tweens now report invalid options in diagnostics. A missing base remains distinct. No invalid value is applied. Environment requests are invalidated on issuer release and reset. Human validation pending.
 - 🔧 RLVa catalogue pilot on the fork (2026-12-16). Baseline covers mixed camera and version replies, compatibility by issuer, overlay dispositions and a repeatable workload. Human review and offline demo validation pending.
 - ✅ Run PR description and Review slots manually on the fork after repeated startup failures. Keep pull request fixture tests.
 - ✅ Skip Windows and macOS CI, release dry runs, media pack dry runs and FFmpeg smoke tests on i-doll/Aurora-Viewer. Skip the Windows signing test. Keep both platforms for publication.

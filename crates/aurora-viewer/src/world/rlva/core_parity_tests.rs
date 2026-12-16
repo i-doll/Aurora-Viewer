@@ -512,7 +512,7 @@ fn rlva_catalogue_dispositions() {
         (B, "setoverlay_alpha:0.4=force", Rejected),
         (B, "setoverlay=n", Processed),
         (A, "setoverlay_alpha:0.4=force", Processed),
-        (A, "setoverlay_alpha:bad=force", Processed),
+        (A, "setoverlay_alpha:bad=force", Rejected),
         (B, "clear=overlay", Processed),
         (A, "setoverlay=y", Processed),
         (A, "setoverlay=y", Unset),
@@ -623,4 +623,22 @@ fn rlva_overlay_alpha_is_private_to_its_owner() {
     assert!(!r.receive(&owner_say(B, "@setoverlay=n")));
     assert!(r.visuals.overlays.is_empty());
     assert_eq!(dictionary::commands("setoverlay", dictionary::FORCE, true), ["setoverlay_tween"]);
+}
+
+#[test]
+fn rlva_overlay_reports_the_actual_failure() {
+    let mut r = enabled();
+    for text in ["setoverlay_alpha:bad=force", "setoverlay_tween:bad=force"] {
+        let parse = || Command::parse(text).unwrap();
+        assert_eq!(
+            r.process_report(A, parse()),
+            (diagnostics::Outcome::Rejected, Some("base behaviour not held"))
+        );
+        say(&mut r, A, "@setoverlay=n");
+        assert_eq!(
+            r.process_report(A, parse()),
+            (diagnostics::Outcome::Rejected, Some("invalid option"))
+        );
+        say(&mut r, A, "@clear");
+    }
 }
