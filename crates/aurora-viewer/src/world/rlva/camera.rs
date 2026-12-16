@@ -48,9 +48,23 @@ pub struct CameraView {
     pub eye_offset_scale: Option<f32>,
     /// RlvActions::canChangeToMouselook refuses mouselook.
     pub no_mouselook: bool,
+    pub distance: Option<DistanceLimit>,
     /// RlvActions::isCameraPresetLocked: the user's offsets are not theirs
     /// to change for now.
     pub preset_locked: bool,
+}
+
+/// The single constraint used for both camera placement and zoom input.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DistanceLimit {
+    Avatar(f32, f32),
+    Origin(f32, f32),
+}
+
+impl CameraView {
+    pub fn pinned_to_head(&self) -> bool {
+        matches!(self.distance, Some(DistanceLimit::Avatar(_, 0.0)))
+    }
 }
 
 /// RlvForceHandler<RLV_BHVR_SETCAM_FOCUS>: a UUID defaults to its object's
@@ -263,10 +277,21 @@ impl Rlva {
         self.camera_number(name, minimum).unwrap_or(default)
     }
 
+    /// Equal avatar limits win. Otherwise use the origin limits when present.
+    fn active_distance_limit(&self) -> Option<DistanceLimit> {
+        let avatar = self.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
+        if !avatar.is_some_and(|(min, max)| min == max)
+            && let Some((min, max)) = self.camera_distance_limits("setcam_origindistmin", "setcam_origindistmax")
+        {
+            return Some(DistanceLimit::Origin(min, max));
+        }
+        avatar.map(|(min, max)| DistanceLimit::Avatar(min, max))
+    }
+
     /// RlvActions::getCameraAvatarDistanceLimits and
     /// getCameraOriginDistanceLimits (indra/newview/rlvactions.cpp): the two
     /// limits once one of them is set, the other at its default.
-    pub fn camera_distance_limits(&self, low: &str, high: &str) -> Option<(f32, f32)> {
+    fn camera_distance_limits(&self, low: &str, high: &str) -> Option<(f32, f32)> {
         let (min, max) = (self.camera_number(low, true), self.camera_number(high, false));
         (min.is_some() || max.is_some()).then(|| (min.unwrap_or(0.0), max.unwrap_or(f32::INFINITY)))
     }
@@ -374,6 +399,7 @@ impl Rlva {
                 .camera_value("setcam_eyeoffsetscale")
                 .and_then(|v| numeric::finite(numeric::stof(v))),
             no_mouselook: !self.can_mouselook(),
+            distance: self.active_distance_limit(),
             preset_locked: self.camera_preset_locked(Uuid::nil()),
         }
     }
