@@ -5056,3 +5056,44 @@ fn rlva_setenv_reset_is_an_unknown_command_like_the_legacy_viewer() {
     assert!(!environment::command_names(true).iter().any(|name| name == "setenv_reset"));
     assert!(!command_list("setenv_;force").split(';').any(|name| name == "setenv_reset"));
 }
+
+#[test]
+fn rlva_network_policy_preserves_partial_patterns_and_preview_fallback() {
+    use aurora_net::inventory::{InvItem, operations::NewItem};
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let preview = |asset_type| {
+        NetCommand::PreviewInventoryItem(InvItem {
+            asset_type,
+            ..Default::default()
+        })
+    };
+    let create = |kind| NetCommand::CreateInventoryItem {
+        parent: Uuid::nil(),
+        kind,
+        name: String::new(),
+        permissions: None,
+    };
+    assert!(world.rlva_allows_command(&preview(0), Uuid::nil()));
+    world.rlva.configure(true);
+    command(
+        &mut world.rlva,
+        A,
+        "@viewtexture=n,viewnote=n,viewscript=n,showloc=n,alwaysrun=n,temprun=n",
+    );
+    for kind in [0, 7, 10] {
+        assert!(!world.rlva_allows_command(&preview(kind), Uuid::nil()));
+    }
+    for cmd in [
+        preview(99),
+        create(NewItem::Note),
+        NetCommand::SetAlwaysRun(false),
+        NetCommand::RequestGroups,
+        NetCommand::RequestBalance,
+        NetCommand::ClearObjectCache,
+        NetCommand::TeleportCancel,
+    ] {
+        assert!(world.rlva_allows_command(&cmd, Uuid::nil()));
+    }
+    assert!(!world.rlva_allows_command(&create(NewItem::Landmark), Uuid::nil()));
+    assert!(!world.rlva_allows_command(&NetCommand::SetAlwaysRun(true), Uuid::nil()));
+}
