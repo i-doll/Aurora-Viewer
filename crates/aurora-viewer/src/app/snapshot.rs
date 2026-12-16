@@ -2681,7 +2681,7 @@ LUT_3D_SIZE {n}
                 shadows: self.photo_shadow_view(),
                 env: env_view(&env_ui, &self.world.eep),
                 back_key: self.settings.keybinds.get(crate::keybinds::Action::ResetCamera)[0].clone(),
-                free_refused: self.world.rlva.camera_view_held(),
+                free_refused: self.world.rlva.camera_view_held() || self.camera.rlva_mouselook_locked(),
                 quality_reduced,
                 pano: self.capture_360.shown().map(|shown| crate::ui::snapshot::PanoShown {
                     image: shown.image.clone(),
@@ -2770,7 +2770,7 @@ LUT_3D_SIZE {n}
                 shadows: self.photo_shadow_view(),
                 env: env_view(&self.env_ui, &self.world.eep),
                 back_key: self.settings.keybinds.get(crate::keybinds::Action::ResetCamera)[0].clone(),
-                free_refused: self.world.rlva.camera_view_held(),
+                free_refused: self.world.rlva.camera_view_held() || self.camera.rlva_mouselook_locked(),
                 quality_reduced,
                 pano: self.capture_360.shown().map(|shown| crate::ui::snapshot::PanoShown {
                     image: shown.image.clone(),
@@ -2951,7 +2951,7 @@ LUT_3D_SIZE {n}
         }
         // RLVa holds the view: the free camera ends and does not start
         // (`Rlva::camera_view_held`)
-        if self.world.rlva.camera_view_held() {
+        if self.world.rlva.camera_view_held() || self.camera.rlva_mouselook_locked() {
             self.snapshots.ui.free.on = false;
             self.director.free = false;
         }
