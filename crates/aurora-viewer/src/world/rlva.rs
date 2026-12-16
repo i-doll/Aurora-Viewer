@@ -706,6 +706,7 @@ impl Rlva {
         self.version.forget(source);
         let was_fov_locked = self.has("setcam_fovmin") || self.has("setcam_fovmax");
         self.watchdog.sources.remove(&source);
+        self.watchdog.issuer_roots.remove(&source);
         self.visuals.forget(source);
         if self.self_detach.is_some_and(|(id, _)| id == source) {
             self.self_detach = None;
@@ -782,7 +783,12 @@ impl Rlva {
         let active = self.active_issuers();
         self.lookups.retain(|id, _| active.contains(id));
         for id in active {
-            self.lookups.entry(id).or_insert_with(|| (present(id), 0));
+            // An attachment can arrive after its first OwnerSay and go
+            // away again between GC passes. Remember even a brief sighting.
+            let lookup = self.lookups.entry(id).or_default();
+            if !lookup.0 && present(id) {
+                *lookup = (true, 0);
+            }
         }
     }
 
@@ -1049,6 +1055,18 @@ impl Rlva {
                 } else {
                     Outcome::Unset
                 };
+                if self.preferences.debug_commands && c.param == Param::Remove && c.option.is_empty() && self.has(&c.behaviour) {
+                    let same = self.live.rules.get(&source).is_some_and(|rules| {
+                        rules
+                            .iter()
+                            .any(|r| canonical(&r.behaviour) == canonical(&c.behaviour) && r.general())
+                    });
+                    let other = self.has_except(&c.behaviour, source);
+                    log::info!(
+                        "RLVa release of {}: still held by same issuer={same}, another issuer={other}",
+                        c.behaviour
+                    );
+                }
                 if !self.live.rules.contains_key(&source) {
                     self.lookups.remove(&source);
                 }
