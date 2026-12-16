@@ -938,9 +938,9 @@ impl Rlva {
         if was_fov_locked && !self.has("setcam_fovmin") && !self.has("setcam_fovmax") {
             self.camera_values.remove("setcam_fov");
         }
-        self.pending.retain(|(id, _)| *id != source);
+        self.pending.retain(|(id, c)| *id != source || c.behaviour == NOTICE);
         self.appearance.retain(|(id, _)| *id != source);
-        self.viewer.retain(|(id, _)| *id != source);
+        self.viewer.retain(|(id, c)| *id != source || c.behaviour == NOTICE);
     }
 
     /// An issuer that is gone, detached (RlvHandler::onDetach) or collected
@@ -970,11 +970,29 @@ impl Rlva {
     /// an issuer seen then and gone before that collection expires at once
     /// instead of after twenty misses. Run when rules were just stored;
     /// `collect` covers the issuers that came another way.
+    fn active_issuers(&self) -> BTreeSet<Uuid> {
+        self.live
+            .rules
+            .keys()
+            .copied()
+            .chain(
+                self.pending
+                    .iter()
+                    .chain(&self.viewer)
+                    .filter(|(_, cmd)| cmd.behaviour != NOTICE)
+                    .map(|(id, _)| *id),
+            )
+            .chain(self.appearance.iter().map(|(id, _)| *id))
+            .chain(self.environment_request.current())
+            .chain(self.relative.issuers())
+            .filter(|id| !id.is_nil())
+            .collect()
+    }
+
     pub fn resolve_sources(&mut self, present: impl Fn(Uuid) -> bool) {
-        if self.lookups.len() == self.view().rules.len() {
-            return;
-        }
-        for &id in self.live.rules.keys() {
+        let active = self.active_issuers();
+        self.lookups.retain(|id, _| active.contains(id));
+        for id in active {
             self.lookups.entry(id).or_insert_with(|| (present(id), 0));
         }
     }
@@ -1004,7 +1022,6 @@ impl Rlva {
         for id in expired {
             self.release(id);
         }
-        self.lookups.retain(|id, _| self.live.rules.contains_key(id));
     }
 
     pub fn rules_for<'a>(&'a self, name: &str, actor: Uuid) -> impl Iterator<Item = (Uuid, &'a str)> {
