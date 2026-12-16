@@ -1097,6 +1097,15 @@ impl Camera {
     /// them in the same message already bind.
     pub fn read_rlva(&mut self, rlva: &crate::world::rlva::Rlva) {
         self.rlva = rlva.camera_view();
+        // At zero distance the zoom ray may never intersect the head.
+        // A geometric boom clamp cannot stop hidden zoom in that case.
+        if self.zoom_pinned() {
+            self.drag_zoom = None;
+        }
+    }
+
+    fn zoom_pinned(&self) -> bool {
+        self.rlva.pinned_to_head() && self.flycam.is_none()
     }
 
     /// LLAgentCamera::getCameraOffsetInitial: the offset behind the avatar,
@@ -2328,6 +2337,9 @@ impl Camera {
 
     /// LLAgentCamera::setCameraZoomFraction.
     pub fn set_zoom_fraction(&mut self, fraction: f32) {
+        if self.zoom_pinned() {
+            return;
+        }
         let f = fraction.clamp(0.0, 1.0);
         if self.focus_on_avatar && self.third_person() {
             let new = MAX_ZOOM_FRACTION + (MIN_ZOOM_FRACTION - MAX_ZOOM_FRACTION) * f;
@@ -2422,6 +2434,9 @@ impl Camera {
     }
 
     fn orbit_in_with_mouselook(&mut self, meters: f32, agent: &mut AgentState, s: &CameraSettings, allow_mouselook: bool) {
+        if self.zoom_pinned() {
+            return;
+        }
         // the wheel or the keys take over from a drag's gliding zoom
         self.drag_zoom = None;
         if self.focus_on_avatar && self.third_person() {
@@ -2468,6 +2483,9 @@ impl Camera {
     /// mouselook), `clicks` > 0 zooms out. Returns true when the settings
     /// changed: Ctrl / Shift + wheel raise the camera / the focus point.
     pub fn scroll(&mut self, clicks: f32, ctrl: bool, shift: bool, agent: &mut AgentState, s: &mut CameraSettings) -> bool {
+        if self.zoom_pinned() {
+            return false;
+        }
         if self.vr_mode == Some(VrView::Avatar) {
             if clicks.is_finite() && !s.disable_wheel_zoom {
                 self.vr_native_input();
@@ -2596,6 +2614,9 @@ impl Camera {
     /// The zoom of a camera drag: the distance it asks (LLAgentCamera::
     /// cameraZoomIn's limits), followed by `follow_drag_zoom`.
     fn drag_zoom(&mut self, fraction: f32) {
+        if self.zoom_pinned() {
+            return;
+        }
         let held = self.focus_offset_target;
         let from = self.drag_zoom.map(|z| z.goal.exp()).filter(|d| d.is_finite() && *d > 0.0);
         if let Some(distance) = from {
@@ -2763,6 +2784,10 @@ impl Camera {
     /// and up/down tilt retain focus on the avatar unless already unlocked.
     pub fn apply_keys(&mut self, keys: CameraKeys, unlock: bool, agent: &mut AgentState, s: &CameraSettings, dt: f32) {
         let mut keys = keys;
+        if self.zoom_pinned() {
+            keys.zoom_in = 0.0;
+            keys.zoom_out = 0.0;
+        }
         if self.vr_mode == Some(VrView::Avatar) {
             if keys.any() {
                 self.vr_native_input();
@@ -2884,6 +2909,9 @@ impl Camera {
     }
 
     pub fn gamepad_zoom(&mut self, rate: f32, dt: f32, agent: &mut AgentState, s: &CameraSettings) {
+        if self.zoom_pinned() {
+            return;
+        }
         if rate != 0.0 {
             self.prepare_gamepad_seated_camera();
         }
@@ -6778,6 +6806,44 @@ mod tests {
         rlva_command(&mut w, command);
         settle(&mut cam, &mut w, &s);
         (cam, w, s)
+    }
+
+    #[test]
+    fn rlva_origin_limit_supersedes_an_unequal_avatar_range_for_zoom() {
+        let (mut cam, mut w, mut s) = rlva_avatar_camera("@setcam_avdistmin:1=n,setcam_avdistmax:0=n,setcam_origindistmax:3=n");
+        assert!(!cam.zoom_pinned());
+        let zoom = cam.zoom_fraction;
+        cam.scroll(-1.0, false, false, &mut w.agent, &mut s);
+        assert!(cam.zoom_fraction < zoom);
+        rlva_command(&mut w, "@setcam_avdistmin:1=y");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.zoom_pinned());
+    }
+
+    #[test]
+    fn rlva_forced_head_view_discards_hidden_zoom_until_release() {
+        for name in ["camdistmax", "setcam_avdistmax"] {
+            let (mut cam, mut w, mut s) = rlva_avatar_camera("@clear");
+            cam.scroll(2.0, false, false, &mut w.agent, &mut s);
+            settle(&mut cam, &mut w, &s);
+            let before = cam.position.distance(rlva_head(&cam));
+            let zoom = cam.zoom_fraction;
+            rlva_command(&mut w, &format!("@{name}:0=n"));
+            settle(&mut cam, &mut w, &s);
+            for _ in 0..24 {
+                cam.scroll(1.0, false, false, &mut w.agent, &mut s);
+                cam.orbit_in(-1.0, &mut w.agent, &s);
+                cam.gamepad_zoom(-1.0, 0.1, &mut w.agent, &s);
+                cam.update(&mut w, &s, &frame(1.0 / 60.0));
+            }
+            cam.set_zoom_fraction(0.0);
+            assert_eq!(cam.zoom_fraction, zoom);
+            rlva_command(&mut w, &format!("@{name}:0=y"));
+            settle(&mut cam, &mut w, &s);
+            assert!((cam.position.distance(rlva_head(&cam)) - before).abs() < 0.01);
+            cam.scroll(1.0, false, false, &mut w.agent, &mut s);
+            assert!(cam.zoom_fraction > zoom);
+        }
     }
 
     #[test]
