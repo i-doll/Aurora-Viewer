@@ -901,6 +901,7 @@ impl World {
         // A @notify line told while this queue waited: sent in its place,
         // behind the camera and debug commands queued before it.
         if c.behaviour == super::NOTICE {
+            debug_assert!(c.received.subscriber().is_some());
             if let super::Param::Reply(channel) = c.param {
                 if self.rlva.viewer.is_empty() {
                     self.rlva.reply(channel, "notify", c.option);
