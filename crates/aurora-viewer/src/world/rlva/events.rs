@@ -144,7 +144,7 @@ impl World {
         );
         // (onDetach walks the objects that hold restrictions: a prim that
         // holds none keeps the commands it has queued)
-        gone.retain(|source| self.rlva.rules.contains_key(source));
+        gone.retain(|source| self.rlva.view().rules.contains_key(source));
         for source in gone {
             self.rlva.release(source);
         }

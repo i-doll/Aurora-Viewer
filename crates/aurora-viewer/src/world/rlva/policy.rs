@@ -839,9 +839,7 @@ impl World {
             {
                 continue;
             }
-            let live = self.rlva.rewind(&c);
-            let go_on = self.rlva_run_queued(source, c, &mut pending, &mut commands);
-            self.rlva.resume(live);
+            let go_on = self.rlva_at_receipt(source, c, &mut pending, &mut commands);
             if !go_on {
                 break;
             }
@@ -868,15 +866,27 @@ impl World {
                 kept.push((source, c));
                 continue;
             }
-            let live = self.rlva.rewind(&c);
-            let go_on = self.rlva_run_queued(source, c, &mut Vec::new().into_iter(), commands);
-            self.rlva.resume(live);
+            let go_on = self.rlva_at_receipt(source, c, &mut Vec::new().into_iter(), commands);
             if !go_on {
                 blocked = true;
                 kept.append(&mut self.rlva.pending);
             }
         }
         self.rlva.pending = kept;
+    }
+
+    // Only the read view changes. Mutations always target the live store.
+    fn rlva_at_receipt(
+        &mut self,
+        source: Uuid,
+        c: super::Command,
+        pending: &mut std::vec::IntoIter<(Uuid, super::Command)>,
+        commands: &mut Vec<(Uuid, NetCommand)>,
+    ) -> bool {
+        let previous = std::mem::replace(&mut self.rlva.historical, c.received.0.clone());
+        let go_on = self.rlva_run_queued(source, c, pending, commands);
+        self.rlva.historical = previous;
+        go_on
     }
 
     /// One queued command. False stops the queue: the commands after it wait
@@ -907,7 +917,7 @@ impl World {
             return true;
         }
         // A reply from RLVa's own state, queued to keep the order of the
-        // replies: it reads the rules it was received under (`rewind`).
+        // replies: it reads the rules it was received under (receipt view).
         if let super::Param::Reply(channel) = c.param
             && self.rlva.viewer.is_empty()
             && let Some(text) = self.rlva.inline_reply(source, &c)

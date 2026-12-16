@@ -25,6 +25,7 @@ pub(super) enum Decision {
 impl Rlva {
     pub(super) fn decide_alpha(&self, issuer: Uuid, option: &str, now: Instant) -> Result<Decision, &'static str> {
         if !self
+            .view()
             .rules
             .get(&issuer)
             .is_some_and(|rules| rules.iter().any(|rule| rule.behaviour == "setoverlay" && rule.option.is_empty()))
