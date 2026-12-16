@@ -29,22 +29,6 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 use uuid::Uuid;
 
-pub const MODIFIERS: &[&str] = &[
-    "setoverlay_texture",
-    "setoverlay_tint",
-    "setoverlay_tween",
-    "setsphere_mode",
-    "setsphere_origin",
-    "setsphere_color",
-    "setsphere_distmin",
-    "setsphere_distmax",
-    "setsphere_distextend",
-    "setsphere_param",
-    "setsphere_tween",
-    "setsphere_valuemin",
-    "setsphere_valuemax",
-];
-
 #[derive(Clone)]
 struct Tween<const N: usize> {
     from: [f32; N],
