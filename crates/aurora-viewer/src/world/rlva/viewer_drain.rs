@@ -23,7 +23,7 @@ impl Rlva {
         let text = self.version.answer(actor, kind, command);
         self.resume(live);
         if let Some(text) = text {
-            self.reply(channel, &command.behaviour, text);
+            self.publish_inline(channel, &command.behaviour, text);
             return true;
         }
         false

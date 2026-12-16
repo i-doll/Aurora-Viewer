@@ -30,7 +30,6 @@ use std::time::Instant;
 use uuid::Uuid;
 
 pub const MODIFIERS: &[&str] = &[
-    "setoverlay_alpha",
     "setoverlay_texture",
     "setoverlay_tint",
     "setoverlay_tween",
@@ -211,7 +210,39 @@ fn format_values(values: &[f32]) -> String {
     values.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join("/")
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Alpha {
+    Reset,
+    Value(f32),
+}
+
+impl Alpha {
+    pub(super) fn parse(option: &str) -> Option<Self> {
+        if option.is_empty() {
+            Some(Self::Reset)
+        } else {
+            scalar(option).map(Self::Value)
+        }
+    }
+}
+
+impl Overlay {
+    fn set_alpha(&mut self, value: Alpha, now: Instant) {
+        let alpha = match value {
+            Alpha::Reset => 1.0,
+            Alpha::Value(x) => x,
+        };
+        self.alpha.set([alpha], 0.0, now);
+    }
+}
+
 impl Visuals {
+    pub(super) fn set_alpha(&mut self, source: Uuid, value: Alpha, now: Instant) {
+        if let Some(overlay) = self.overlays.get_mut(&source) {
+            overlay.set_alpha(value, now);
+        }
+    }
+
     pub fn forget(&mut self, source: Uuid) {
         self.overlays.remove(&source);
         self.spheres.remove(&source);
@@ -290,8 +321,8 @@ impl Visuals {
                     if query {
                         return Some(format_values(&effect.alpha.to));
                     }
-                    if let Some(value) = or_default(&c.option, [1.0], |o| scalar(o).map(|v| [v])) {
-                        effect.alpha.set(value, 0.0, now);
+                    if let Some(value) = Alpha::parse(&c.option) {
+                        effect.set_alpha(value, now);
                     }
                 }
                 "tint" => {
