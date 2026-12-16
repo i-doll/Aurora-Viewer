@@ -493,3 +493,54 @@ fn core_g5_notify_lines_wait_behind_the_queued_replies() {
         "with nothing queued, the line is immediate"
     );
 }
+
+#[test]
+fn rlva_catalogue_dispositions() {
+    use diagnostics::Outcome::*;
+    let mut r = enabled();
+    for (issuer, command, expected) in [
+        (A, "versionnum=y", Unset),
+        (A, "versionnum=n", Rejected),
+        (A, "version_sec=42", Rejected),
+        (A, "versionnum=0", Rejected),
+        (A, "versionnum=2147483647", Rejected),
+        (A, "setoverlay_alpha=y", Rejected),
+        (A, "setoverlay_alpha:0.4=force", Rejected),
+        (A, "setoverlay:x=n", Rejected),
+        (A, "setoverlay=n", Processed),
+        (A, "setoverlay=n", Duplicate),
+        (B, "setoverlay_alpha:0.4=force", Rejected),
+        (B, "setoverlay=n", Processed),
+        (A, "setoverlay_alpha:0.4=force", Processed),
+        (A, "setoverlay_alpha:bad=force", Processed),
+        (B, "clear=overlay", Processed),
+        (A, "setoverlay=y", Processed),
+        (A, "setoverlay=y", Unset),
+    ] {
+        assert_eq!(r.process(issuer, Command::parse(command).unwrap()), expected, "{command}");
+    }
+    assert!(!r.has("setoverlay"));
+    assert_eq!(r.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 0);
+    say(&mut r, A, "@versionnum=42");
+    assert_eq!(replies(&mut r), [reply(42, "3040300")]);
+    assert_eq!(r.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+#[ignore = "manual timing sample for the RLVa catalogue migration"]
+fn rlva_catalogue_workload() {
+    for _ in 0..6 {
+        let mut r = enabled();
+        let start = Instant::now();
+        for _ in 0..600 {
+            say(&mut r, A, "@versionnum=42");
+        }
+        for _ in 0..500 {
+            say(&mut r, B, "@setoverlay=n,setoverlay=y");
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(r.out.len(), 600);
+        assert!(r.pending.is_empty() && r.viewer.is_empty() && !r.has("setoverlay"));
+        eprintln!("RLVa workload {elapsed:?}, peak output {}", r.out.len());
+    }
+}
