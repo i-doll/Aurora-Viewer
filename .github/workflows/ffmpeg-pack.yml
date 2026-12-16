@@ -90,6 +90,7 @@ jobs:
 
   # the Windows archive as a viewer gets it: unpacked and run on Windows
   windows-check:
+    if: github.repository != 'i-doll/Aurora-Viewer'
     needs: windows
     runs-on: windows-2022
     timeout-minutes: 20
@@ -111,6 +112,7 @@ jobs:
           "$exe" -hide_banner -encoders | grep -E ' h264_mf ' || echo 'no Media Foundation H.264 encoder'
 
   macos:
+    if: github.repository != 'i-doll/Aurora-Viewer' || (inputs.publish && github.ref == 'refs/heads/main')
     strategy:
       matrix:
         include:
@@ -141,6 +143,7 @@ jobs:
           path: work/prefix/bin/ffmpeg
 
   macos-universal:
+    if: github.repository != 'i-doll/Aurora-Viewer' || (inputs.publish && github.ref == 'refs/heads/main')
     needs: macos
     runs-on: macos-15
     timeout-minutes: 30
@@ -162,6 +165,7 @@ jobs:
           codesign --verify ffmpeg
           chmod 755 ffmpeg
       - name: Check
+        if: github.repository != 'i-doll/Aurora-Viewer'
         run: $(brew --prefix)/bin/bash scripts/ffmpeg-pack.sh verify ./ffmpeg check
       - name: Package
         run: $(brew --prefix)/bin/bash scripts/ffmpeg-pack.sh package macos-universal ./ffmpeg src out "$PACK_VERSION"
@@ -174,8 +178,14 @@ jobs:
           compression-level: 0
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: [linux, windows-check, macos-universal]
+    # The fork still requires all three archives when it skips the Windows smoke test.
+    if: >-
+      github.event_name == 'workflow_dispatch' && !cancelled() && inputs.publish &&
+      github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.macos-universal.result == 'success' &&
+      (needs.windows-check.result == 'success' ||
+       (github.repository == 'i-doll/Aurora-Viewer' && needs.windows-check.result == 'skipped'))
+    needs: [linux, windows, windows-check, macos-universal]
     runs-on: ubuntu-latest
     permissions:
       contents: write

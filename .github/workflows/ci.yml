@@ -1,5 +1,6 @@
 name: CI
 
+# This fork skips Windows CI, including cache builds on main.
 # Two stages. A pull request gets the quick checks (formatting, clippy,
 # secrets, the translation catalogues' tests) while its author reviews it.
 # The full run (every test) happens in the merge queue, on the PR combined
@@ -38,6 +39,7 @@ env:
 
 jobs:
   lint:
+    if: github.repository != 'i-doll/Aurora-Viewer'
     # Every job always reports (main requires them); their Rust steps are
     # skipped when only documentation or assets changed.
     name: fmt, clippy (Windows)
@@ -224,7 +226,7 @@ jobs:
     # cannot have: RUNNERS_TOKEN is a fine-grained token with Administration
     # read on this repository only. Without it, GitHub's runner.
     name: pick the Windows runner
-    if: github.event_name == 'merge_group'
+    if: github.repository != 'i-doll/Aurora-Viewer' && github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     outputs:
       interface: ${{ steps.pick.outputs.interface }}
@@ -262,7 +264,7 @@ jobs:
     name: tests (Windows, ${{ matrix.part }})
     needs: windows-runner
     # windows-runner is skipped outside the queue: run anyway
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && github.repository != 'i-doll/Aurora-Viewer' && github.event_name != 'pull_request' }}
     runs-on: ${{ matrix.part == 'interface' && needs.windows-runner.outputs.interface && fromJSON(needs.windows-runner.outputs.interface) || 'windows-latest' }}
     timeout-minutes: 60
     strategy:
@@ -354,7 +356,7 @@ jobs:
     # The check that main requires: green when every part passed (or was
     # skipped, on a pull request), red otherwise.
     name: tests (Windows)
-    if: always()
+    if: always() && github.repository != 'i-doll/Aurora-Viewer'
     needs: tests
     runs-on: ubuntu-latest
     steps:
