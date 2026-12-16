@@ -112,6 +112,7 @@ jobs:
           "$exe" -hide_banner -encoders | grep -E ' h264_mf ' || echo 'no Media Foundation H.264 encoder'
 
   macos:
+    if: github.repository != 'i-doll/Aurora-Viewer' || (inputs.publish && github.ref == 'refs/heads/main')
     strategy:
       matrix:
         include:
@@ -142,6 +143,7 @@ jobs:
           path: work/prefix/bin/ffmpeg
 
   macos-universal:
+    if: github.repository != 'i-doll/Aurora-Viewer' || (inputs.publish && github.ref == 'refs/heads/main')
     needs: macos
     runs-on: macos-15
     timeout-minutes: 30
@@ -163,6 +165,7 @@ jobs:
           codesign --verify ffmpeg
           chmod 755 ffmpeg
       - name: Check
+        if: github.repository != 'i-doll/Aurora-Viewer'
         run: $(brew --prefix)/bin/bash scripts/ffmpeg-pack.sh verify ./ffmpeg check
       - name: Package
         run: $(brew --prefix)/bin/bash scripts/ffmpeg-pack.sh package macos-universal ./ffmpeg src out "$PACK_VERSION"

@@ -182,6 +182,7 @@ jobs:
   # (build-darwin-universal); bash 4 and GNU sed as the Legacy Viewer's own
   # macOS job installs them (its .github/workflows/build_viewer.yml)
   macos:
+    if: github.repository != 'i-doll/Aurora-Viewer' || inputs.publish
     runs-on: macos-15
     timeout-minutes: 180
     steps:
