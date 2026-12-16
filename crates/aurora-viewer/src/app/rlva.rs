@@ -1218,7 +1218,10 @@ impl App {
             camera::{FocusRequest, FocusTarget},
         };
         for (actor, c) in std::mem::take(&mut self.world.rlva.viewer) {
-            // @version*, @getstatus* and @getcommand queued behind these to
+            if self.world.rlva.drain_version(actor, &c) {
+                continue;
+            }
+            // @getstatus* and @getcommand queued behind these to
             // keep the replies in order, with the rules they were received
             // under
             if let Param::Reply(channel) = c.param {

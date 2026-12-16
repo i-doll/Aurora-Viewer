@@ -81,6 +81,7 @@ pub mod switch;
 mod teleport;
 mod temporary;
 mod version;
+mod viewer_drain;
 mod wardrobe;
 pub mod watchdog;
 mod wear_locks;
