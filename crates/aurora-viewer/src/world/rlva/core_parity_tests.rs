@@ -664,11 +664,23 @@ fn rlva_collects_ruleless_work_and_preserves_earned_notices() {
     say(&mut r, B, "@notify:42;fly=n");
     say(&mut r, TARGET, "@getcam_avdist=11");
     r.notify("fly");
-    assert_eq!(r.pending.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [TARGET, A, B]);
+    assert_eq!(
+        r.pending
+            .iter()
+            .map(|(id, c)| c.received.subscriber().unwrap_or(*id))
+            .collect::<Vec<_>>(),
+        [TARGET, A, B]
+    );
     r.resolve_sources(|_| true);
     r.collect(Instant::now(), |id| id != TARGET);
     r.release(A);
-    assert_eq!(r.pending.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [A, B]);
+    assert_eq!(
+        r.pending
+            .iter()
+            .map(|(id, c)| c.received.subscriber().unwrap_or(*id))
+            .collect::<Vec<_>>(),
+        [A, B]
+    );
     r.configure(false);
     assert!(r.pending.is_empty());
 }

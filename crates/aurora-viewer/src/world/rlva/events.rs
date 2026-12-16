@@ -72,12 +72,12 @@ impl Rlva {
             strict: false,
             param: super::Param::Reply(channel),
             environment_locked: false,
-            received: super::Received::default(),
+            received: super::Received::notice(subscriber),
         };
         if !self.pending.is_empty() && self.pending.len() < super::MAX_QUEUED {
-            self.pending.push((subscriber, notice()));
+            self.pending.push((Uuid::nil(), notice()));
         } else if self.pending.is_empty() && !self.viewer.is_empty() && self.viewer.len() < super::MAX_QUEUED {
-            self.viewer.push((subscriber, notice()));
+            self.viewer.push((Uuid::nil(), notice()));
         } else {
             self.reply(channel, "notify", text);
         }
