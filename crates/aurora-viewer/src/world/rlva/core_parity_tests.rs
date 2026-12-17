@@ -656,3 +656,48 @@ fn rlva_equal_count_replacement_preserves_receipt_order() {
     }
     assert!(r.live.issued_order.is_empty() && r.live.rules.is_empty() && r.live.issued.is_empty());
 }
+
+#[test]
+fn rlva_collects_ruleless_work_and_preserves_earned_notices() {
+    let mut r = enabled();
+    say(&mut r, A, "@notify:42;fly=n");
+    say(&mut r, B, "@notify:42;fly=n");
+    say(&mut r, TARGET, "@getcam_avdist=11");
+    r.notify("fly");
+    assert_eq!(
+        r.pending
+            .iter()
+            .map(|(id, c)| c.received.subscriber().unwrap_or(*id))
+            .collect::<Vec<_>>(),
+        [TARGET, A, B]
+    );
+    r.resolve_sources(|_| true);
+    r.collect(Instant::now(), |id| id != TARGET);
+    r.release(A);
+    assert_eq!(
+        r.pending
+            .iter()
+            .map(|(id, c)| c.received.subscriber().unwrap_or(*id))
+            .collect::<Vec<_>>(),
+        [A, B]
+    );
+    r.configure(false);
+    assert!(r.pending.is_empty());
+}
+
+#[test]
+fn rlva_relative_retry_boundary() {
+    let mut waiting = relative::RelativeWear::default();
+    let now = Instant::now();
+    for _ in 0..257 {
+        waiting.wait(A, Command::parse("attachthis=force").unwrap(), now);
+    }
+    assert_eq!(waiting.update(now + Duration::from_secs(30), 255, |_| true).len(), 255);
+    assert_eq!(waiting.issuers().count(), 1);
+    assert!(
+        waiting
+            .update(now + Duration::from_secs(30) + Duration::from_nanos(1), 1, |_| true)
+            .is_empty()
+    );
+    assert_eq!(waiting.issuers().count(), 0);
+}
