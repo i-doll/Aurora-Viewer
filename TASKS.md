@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 RLVa switch (#5936). Aurora samples the preference on each login instead of requiring a Firestorm-style restart. Current restrictions remain until logout (#1866). Human validation pending.
 - 🔧 RLVa Mouselook lock. Aurora optionally enters and holds desktop Mouselook at an effective zero avatar distance maximum. Firestorm’s distance clamp remains the default. The optional lock respects Mouselook prohibitions and restores zoom only after automatic entry. Human validation pending.
 - 🔧 RLVa command catalogue. Registration now supplies the accepted forms, experimental and strict flags, viewer routing and modifier base. Unlisted extensions stay out of discovery. Existing environment handlers retain dynamic names. Human validation pending.
 - 🔧 Viewer transport. The client belongs to the checked dispatch module. The scene borrows asset services only. Protocol replies, nonzero viewer reports and pose consent keep their specific exemptions. Already approved friend rights updates resume without re-enqueueing. No new capability or permission is granted. Human validation pending.
