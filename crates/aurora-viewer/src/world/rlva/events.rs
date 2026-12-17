@@ -91,9 +91,22 @@ impl Rlva {
 impl World {
     /// After an OwnerSay stored rules: whether their issuers are known
     /// objects (`Rlva::resolve_sources`).
-    pub(crate) fn rlva_resolve_sources(&mut self) {
+    pub(crate) fn rlva_resolve_sources(&mut self, source: Uuid) {
+        // A child may disappear before the first watchdog pass (including
+        // during login). Remember the actual root while the link is intact.
         let objects = &self.objects;
         self.rlva.resolve_sources(|id| objects.index_of_uuid(&id).is_some());
+        if self.rlva.lookups.contains_key(&source) {
+            self.rlva_bind_attachment_root(source);
+        } else {
+            self.rlva.watchdog.issuer_roots.remove(&source);
+        }
+    }
+
+    pub(super) fn rlva_bind_attachment_root(&mut self, source: Uuid) {
+        if let Some(root) = self.rlva_own_attachment_root(source) {
+            self.rlva.watchdog.issuer_roots.insert(source, root);
+        }
     }
 
     /// RlvHandler::onDetach (rlvhandler.cpp), which LLVOAvatarSelf::
@@ -116,7 +129,11 @@ impl World {
             .parent_of(root)
             .and_then(|p| self.objects.get(p))
             .is_some_and(|p| p.is_avatar() && p.full_id == self.agent_id);
-        if !ours {
+        // An ObjectUpdate can unlink the root before its KillObject.
+        // A drop alone stays live. Only a confirmed kill in our current
+        // region may use the remembered identity after the unlink.
+        let remembered = &self.rlva.watchdog.issuer_roots;
+        if !ours && (self.teleporting || Some(root.key.region) != self.main_region || !remembered.values().any(|id| *id == root.full_id)) {
             return;
         }
         let item = root.attachment_item_id().filter(|id| !id.is_nil()).unwrap_or(root.full_id);
@@ -135,12 +152,9 @@ impl World {
         // which matches on the remembered m_idRoot): the watchdog remembers
         // which attachment each issuer belonged to.
         gone.extend(
-            self.rlva
-                .watchdog
-                .sources
+            remembered
                 .iter()
-                .filter(|(_, worn)| **worn == item)
-                .map(|(source, _)| *source),
+                .filter_map(|(source, id)| (*id == root.full_id).then_some(*source)),
         );
         // A query or force can be waiting even if this prim has no lock.
         let active = self.rlva.active_issuers();
