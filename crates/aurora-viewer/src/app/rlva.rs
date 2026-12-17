@@ -1227,9 +1227,7 @@ impl App {
             // keep the replies in order, with the rules they were received
             // under
             if let Param::Reply(channel) = c.param {
-                let live = self.world.rlva.rewind(&c);
-                let text = self.world.rlva.inline_reply(actor, &c);
-                self.world.rlva.resume(live);
+                let text = self.world.rlva.inline_at_receipt(actor, &c);
                 if let Some(text) = text {
                     self.world.rlva.reply(channel, &c.behaviour, text);
                     continue;

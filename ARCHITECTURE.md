@@ -2021,8 +2021,12 @@ fallback; their actual URI stays available through the copy-link menu.
 
 RLVa is an explicit opt-in (`Settings::rlva_enabled`, false by
 default), exposed in Preferences > RLVa with the session's active
-restrictions. `world/rlva.rs` owns parsing, object-scoped rules, strict
-exceptions, protocol replies and garbage collection.
+restrictions. `world/rlva.rs` owns parsing, strict exceptions, protocol
+replies and garbage collection.
+`world/rlva/rule_store.rs` owns the per-object sets, issuance order and
+revision together. Queued reads share an immutable receipt snapshot via
+`Arc`. Historical reads leave the live store in place. Only effective
+changes trigger copy-on-write.
 `world/rlva/session.rs` tracks the pending environment request. A retry
 must match its session, issuer incarnation and request ticket. Replacement,
 issuer removal and session reset invalidate stale retries.

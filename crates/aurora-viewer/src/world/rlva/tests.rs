@@ -973,6 +973,23 @@ fn command(r: &mut Rlva, source: Uuid, text: &str) {
     assert!(r.receive(&c));
 }
 
+#[test]
+fn rlva_no_op_updates_keep_the_shared_receipt_revision() {
+    let mut r = enabled();
+    command(&mut r, A, "@fly=n");
+    let snapshot = r.live.clone();
+    for message in ["@fly=n", "@jump=y", "@clear=jump"] {
+        command(&mut r, A, message);
+        assert!(Arc::ptr_eq(&snapshot, &r.live), "{message}");
+    }
+    command(&mut r, B, "@clear");
+    assert!(Arc::ptr_eq(&snapshot, &r.live));
+    command(&mut r, A, "@clear=fly");
+    assert!(!Arc::ptr_eq(&snapshot, &r.live));
+    assert!(snapshot.rules.contains_key(&A));
+    assert!(!r.has("fly"));
+}
+
 fn enabled() -> Rlva {
     let mut r = Rlva::default();
     r.configure(true);
@@ -1096,7 +1113,7 @@ fn rlva_bad_options_unknown_commands_and_public_reply_channels_have_no_effect() 
         A,
         "@fly:bad=n,unknown=n,fly_sec=n,sendim:no-uuid=n,version=0,version=-3,version=2147483647",
     );
-    assert!(r.rules.is_empty());
+    assert!(r.view().rules.is_empty());
     assert!(r.out.is_empty());
     assert!(Command::parse("=n").is_none());
     assert!(Command::parse("fly=").is_none());
@@ -1863,11 +1880,11 @@ fn rlva_queued_force_reads_the_rules_it_was_received_under() {
     command(&mut w.rlva, B, "@fly=n");
     command(&mut w.rlva, A, "@fly=force");
     command(&mut w.rlva, B, "@fly=y");
-    let revision = w.rlva.revision;
+    let revision = w.rlva.view().revision;
     w.rlva_pending();
     assert!(!w.agent.flying, "refused under the lock held when it was received");
     assert!(!w.rlva.has("fly"), "the current rules are back once the queue has run");
-    assert_eq!(w.rlva.revision, revision, "running the queue changes no rule");
+    assert_eq!(w.rlva.view().revision, revision, "running the queue changes no rule");
     command(&mut w.rlva, A, "@fly=force");
     command(&mut w.rlva, B, "@fly=n");
     w.rlva_pending();
@@ -3872,7 +3889,7 @@ fn rlva_status_lists_rules_in_issue_order_and_ignores_a_third_option_token() {
     command(&mut r, A, "@clear");
     command(&mut r, B, "@clear");
     assert_eq!(status(&mut r, A, "@getstatusall=999"), "");
-    assert!(r.issued.is_empty() && r.rules.is_empty());
+    assert!(r.view().issued.is_empty() && r.view().rules.is_empty());
 }
 
 /// RlvCommandHandlerBaseImpl<RLV_TYPE_REPLY>::processCommand: a query that

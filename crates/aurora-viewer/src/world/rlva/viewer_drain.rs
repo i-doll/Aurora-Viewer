@@ -19,9 +19,7 @@ impl Rlva {
         let Some(kind) = super::dictionary::version_kind(&command.behaviour) else {
             return false;
         };
-        let live = self.rewind(command);
         let text = self.version.answer(actor, kind, command);
-        self.resume(live);
         if let Some(text) = text {
             self.publish_inline(channel, &command.behaviour, text);
             return true;
