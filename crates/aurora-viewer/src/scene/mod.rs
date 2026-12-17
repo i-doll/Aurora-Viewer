@@ -21,8 +21,9 @@
 //   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
 //   newview/llvlcomposition.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
-//   newview/llvovolume.cpp, newview/llvovolume.h, newview/llworld.cpp,
-//   newview/llworld.h, newview/pipeline.cpp
+//   newview/llvosurfacepatch.cpp, newview/llvovolume.cpp,
+//   newview/llvovolume.h, newview/llworld.cpp, newview/llworld.h,
+//   newview/pipeline.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/character/avatar_lad.xml
@@ -31,6 +32,9 @@
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] llappearance/llavatarappearance.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -3577,6 +3581,18 @@ impl Scene {
         self.skeletons.get(avatar).map(|s| s.neutral_body_height)
     }
 
+    /// An avatar's pelvis-to-foot after mesh joint overrides, once its
+    /// skeleton is built: the joint measurement
+    /// `LLAvatarAppearance::computeBodySize` keeps for RLVa `@adjustheight`
+    /// (Firestorm, indra/llappearance/llavatarappearance.cpp, getPelvisToFoot),
+    /// leg-joint overrides of worn meshes included.
+    pub fn pelvis_to_foot(&self, avatar: &Uuid) -> Option<f32> {
+        self.skeletons
+            .get(avatar)
+            .map(|s| s.pelvis_to_foot)
+            .filter(|v| v.is_finite() && *v > 0.0)
+    }
+
     /// Where our avatar's object is (render space) while it sits on another:
     /// its seat-relative position through the seat's transform, without the
     /// shape offset of the drawn root (sitting branch of
@@ -6163,6 +6179,12 @@ impl Scene {
         self.water.void_height = height;
     }
 
+    /// The void water's own height, when it is not the agent region's
+    /// (`set_void_water`).
+    pub fn void_water_height(&self) -> Option<f32> {
+        self.water.void_height
+    }
+
     /// Where the void water lies at its own height, and that height
     /// (`water::WaterGpu::void_water`).
     pub fn void_water(&self) -> Option<([f32; 4], f32)> {
@@ -6332,11 +6354,13 @@ impl Scene {
         // not drawn, casting no shadow, in no reflection)
         let terrain_regions = if self.hidden_types.terrain { None } else { Some(&self.regions) };
         for (&handle, r) in terrain_regions.into_iter().flatten() {
+            // all of the land there is, whatever the draw distance, as the
+            // Second Life viewer, Firestorm and Alchemy (`mInfiniteFarClip`
+            // of LLTerrainPartition, llvosurfacepatch.cpp): it stopped at 1.5
+            // times that, and a region seen from afar lost its ground in
+            // steps of 32 m. Each pass keeps the chunks in its own frustum.
             for c in r.chunks.values() {
                 let center = c.world_center(r.offset);
-                if (center - view.eye).length() - c.radius > dd * 1.5 {
-                    continue;
-                }
                 let cmd = DrawCmd {
                     index_count: c.alloc.index_count,
                     first_index: c.alloc.index_offset,
@@ -8223,15 +8247,19 @@ impl Scene {
         // before local mesh joint overrides; it never sees those mesh assets.
         let neutral_body_height = if avatar { shape::body_size(rig, &local_pos, &scale).1 } else { 0.0 };
         overrides.apply(rig, &mut local_pos, &mut scale);
-        let (shape_dz, neutral_root_height) = if avatar {
+        let (shape_dz, neutral_root_height, pelvis_to_foot) = if avatar {
             let (pelvis_to_foot, height) = shape::body_size(rig, &local_pos, &scale);
             let standing = hover + overrides.pelvis_fixup - (0.5 * height - pelvis_to_foot);
             // Neutral geometry and the physical centre share one coordinate
             // frame, including arbitrary mesh pelvis translations. Seating
             // changes only the live rendered root, never this standing model.
-            (if seated { 0.0 } else { standing }, local_pos[rig.pelvis].z - standing)
+            (
+                if seated { 0.0 } else { standing },
+                local_pos[rig.pelvis].z - standing,
+                pelvis_to_foot,
+            )
         } else {
-            (overrides.pelvis_fixup, 0.0)
+            (overrides.pelvis_fixup, 0.0, 0.0)
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
         self.skeletons.insert(
@@ -8248,6 +8276,7 @@ impl Scene {
                 shape_dz,
                 neutral_root_height,
                 neutral_body_height,
+                pelvis_to_foot,
                 neutral_shape_hover: hover,
                 neutral_joints: std::sync::OnceLock::new(),
                 members,
@@ -8486,6 +8515,9 @@ struct AvatarSkeleton {
     neutral_root_height: f32,
     /// Shape-only body height, before mesh overrides, as used by server baking.
     neutral_body_height: f32,
+    /// Pelvis-to-foot after mesh joint overrides: the joints
+    /// `LLAvatarAppearance::computeBodySize` reads for `@adjustheight`.
+    pelvis_to_foot: f32,
     neutral_shape_hover: f32,
     /// Joint positions of `base` with no animation, filled on first use by
     /// the third-person body-part camera (`Scene::joint_offset`), so it is
