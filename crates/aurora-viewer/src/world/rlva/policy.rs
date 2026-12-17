@@ -947,12 +947,8 @@ impl World {
             self.rlva.publish_inline(channel, &c.behaviour, text);
             return true;
         }
-        if c.behaviour.starts_with("getcam_")
+        if super::dictionary::route(&c.behaviour) == super::dictionary::Route::Viewer
             || (matches!(c.param, super::Param::Reply(_)) && !self.rlva.viewer.is_empty() && super::Inline::lookup(&c.behaviour).is_some())
-            || c.behaviour.starts_with("setcam_")
-            || c.behaviour.starts_with("getdebug_")
-            || c.behaviour.starts_with("setdebug_")
-            || matches!(c.behaviour.as_str(), "adjustheight" | "getheightoffset")
         {
             if self.rlva.viewer.len() < super::MAX_QUEUED {
                 self.rlva.viewer.push((source, c));
@@ -971,7 +967,7 @@ impl World {
                     self.groups.active_name.clone()
                 }),
                 "getsitid" => Some(self.rlva_sit_id().to_string()),
-                name if super::QUERIES.contains(&name) => self.rlva_inventory_query(&c, source),
+                name if super::dictionary::supports(name, super::dictionary::REPLY) => self.rlva_inventory_query(&c, source),
                 _ => Some(String::new()),
             };
             if let Some(text) = text {
