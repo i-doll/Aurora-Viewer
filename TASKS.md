@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- Ctrl+R while moving (human validation pending). Keep held movement keys active across Always Run toggles, as in Firestorm’s `toggle_run`. A fresh Ctrl+W or Ctrl+S still owns its press.
 - ✅ Run PR description and Review slots manually on the fork after repeated startup failures. Keep pull request fixture tests.
 - ✅ Skip Windows and macOS CI, release dry runs, media pack dry runs and FFmpeg smoke tests on i-doll/Aurora-Viewer. Skip the Windows signing test. Keep both platforms for publication.
 - ✅ Disable scheduled GitHub Actions runs for Nightly, Fuzz, PR description and Review slots. Manual runs and pull request checks remain available.
