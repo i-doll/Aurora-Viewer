@@ -18,7 +18,7 @@
 //!
 //! Only dictionary entries are listed: the @setdebug_/@getdebug_ and
 //! @setenv_/@getenv_ names, @setrot and the local modifiers
-//! (`setoverlay_alpha`, `setsphere_mode`…) are handled outside it and never
+//! (`setoverlay_alpha`, `setsphere_mode`…) remain invisible and never
 //! appear in a @getcommand reply.
 
 /// RLV_TYPE_ADDREM, RLV_TYPE_FORCE and RLV_TYPE_REPLY (indra/newview/rlvdefines.h).
@@ -31,10 +31,6 @@ const STRICT: u8 = 0b1_0000;
 /// RLVaExperimentalCommands is off.
 const EXPERIMENTAL: u8 = 0b10_0000;
 
-/// The entries of RlvBehaviourDictionary's constructor, one per addEntry, with
-/// their parameter type and flags (a processor's type comes from its base:
-/// RlvBehaviourProcessor and the toggles are ADDREM, RlvForceProcessor FORCE,
-/// RlvReplyProcessor REPLY).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(super) enum VersionKind {
     Life,
@@ -46,6 +42,8 @@ pub(super) enum VersionKind {
 pub(super) enum Route {
     Legacy,
     Version(VersionKind),
+    Overlay,
+    OverlayAlpha,
 }
 
 #[derive(Copy, Clone)]
@@ -70,13 +68,103 @@ const fn version(name: &'static str, kind: VersionKind) -> Row {
     }
 }
 
-pub(super) fn version_kind(name: &str) -> Option<VersionKind> {
-    ENTRIES.iter().rev().find_map(|row| match row.route {
-        Route::Version(kind) if row.name.eq_ignore_ascii_case(name) => Some(kind),
-        _ => None,
-    })
+impl Row {
+    fn visible(self) -> bool {
+        self.route != Route::OverlayAlpha
+    }
+
+    fn accepts(self, c: &super::Command) -> bool {
+        use super::Param;
+        let form = match c.param {
+            Param::Reply(_) => REPLY,
+            Param::Force => FORCE,
+            Param::Add | Param::Remove => ADD,
+            Param::Clear => return false,
+        };
+        self.flags & form != 0 && (!c.strict || self.flags & STRICT != 0)
+    }
 }
 
+fn handler(name: &str) -> Option<&'static Row> {
+    MIGRATED
+        .iter()
+        .rev()
+        .find(|row| row.route != Route::Legacy && row.name.eq_ignore_ascii_case(name))
+}
+
+pub(super) fn route(name: &str) -> Route {
+    handler(name).map_or(Route::Legacy, |row| row.route)
+}
+
+// Keep the discovery order in ENTRIES. Only scan migrated rows on the
+// hot path. The compiler derives this slice without a second registration.
+const MIGRATED: &[Row] = {
+    const COUNT: usize = {
+        let mut count = 0;
+        let mut i = 0;
+        while i < ENTRIES.len() {
+            if !matches!(ENTRIES[i].route, Route::Legacy) {
+                count += 1;
+            }
+            i += 1;
+        }
+        count
+    };
+    const ROWS: [Row; COUNT] = {
+        let mut rows = [ENTRIES[0]; COUNT];
+        let mut n = 0;
+        let mut i = 0;
+        while i < ENTRIES.len() {
+            if !matches!(ENTRIES[i].route, Route::Legacy) {
+                rows[n] = ENTRIES[i];
+                n += 1;
+            }
+            i += 1;
+        }
+        rows
+    };
+    &ROWS
+};
+
+pub(super) fn version_kind(name: &str) -> Option<VersionKind> {
+    match route(name) {
+        Route::Version(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+pub(super) enum Resolution {
+    Legacy,
+    Version(VersionKind),
+    Overlay,
+    OverlayAlpha,
+    UnsetRemoval,
+    Invalid,
+}
+
+pub(super) fn resolve(command: &super::Command) -> Resolution {
+    let Some(row) = handler(&command.behaviour) else {
+        return Resolution::Legacy;
+    };
+    if !row.accepts(command) || (row.route == Route::Overlay && !command.option.is_empty()) {
+        return if command.param == super::Param::Remove && row.route != Route::OverlayAlpha {
+            Resolution::UnsetRemoval
+        } else {
+            Resolution::Invalid
+        };
+    }
+    match row.route {
+        Route::Legacy => Resolution::Legacy,
+        Route::Version(kind) => Resolution::Version(kind),
+        Route::Overlay => Resolution::Overlay,
+        Route::OverlayAlpha => Resolution::OverlayAlpha,
+    }
+}
+
+/// The entries of RlvBehaviourDictionary's constructor, one per addEntry, with
+/// their parameter type and flags (a processor's type comes from its base:
+/// RlvBehaviourProcessor and the toggles are ADDREM, RlvForceProcessor FORCE,
+/// RlvReplyProcessor REPLY).
 const ENTRIES: &[Row] = &[
     legacy("acceptpermission", ADD),
     legacy("accepttp", ADD | STRICT),
@@ -195,7 +283,16 @@ const ENTRIES: &[Row] = &[
     legacy("camzoommin", ADD),
     legacy("camzoommax", ADD),
     legacy("camunlock", ADD),
-    legacy("setoverlay", ADD),
+    Row {
+        name: "setoverlay",
+        flags: ADD,
+        route: Route::Overlay,
+    },
+    Row {
+        name: "setoverlay_alpha",
+        flags: FORCE,
+        route: Route::OverlayAlpha,
+    },
     legacy("setoverlay_touch", ADD),
     legacy("setoverlay_tween", FORCE),
     legacy("setsphere", ADD),
@@ -277,7 +374,11 @@ const ENTRIES: &[Row] = &[
 /// right after it. `filter` is a substring match, as `std::string::find`.
 pub(super) fn commands(filter: &str, kind: u8, experimental: bool) -> Vec<String> {
     let mut list = Vec::new();
-    for &Row { name, flags, .. } in ENTRIES {
+    for row in ENTRIES {
+        if !row.visible() {
+            continue;
+        }
+        let Row { name, flags, .. } = *row;
         if !experimental && flags & EXPERIMENTAL != 0 {
             continue;
         }
@@ -306,7 +407,13 @@ fn rlva_catalogue_rows_are_unambiguous() {
         let target = super::canonical(name);
         assert_eq!(super::canonical(target), target);
         let kind = version_kind(&name.to_ascii_uppercase());
-        assert_eq!(kind.map(Route::Version).unwrap_or(Route::Legacy), row.route);
+        assert_eq!(
+            kind,
+            match row.route {
+                Route::Version(k) => Some(k),
+                _ => None,
+            }
+        );
     }
     assert_eq!(version_kind("version_sec"), None);
     assert_eq!(version_kind("versionnumber"), None);
@@ -314,7 +421,10 @@ fn rlva_catalogue_rows_are_unambiguous() {
 }
 
 #[test]
-fn rlva_versions_have_one_authority() {
+fn rlva_migrated_names_have_one_authority() {
+    assert!(!super::RESTRICTIONS.contains(&"setoverlay"));
+    assert!(!super::effects::MODIFIERS.contains(&"setoverlay_alpha"));
+    assert_eq!(route("setoverlay_tween"), Route::Legacy);
     for row in ENTRIES {
         if let Route::Version(_) = row.route {
             assert!(!super::QUERIES.contains(&row.name));

@@ -606,3 +606,21 @@ fn rlva_deferred_version_reads_current_compatibility_once() {
     assert_eq!(replies(&mut w.rlva), [reply(42, "2092800")]);
     assert_eq!(w.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
+
+#[test]
+fn rlva_overlay_alpha_is_private_to_its_owner() {
+    let mut r = enabled();
+    let now = Instant::now();
+    say(&mut r, A, "@setoverlay=n,setoverlay_alpha:0.25=force,setoverlay_alpha:NaN=force");
+    say(&mut r, B, "@setoverlay=n,setoverlay_alpha:0.75=force");
+    assert_eq!(r.visuals.overlays[&A].color(now)[3], 0.25);
+    assert_eq!(r.visuals.overlays[&B].color(now)[3], 0.75);
+    say(&mut r, A, "@setoverlay_alpha=force");
+    assert_eq!(r.visuals.overlays[&A].color(now)[3], 1.0);
+    say(&mut r, A, "@clear=overlay");
+    assert_eq!(r.visuals.overlay_order, [B]);
+    r.configure(false);
+    assert!(!r.receive(&owner_say(B, "@setoverlay=n")));
+    assert!(r.visuals.overlays.is_empty());
+    assert_eq!(dictionary::commands("setoverlay", dictionary::FORCE, true), ["setoverlay_tween"]);
+}
