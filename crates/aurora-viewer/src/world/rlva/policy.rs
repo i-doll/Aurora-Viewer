@@ -735,7 +735,7 @@ impl World {
             return true;
         }
         if c.behaviour.starts_with("getcam_")
-            || (matches!(c.param, super::Param::Reply(_)) && !self.rlva.viewer.is_empty() && self.rlva.inline_reply(source, &c).is_some())
+            || (matches!(c.param, super::Param::Reply(_)) && !self.rlva.viewer.is_empty() && super::Inline::lookup(&c.behaviour).is_some())
             || c.behaviour.starts_with("setcam_")
             || c.behaviour.starts_with("getdebug_")
             || c.behaviour.starts_with("setdebug_")
