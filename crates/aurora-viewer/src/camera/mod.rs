@@ -527,6 +527,9 @@ pub struct Camera {
     /// see the offsets the camera is placed with and the same refusal of
     /// mouselook.
     rlva: crate::world::rlva::camera::CameraView,
+    rlva_mouselook_locked: bool,
+    // Only automatic entry owns the return to third person.
+    rlva_return_zoom: Option<f32>,
 }
 
 /// A view imposed on the camera for a frame (`Camera::fixed_view`).
@@ -642,6 +645,8 @@ impl Default for Camera {
             boom_direction: None,
             rlva_boom: None,
             rlva: Default::default(),
+            rlva_mouselook_locked: false,
+            rlva_return_zoom: None,
         }
     }
 }
@@ -839,6 +844,34 @@ impl Camera {
         }
     }
 
+    pub fn rlva_mouselook_locked(&self) -> bool {
+        self.rlva_mouselook_locked
+    }
+
+    // Aurora opt-in beyond Firestorm's distance clamp. A one-shot mode
+    // command has no lifetime to hold. Use the effective distance limit.
+    fn sync_mouselook_lock(&mut self, world: &mut World, s: &CameraSettings) {
+        self.rlva_mouselook_locked = self.vr_mode.is_none()
+            && world.rlva.preferences.lock_mouselook
+            && self.rlva.pinned_to_head()
+            && !self.rlva.no_mouselook
+            && s.enable_mouselook;
+        if self.rlva_mouselook_locked {
+            // Game Controls can overlay flycam on manual Mouselook.
+            // Release the override without claiming the user's mode.
+            self.clear_flycam();
+            self.free = None;
+            if !self.mouselook() {
+                self.rlva_return_zoom = Some(self.zoom_fraction);
+                self.set_focus_on_avatar(true, false, false, &mut world.agent, s);
+                self.change_to_mouselook(&mut world.agent, s, false);
+            }
+        } else if let Some(zoom) = self.rlva_return_zoom.take() {
+            self.change_to_default(&mut world.agent, s);
+            self.zoom_fraction = zoom;
+        }
+    }
+
     fn zoom_pinned(&self) -> bool {
         self.rlva.pinned_to_head() && self.flycam.is_none()
     }
@@ -987,6 +1020,9 @@ impl Camera {
     }
 
     fn change_to_follow(&mut self, agent: &AgentState, s: &CameraSettings) {
+        if self.rlva_mouselook_locked {
+            return;
+        }
         if self.mode == CameraMode::Follow {
             return;
         }
@@ -1006,6 +1042,9 @@ impl Camera {
 
     /// LLAgentCamera::changeCameraToThirdPerson.
     fn change_to_third_person(&mut self, agent: &mut AgentState, s: &CameraSettings, animate: bool) {
+        if self.rlva_mouselook_locked {
+            return;
+        }
         let mut animate = animate;
         self.zoom_fraction = 1.0;
         if self.mode != CameraMode::ThirdPerson {
@@ -1543,6 +1582,9 @@ impl Camera {
     }
 
     pub fn start_flycam(&mut self, s: &CameraSettings, from_mouselook: bool) {
+        if self.rlva_mouselook_locked {
+            return;
+        }
         self.clear_avatar_pan();
         // A mode switch precedes the next camera update: fov_y still holds
         // the previous frame's first-person zoom, even after its lens resets.
@@ -1587,6 +1629,9 @@ impl Camera {
     /// (moveFlycam's reset); mouselook ends first, like toggleFlycam's
     /// changeCameraToDefault.
     pub fn start_free(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        if self.rlva_mouselook_locked {
+            return;
+        }
         self.clear_flycam();
         if self.free.is_some() {
             return;
@@ -2578,6 +2623,7 @@ impl Camera {
 
     fn update_moving(&mut self, world: &mut World, s: &CameraSettings, f: &FrameInput) {
         self.read_rlva(&world.rlva);
+        self.sync_mouselook_lock(world, s);
         if self.vr_mode.is_none() {
             self.follow_seated_camera(world, s, f.now);
         }
@@ -3316,6 +3362,9 @@ impl Camera {
 
     /// Enter a VR mode through the same focus/free-camera resets as desktop controls.
     pub fn enter_vr_mode(&mut self, mode: VrView, agent: &mut AgentState, settings: &CameraSettings, rig_yaw: f32) -> f32 {
+        // The desktop camera is saved separately while VR owns the view.
+        self.rlva_mouselook_locked = false;
+        self.rlva_return_zoom = None;
         let vr_forward = self.vr_view(rig_yaw).inverse().transform_vector3(Vec3::NEG_Z);
         let body_yaw = agent.yaw;
         agent.yaw = rig_yaw;
@@ -5390,11 +5439,15 @@ mod tests {
     }
 
     fn rlva_command(w: &mut World, message: &str) {
+        rlva_command_from(w, Uuid::from_u128(1), message);
+    }
+
+    fn rlva_command_from(w: &mut World, source_id: Uuid, message: &str) {
         w.rlva.configure(true);
         let position = w.agent.position;
         assert!(w.rlva.receive(&aurora_net::ChatMessage {
             from_name: "Camera test object".to_owned(),
-            source_id: Uuid::from_u128(1),
+            source_id,
             owner_id: Uuid::from_u128(2),
             source_type: aurora_net::ChatSourceType::Object,
             chat_type: aurora_net::ChatType::OwnerSay,
@@ -5517,6 +5570,90 @@ mod tests {
         rlva_command(&mut w, command);
         settle(&mut cam, &mut w, &s);
         (cam, w, s)
+    }
+
+    #[test]
+    fn rlva_mouselook_lock_ends_flycam_over_manual_mouselook() {
+        let (mut cam, mut w, s) = rlva_avatar_camera("@clear");
+        cam.change_to_mouselook(&mut w.agent, &s, false);
+        cam.start_flycam(&s, true);
+        assert!(cam.mouselook() && cam.flycam.is_some());
+        w.rlva.preferences.lock_mouselook = true;
+        rlva_command(&mut w, "@camdistmax:0=n");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.rlva_mouselook_locked() && cam.flycam.is_none());
+        rlva_command(&mut w, "@clear");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook() && !cam.rlva_mouselook_locked());
+    }
+
+    #[test]
+    fn rlva_mouselook_lock_holds_until_release_and_restores_zoom() {
+        for name in ["camdistmax", "setcam_avdistmax"] {
+            let (mut cam, mut w, mut s) = rlva_avatar_camera("@clear");
+            cam.scroll(2.0, false, false, &mut w.agent, &mut s);
+            settle(&mut cam, &mut w, &s);
+            let zoom = cam.zoom_fraction;
+            assert_ne!(zoom, 1.0);
+            rlva_command(&mut w, &format!("@{name}:0=n"));
+            settle(&mut cam, &mut w, &s);
+            assert!(!cam.mouselook());
+            w.rlva.preferences.lock_mouselook = true;
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.mouselook() && cam.rlva_mouselook_locked());
+            cam.toggle_mouselook(&mut w.agent, &s);
+            cam.handle_reset_view(&mut w.agent, &s);
+            cam.scroll(2.0, false, false, &mut w.agent, &mut s);
+            cam.start_free(&mut w.agent, &s);
+            cam.start_flycam(&s, true);
+            assert!(cam.mouselook() && cam.free.is_none() && cam.flycam.is_none());
+            rlva_command(&mut w, &format!("@{name}:0=y"));
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.third_person());
+            assert_eq!(cam.zoom_fraction, zoom);
+        }
+    }
+
+    #[test]
+    fn rlva_mouselook_lock_follows_the_last_effective_zero_limit() {
+        let (mut cam, mut w, s) = rlva_avatar_camera("@camdistmax:0=n");
+        w.rlva.preferences.lock_mouselook = true;
+        rlva_command_from(&mut w, Uuid::from_u128(3), "@setcam_avdistmax:0=n");
+        settle(&mut cam, &mut w, &s);
+        rlva_command(&mut w, "@clear");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook() && cam.rlva_mouselook_locked());
+        rlva_command_from(&mut w, Uuid::from_u128(3), "@setcam_avdistmax:0=y");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.third_person() && !cam.rlva_mouselook_locked());
+    }
+
+    #[test]
+    fn rlva_mouselook_lock_preserves_manual_entry_and_respects_prohibitions() {
+        let (mut cam, mut w, mut s) = rlva_avatar_camera("@clear");
+        cam.toggle_mouselook(&mut w.agent, &s);
+        w.rlva.preferences.lock_mouselook = true;
+        rlva_command(&mut w, "@camdistmax:0=n");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.rlva_mouselook_locked());
+        w.rlva.preferences.lock_mouselook = false;
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook() && !cam.rlva_mouselook_locked());
+        cam.toggle_mouselook(&mut w.agent, &s);
+        w.rlva.preferences.lock_mouselook = true;
+        s.enable_mouselook = false;
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.mouselook());
+        s.enable_mouselook = true;
+        rlva_command(&mut w, "@setcam_mouselook=n");
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.mouselook());
+        rlva_command(&mut w, "@setcam_mouselook=y");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook());
+        rlva_command(&mut w, "@clear");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.third_person());
     }
 
     #[test]

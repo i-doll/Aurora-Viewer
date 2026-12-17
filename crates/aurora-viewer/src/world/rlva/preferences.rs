@@ -40,6 +40,7 @@ pub struct Preferences {
     pub show_redirect_typing: bool,
     pub replace_unlocked: bool,
     pub experimental_commands: bool,
+    pub lock_mouselook: bool,
     pub debug_commands: bool,
     pub debug_hide_unset_duplicate: bool,
     /// RLVaDebugDeprecateExplicitPoint: rez_attachment no longer takes the
@@ -71,6 +72,7 @@ impl Default for Preferences {
             show_redirect_typing: false,
             replace_unlocked: true,
             experimental_commands: true,
+            lock_mouselook: false,
             debug_commands: false,
             debug_hide_unset_duplicate: false,
             debug_deprecate_explicit_point: false,
@@ -115,6 +117,7 @@ mod tests {
         assert!(!settings.rlva_enabled);
         assert!(settings.rlva.allow_ooc && settings.rlva.show_ellipsis);
         assert!(!settings.rlva.split_redirect_chat && settings.rlva.compatibility_list.is_empty());
+        assert!(!settings.rlva.lock_mouselook);
         assert!(!settings.rlva.show_redirect_typing && settings.rlva.replace_unlocked && settings.rlva.experimental_commands);
         assert!(!settings.rlva.debug_commands && !settings.rlva.debug_hide_unset_duplicate);
         assert_eq!(settings.rlva.blocked_experiences, "bfe25fb4-222c-11e5-85a2-fa4c4ccaa202");

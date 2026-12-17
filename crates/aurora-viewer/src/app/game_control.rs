@@ -357,7 +357,7 @@ impl App {
             self.game_control_flycam_off();
             return;
         }
-        if !self.in_world() || self.vr_mode.is_some() {
+        if !self.in_world() || self.vr_mode.is_some() || self.camera.rlva_mouselook_locked() {
             return;
         }
         let was_mouselook = self.camera.mouselook();
