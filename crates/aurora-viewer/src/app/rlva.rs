@@ -220,6 +220,7 @@ impl App {
 
     pub(super) fn update_rlva(&mut self) {
         self.demo_rlva();
+        let now = Instant::now();
         if std::mem::take(&mut self.world.rlva.im.remember) {
             self.settings.rlva.im_queries_auto_share = true;
             if !self.demo {
@@ -228,7 +229,7 @@ impl App {
         }
         self.rlva_follow_switch();
         let phase = self.rlva_phase();
-        self.world.rlva_startup(phase, &self.settings.rlva, Instant::now());
+        self.world.rlva_startup(phase, &self.settings.rlva, now);
         // RLVa not running (a demo's stand-in for the next start) drops the
         // open @list / @except questions; the IM queries option does not: it
         // only stops new ones (RlvHandler::processIMQuery), and a question
@@ -259,7 +260,7 @@ impl App {
             self.appearance_ui.attachments.clear();
             self.appearance_ui.pending_actor = Uuid::nil();
         }
-        self.world.rlva_controllers_tick(Instant::now());
+        self.world.rlva_controllers_tick(now);
         let login_locked = self.world.rlva.has("tploc") || (self.world.agent.is_sitting() && self.world.rlva.has("unsit"));
         self.rlva_login.update(
             self.rlva_switch.running(),
@@ -276,18 +277,18 @@ impl App {
         // stays open and usable)
         // An outfit change is over once its detaches have landed too: the
         // COF write is acknowledged before the objects leave the avatar.
-        self.world.rlva.appearance_busy = self.appearance_ui.pending.is_some() || self.world.rlva_detach_in_flight(Instant::now());
+        self.world.rlva.appearance_busy = self.appearance_ui.pending.is_some() || self.world.rlva_detach_in_flight(now);
         if !self.world.rlva.appearance_busy && self.world.rlva.appearance.is_empty() {
             self.world.rlva.self_detach = None;
         }
-        self.world.rlva_watchdog_tick(Instant::now());
-        if let Some(command) = self.world.rlva_offer_tick(Instant::now()) {
+        self.world.rlva_watchdog_tick(now);
+        if let Some(command) = self.world.rlva_offer_tick(now) {
             if let NetCommand::EditInventory { request, .. } = &command {
                 self.world_edits.insert(*request);
             }
             self.send_from(command, crate::world::rlva::offers::ACTOR);
         }
-        if let Some(command) = self.world.rlva_rename_tick(Instant::now()) {
+        if let Some(command) = self.world.rlva_rename_tick(now) {
             if let NetCommand::EditInventory { request, .. } = &command {
                 self.world_edits.insert(*request);
             }
@@ -297,9 +298,7 @@ impl App {
         for command in std::mem::take(&mut self.world.rlva.recovery) {
             self.send_from(command, crate::world::rlva::watchdog::ACTOR);
         }
-        self.world
-            .rlva
-            .collect(Instant::now(), |id| self.world.objects.index_of_uuid(&id).is_some());
+        self.world.rlva.collect(now, |id| self.world.objects.index_of_uuid(&id).is_some());
         if !self.world.rlva.appearance_busy && self.world.rlva.appearance.is_empty() {
             self.world.rlva.self_detach = None;
         }
@@ -328,7 +327,10 @@ impl App {
         if trace_order {
             assert_eq!(self.world.rlva.pending.len(), 3);
         }
-        let commands = self.world.rlva_pending();
+        let commands = self.world.rlva_pending_at(crate::world::rlva::Tick {
+            monotonic: now,
+            wall: std::time::SystemTime::now(),
+        });
         if trace_order {
             assert_eq!(self.world.rlva.viewer.len(), 3);
         }
@@ -336,7 +338,7 @@ impl App {
         self.rlva_camera_commands();
         if !self.world.rlva.appearance_busy && self.appearance_ui.pending.is_none() && !self.world.rlva.appearance.is_empty() {
             let (actor, action) = self.world.rlva.appearance.remove(0);
-            if !self.world.rlva_force_settled(&action, Instant::now()) {
+            if !self.world.rlva_force_settled(&action, now) {
                 self.apply_appearance_action_from(action, actor);
             }
         }

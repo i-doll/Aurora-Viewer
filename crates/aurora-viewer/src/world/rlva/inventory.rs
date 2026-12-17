@@ -948,11 +948,15 @@ impl World {
     /// is loaded under #RLV.
     /// The removals and wears join the source's open `Action::Force` batch
     /// (`force_wear`), applied as one COF update.
+    #[cfg(test)]
     pub fn rlva_inventory_force(&mut self, source: Uuid, c: &Command) -> bool {
+        self.rlva_inventory_force_at(source, c, std::time::Instant::now())
+    }
+    pub(super) fn rlva_inventory_force_at(&mut self, source: Uuid, c: &Command, now: std::time::Instant) -> bool {
         let Some(name) = force_kind(&c.behaviour) else { return false };
         let context = c.behaviour.contains("this");
         if context && c.option.is_empty() && self.objects.index_of_uuid(&source).is_none() {
-            self.rlva.relative.wait(source, c.clone(), std::time::Instant::now());
+            self.rlva.relative.wait(source, c.clone(), now);
             return true;
         }
         // RlvForceHandler<RLV_BHVR_DETACHME> fails on any option.
