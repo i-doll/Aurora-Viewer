@@ -561,7 +561,187 @@ impl World {
                             .flatten(),
                     )
                 }),
-            _ => true,
+            // These actions previously fell through to allow. Preserve that
+            // decision here. This only classifies submissions reaching this
+            // boundary. Other entry points still enforce their own restrictions.
+            // Remaining cases of the guarded patterns above.
+            NetCommand::SetAlwaysRun(..)
+            | NetCommand::SendImDialog { .. }
+            | NetCommand::ScriptDialogReply { .. }
+            | NetCommand::PickUpdate(..)
+            | NetCommand::ClassifiedUpdate(..)
+            | NetCommand::CreateInventoryItem { .. } => true,
+            // Viewer session, agent state and protocol traffic.
+            NetCommand::UpdateAgentLanguage
+            | NetCommand::SetHoverHeight { .. }
+            | NetCommand::SetDefaultObjectPerms { .. }
+            | NetCommand::RequestMuteList { .. }
+            | NetCommand::UpdateMute { .. }
+            | NetCommand::RemoveMute { .. }
+            | NetCommand::RequestGroups
+            | NetCommand::RequestOfflineMessages
+            | NetCommand::RequestOfflineMessagesLegacy
+            | NetCommand::ChatServiceRequest { .. }
+            | NetCommand::AnswerOfflineFriendship { .. }
+            | NetCommand::AnswerOfflineGroupInvite { .. }
+            | NetCommand::SetGroupFlags { .. }
+            | NetCommand::TerminateFriendship(..)
+            | NetCommand::AgentAnimation { .. }
+            | NetCommand::AgentAnimations { .. }
+            | NetCommand::AgentAnimationChanges { .. }
+            | NetCommand::AnimationStateReset
+            | NetCommand::RevokePermissions { .. }
+            | NetCommand::ForceScriptControlRelease
+            | NetCommand::ChatSession { .. }
+            | NetCommand::ModerateText { .. }
+            | NetCommand::Call { .. }
+            | NetCommand::Login(..)
+            | NetCommand::Logout
+            | NetCommand::ArrivalGivenUp
+            | NetCommand::Chat { .. }
+            | NetCommand::ChatReply { .. }
+            | NetCommand::ImReply { .. }
+            | NetCommand::RequestObjects { .. }
+            | NetCommand::TeleportCancel
+            | NetCommand::SetMaturityPreference(..)
+            | NetCommand::SetHomeLocation { .. }
+            | NetCommand::RequestUserInfo
+            | NetCommand::UpdateUserInfo { .. }
+            | NetCommand::ServerReleaseNotes
+            | NetCommand::FetchPathfinding { .. }
+            | NetCommand::SimConsole(..)
+            | NetCommand::FetchLslSyntax { .. }
+            | NetCommand::ModerateVoice { .. }
+            | NetCommand::RefuseNeighbourRegions(..)
+            | NetCommand::SetFov(..)
+            | NetCommand::SetInterestListMode(..)
+            | NetCommand::SetInterestListRegions(..)
+            | NetCommand::AgentControls(..)
+            | NetCommand::ForceAgentUpdate
+            | NetCommand::GameControlData(..)
+            | NetCommand::LookAt { .. }
+            | NetCommand::PointAt { .. }
+            | NetCommand::ResetSkeleton { .. }
+            | NetCommand::Beam { .. } => true,
+            // Social, messaging and experience operations.
+            NetCommand::CheckInventoryOffer { .. }
+            | NetCommand::AcceptFriendship { .. }
+            | NetCommand::DeclineFriendship { .. }
+            | NetCommand::OfferCallingCard { .. }
+            | NetCommand::AnswerCallingCard { .. }
+            | NetCommand::ExperienceInfo(..)
+            | NetCommand::GroupExperiences(..)
+            | NetCommand::MyExperiences
+            | NetCommand::ExperiencePermission { .. }
+            | NetCommand::ExperienceAdmin(..)
+            | NetCommand::ExperienceQuery { .. }
+            | NetCommand::UpdateExperience { .. } => true,
+            // Object, directory, land and group services.
+            NetCommand::ObjectRelease { .. }
+            | NetCommand::RequestTaskInventory { .. }
+            | NetCommand::RequestObjectProperties { .. }
+            | NetCommand::RequestReportObjectProperties { .. }
+            | NetCommand::RequestAbuseCategories { .. }
+            | NetCommand::SendAbuseReport(..)
+            | NetCommand::RequestPayPrice { .. }
+            | NetCommand::RequestProfile(..)
+            | NetCommand::PickInfoRequest { .. }
+            | NetCommand::PickDelete(..)
+            | NetCommand::ClassifiedsRequest(..)
+            | NetCommand::ClassifiedInfoRequest(..)
+            | NetCommand::ClassifiedDelete(..)
+            | NetCommand::ClassifiedStatsRequest(..)
+            | NetCommand::ClassifiedClick { .. }
+            | NetCommand::ParcelInfoRequest(..)
+            | NetCommand::DirQuery { .. }
+            | NetCommand::EventInfoRequest(..)
+            | NetCommand::GroupProfileRequest(..)
+            | NetCommand::GroupMembersRequest { .. }
+            | NetCommand::GroupRoleDataRequest { .. }
+            | NetCommand::GroupRoleMembersRequest { .. }
+            | NetCommand::GroupTitlesRequest { .. }
+            | NetCommand::GroupTitleUpdate { .. }
+            | NetCommand::GroupNoticesListRequest(..)
+            | NetCommand::EjectGroupMembers { .. }
+            | NetCommand::GroupRoleChanges { .. }
+            | NetCommand::GroupBans { .. }
+            | NetCommand::BanInGroups { .. }
+            | NetCommand::GroupRoleUpdate { .. }
+            | NetCommand::UpdateGroupInfo { .. }
+            | NetCommand::CreateGroup { .. }
+            | NetCommand::GroupNoticeRequest(..)
+            | NetCommand::GroupLandQuery { .. }
+            | NetCommand::SetGroupContribution { .. }
+            | NetCommand::GroupAccount(..)
+            | NetCommand::JoinGroup(..)
+            | NetCommand::InviteToGroup { .. }
+            | NetCommand::ProductInfoRequest
+            | NetCommand::RemoteParcelRequest { .. }
+            | NetCommand::RegionHandleRequest(..)
+            | NetCommand::Land(..)
+            | NetCommand::Estate(..)
+            | NetCommand::RequestGodlikePowers { .. }
+            | NetCommand::God(..)
+            | NetCommand::GrantUserRights { .. }
+            | NetCommand::UpdateProfile { .. }
+            | NetCommand::RequestNames(..)
+            | NetCommand::RequestDisplayNames(..)
+            | NetCommand::SetDisplayName { .. }
+            | NetCommand::CancelRegionRestart
+            | NetCommand::MapBlockRequest { .. }
+            | NetCommand::MapNameRequest { .. }
+            | NetCommand::MapItemRequest { .. }
+            | NetCommand::TrackAgent(..)
+            | NetCommand::FindAgent(..) => true,
+            // Inventory, assets and commerce.
+            NetCommand::FetchInventoryTree { .. }
+            | NetCommand::FetchInventory { .. }
+            | NetCommand::InventoryItemsKnown { .. }
+            | NetCommand::FetchItems { .. }
+            | NetCommand::FetchAttachmentItems { .. }
+            | NetCommand::FetchInventoryOrphans { .. }
+            | NetCommand::CopyInventoryItem { .. }
+            | NetCommand::FinishInventoryCopies { .. }
+            | NetCommand::SaveTaskNotecard { .. }
+            | NetCommand::LoadScriptExperiences { .. }
+            | NetCommand::Bridge { .. }
+            | NetCommand::BridgeQuery { .. }
+            | NetCommand::FetchInventoryThumbnail { .. }
+            | NetCommand::UploadInventoryThumbnail { .. }
+            | NetCommand::UploadAsset { .. }
+            | NetCommand::QuoteMesh { .. }
+            | NetCommand::UploadMesh { .. }
+            | NetCommand::DiscardMeshQuote(..)
+            | NetCommand::RequestBalance
+            | NetCommand::CurrencyQuote { .. }
+            | NetCommand::BuyCurrency { .. }
+            | NetCommand::LandToolPreflight { .. }
+            | NetCommand::LandToolBuy { .. }
+            | NetCommand::RequestInventoryMerchant
+            | NetCommand::RequestMerchantStatus
+            | NetCommand::Slm(..) => true,
+            // Appearance and cache synchronisation.
+            NetCommand::SaveWearable { .. }
+            | NetCommand::CreateInventoryWearable { .. }
+            | NetCommand::RestoreInventoryObject(..)
+            | NetCommand::SaveInventoryContent { .. }
+            | NetCommand::CreateNotecardItem { .. }
+            | NetCommand::CreateScriptItem { .. }
+            | NetCommand::CreateSettingsItem { .. }
+            | NetCommand::LoadGesture { .. }
+            | NetCommand::SetGestureActive { .. }
+            | NetCommand::GestureSound { .. }
+            | NetCommand::CopyNotecardInventory { .. }
+            | NetCommand::UpdateOutfitCategory { .. }
+            | NetCommand::SetInventoryFavorite { .. }
+            | NetCommand::UploadBake { .. }
+            | NetCommand::SetAppearance(..)
+            | NetCommand::QueryCachedBakes { .. }
+            | NetCommand::RequestServerAppearance { .. }
+            | NetCommand::IncrementCofVersion
+            | NetCommand::AvatarTexturesRequest(..)
+            | NetCommand::DummyWearablesUpdate
+            | NetCommand::ClearObjectCache => true,
         }
     }
 
