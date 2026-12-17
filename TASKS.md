@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 RLVa catalogue pilot on the fork (2026-12-16). Baseline covers mixed camera and version replies, compatibility by issuer, overlay dispositions and a repeatable workload. Human review and offline demo validation pending.
 - ✅ Run PR description and Review slots manually on the fork after repeated startup failures. Keep pull request fixture tests.
 - ✅ Skip Windows and macOS CI, release dry runs, media pack dry runs and FFmpeg smoke tests on i-doll/Aurora-Viewer. Skip the Windows signing test. Keep both platforms for publication.
 - ✅ Disable scheduled GitHub Actions runs for Nightly, Fuzz, PR description and Review slots. Manual runs and pull request checks remain available.
