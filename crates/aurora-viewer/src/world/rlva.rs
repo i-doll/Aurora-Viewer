@@ -84,6 +84,7 @@ mod teleport;
 mod temporary;
 mod version;
 mod viewer_drain;
+pub(crate) use viewer_drain::{ViewerFacts, ViewerStep};
 mod wardrobe;
 pub mod watchdog;
 mod wear_locks;
