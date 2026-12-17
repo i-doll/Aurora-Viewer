@@ -2244,8 +2244,13 @@ human grid checks required before publication.
 `world/rlva/boundary.rs` is the RLVa send boundary: `World::rlva_send_boundary`
 reduces an outgoing command to what the restrictions leave of it and says
 whether it leaves, is dropped or is refused, and `rlva_note_sent` records what
-RLVa remembers of a command that left. `App::send_from` calls both for every
-command, whoever asks.
+RLVa remembers of a command that left. `app/transport.rs` privately owns
+the client. `App::send_from` checks actions and records accepted commands.
+An offer with no permitted teleport recipients is dropped.
+Narrow entry points handle protocol replies, pose consent, script reports
+and the logout flush of pending friend rights. The scene borrows only
+asset services. Viewer Clippy rules restrict client construction and
+submission to the transport owner.
 
 `world/rlva_selftest.rs` is the RLVa self-test, the Dev Toolbox tool T1 of
 development builds (`available`: any build profile but `release`). The human
