@@ -2023,6 +2023,9 @@ RLVa is an explicit opt-in (`Settings::rlva_enabled`, false by
 default), exposed in Preferences > RLVa with the session's active
 restrictions. `world/rlva.rs` owns parsing, object-scoped rules, strict
 exceptions, protocol replies and garbage collection.
+`world/rlva/session.rs` tracks the pending environment request. A retry
+must match its session, issuer incarnation and request ticket. Replacement,
+issuer removal and session reset invalidate stale retries.
 `world/rlva/operation.rs` checks the issuer's overlay ownership and parses
 the alpha value after command resolution. The resulting owned operation
 separates the decision from mutating visual state or publishing a reply.

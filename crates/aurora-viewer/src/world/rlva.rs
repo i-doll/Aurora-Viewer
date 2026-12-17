@@ -76,6 +76,7 @@ pub mod preferences;
 pub mod privacy;
 mod relative;
 mod rename;
+mod session;
 mod sitting;
 pub mod startup;
 pub mod switch;
@@ -707,7 +708,7 @@ pub struct Rlva {
     /// (`camera_rule`): the first one added wins.
     modifier_order: BTreeMap<(Uuid, String, String), u64>,
     modifier_seq: u64,
-    pub environment_request: Option<(Uuid, Command)>,
+    pub(crate) environment_request: session::EnvironmentRequest,
     pub pseudo_sex: Option<String>,
     pub resolution_divisor: Option<u32>,
     pub appearance_busy: bool,
@@ -890,6 +891,7 @@ impl Rlva {
             return;
         }
         self.enabled = enabled;
+        self.environment_request.reset();
         self.startup = Default::default();
         self.debug_line = None;
         self.rules.clear();
@@ -903,6 +905,13 @@ impl Rlva {
         self.relative = Default::default();
         self.version = Default::default();
         self.im = Default::default();
+        self.requested_wears.clear();
+        self.deletes.clear();
+        self.permission_notices.clear();
+        self.open_profiles.clear();
+        self.camera_seen = Default::default();
+        self.teleport_already_checked = false;
+        self.fov_before_limits = None;
         self.pending.clear();
         self.out.clear();
         self.appearance.clear();
@@ -939,9 +948,7 @@ impl Rlva {
         if self.self_detach.is_some_and(|(id, _)| id == source) {
             self.self_detach = None;
         }
-        if self.environment_request.as_ref().is_some_and(|(id, _)| *id == source) {
-            self.environment_request = None;
-        }
+        self.environment_request.cancel(source);
         self.lookups.remove(&source);
         self.issued.remove(&source);
         self.issued_order.retain(|(id, _)| *id != source);
@@ -954,7 +961,7 @@ impl Rlva {
         // a force made without the lock is the user's own local environment
         // and stays
         if !self.has("setenv") && (self.environment.is_some() || self.environment_water.is_some() || self.environment_day.is_some()) {
-            let request = self.environment_request.take();
+            let request = std::mem::take(&mut self.environment_request);
             self.clear_environment();
             self.environment_request = request;
         }
@@ -1115,8 +1122,7 @@ impl Rlva {
                 })
             }) {
                 let notice = self.notice(chat.source_id, &command, text);
-                let failure = self.failure(chat.source_id, Some(&command));
-                let outcome = self.process(chat.source_id, command);
+                let (outcome, failure) = self.process_report(chat.source_id, command);
                 if self.debug_lists(outcome) {
                     debug.push(outcome, text, failure);
                 }
@@ -1205,7 +1211,34 @@ impl Rlva {
         }
     }
 
+    #[cfg(test)]
     fn process(&mut self, source: Uuid, c: Command) -> diagnostics::Outcome {
+        self.process_report(source, c).0
+    }
+
+    fn process_report(&mut self, source: Uuid, c: Command) -> (diagnostics::Outcome, Option<&'static str>) {
+        use diagnostics::Outcome;
+        if !self.refused(source, &c) && self.preferences.command_available(&c.behaviour) && c.param == Param::Force && !c.strict {
+            let now = std::time::Instant::now;
+            if dictionary::route(&c.behaviour) == dictionary::Route::OverlayAlpha {
+                let decision = self.decide_alpha(source, &c.option, now());
+                return match decision {
+                    Ok(op) => (self.execute(op, &c.behaviour), None),
+                    Err(reason) => (Outcome::Rejected, Some(reason)),
+                };
+            }
+            if c.behaviour == "setoverlay_tween" {
+                return match self.visuals.tween(source, &c.option, now()) {
+                    Ok(()) => (Outcome::Processed, None),
+                    Err(reason) => (Outcome::Rejected, Some(reason)),
+                };
+            }
+        }
+        let failure = self.failure(source, Some(&c));
+        (self.process_legacy(source, c), failure)
+    }
+
+    fn process_legacy(&mut self, source: Uuid, c: Command) -> diagnostics::Outcome {
         use diagnostics::Outcome;
         if self.refused(source, &c)
             || (!self.preferences.command_available(&c.behaviour) && !matches!(c.param, Param::Remove | Param::Clear))
@@ -1217,10 +1250,7 @@ impl Rlva {
         match resolved {
             Resolution::UnsetRemoval => return Outcome::Unset,
             Resolution::Invalid => return Outcome::Rejected,
-            Resolution::OverlayAlpha => {
-                let decision = self.decide_alpha(source, &c.option, std::time::Instant::now());
-                return self.execute(decision, &c.behaviour);
-            }
+            Resolution::OverlayAlpha => return Outcome::Rejected,
             Resolution::Legacy | Resolution::Overlay | Resolution::Version(_) => {}
         }
         if matches!(resolved, Resolution::Legacy) && effects::MODIFIERS.contains(&c.behaviour.as_str()) {
