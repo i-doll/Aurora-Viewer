@@ -2100,8 +2100,11 @@ The simulator's llOpenFloater ("URLFloater" GenericMessage) is read by
 `aurora-net/src/url_floater.rs` into `NetEvent::UrlFloater`; the app opens it
 like any other web link (`open_web_link`: refused schemes, link question,
 browser choice), never with more trust.
-`app/rlva.rs` dispatches
-forced actions through the native application handlers. Camera constraints
+`app/rlva.rs` owns the viewer batch and executes each native action before
+advancing to the next command. `world/rlva/viewer_drain.rs` temporarily
+selects the receipt revision, evaluates a version query, restores the live
+rules and then publishes the reply.
+Camera constraints
 also cover the free camera; HUD text and avatar tags are filtered at drawing.
 Disabling clears rules, queued commands and temporary camera values. No
 restriction is saved to settings or restored for a later account.
