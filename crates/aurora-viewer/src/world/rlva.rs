@@ -712,6 +712,7 @@ impl Rlva {
     }
 
     pub fn forget(&mut self, source: Uuid) {
+        self.startup.forget(source);
         self.relative.forget(source);
         self.version.forget(source);
         let was_fov_locked = self.has("setcam_fovmin") || self.has("setcam_fovmax");
@@ -785,6 +786,7 @@ impl Rlva {
             .chain(self.appearance.iter().map(|(id, _)| *id))
             .chain(self.environment_request.current())
             .chain(self.relative.issuers())
+            .chain(self.startup.issuers())
             .filter(|id| !id.is_nil())
             .collect()
     }
@@ -943,9 +945,11 @@ impl Rlva {
         Received(Some(self.live.clone()), None)
     }
 
-    pub(crate) fn inline_at_receipt(&mut self, actor: Uuid, c: &Command) -> Option<String> {
+    // Read limits from the command's revision, but measure the camera when
+    // this item runs so preceding camera writes remain observable.
+    fn viewer_reply_at_receipt(&mut self, actor: Uuid, c: &Command, distance: f32, fov: f32) -> Option<String> {
         let previous = std::mem::replace(&mut self.historical, c.received.0.clone());
-        let reply = self.inline_reply(actor, c);
+        let reply = self.inline_reply(actor, c).or_else(|| self.camera_reply(c, distance, fov));
         self.historical = previous;
         reply
     }
