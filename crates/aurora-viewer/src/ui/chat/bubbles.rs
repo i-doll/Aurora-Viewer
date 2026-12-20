@@ -400,6 +400,9 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         ui.painter().set(behind, shape);
         if !own && look.tail {
             let pic = egui::Rect::from_min_size(egui::pos2(rect.left() - PIC_GAP - PIC, rect.bottom() - PIC), egui::Vec2::splat(PIC));
+            if object && super::relay_picture(ui, env, line, pic, &name) {
+                return;
+            }
             sender_picture(ui, env, line, pic, &name, avatar, object, logged);
             if object {
                 let cube = ui.interact(pic, ui.scope_id().with("sender"), egui::Sense::click());

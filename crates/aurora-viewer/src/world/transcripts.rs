@@ -367,9 +367,6 @@ impl World {
     pub(super) fn nearby_push(&mut self, mut line: ChatLine) {
         self.rlva_freeze_line(NameScope::World, &mut line);
         self.log_nearby(&line);
-        if let Some(id) = self.match_relayed_chat(&line) {
-            line.speaker = super::Speaker::Relayed(id);
-        }
         self.chat.push_back(line);
         self.chat_clock.pushed_back();
         trim(&mut self.chat, &mut self.chat_clock);

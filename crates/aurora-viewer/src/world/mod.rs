@@ -501,6 +501,9 @@ pub enum Speaker {
     /// An object spoke under a unique nearby name. Only the profile link
     /// and colours use this match. The line's source remains the object.
     Relayed(Uuid),
+    /// The immediately preceding local speaker is still awaiting a display
+    /// name. No link until that specific resident's name is confirmed.
+    AwaitingRelayName(Uuid),
     /// Named (oneself aside, an `@shownames:<uuid>` exception), but around
     /// us under the restriction: not coloured as Linden staff
     /// (`World::rlva_speaker`).
@@ -4893,6 +4896,7 @@ impl World {
             }
             NetEvent::DisplayNames { names, bad_ids, max_age } => {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
+                self.resolve_relay_names(&names);
                 let who: Vec<Uuid> = names.iter().map(|n| n.id).chain(bad_ids.iter().copied()).collect();
                 self.refresh_inventory_offer_names(&who);
                 None
@@ -5824,14 +5828,16 @@ impl World {
             };
             let mut c = c;
             c.message = line;
-            self.on_chat_line(c);
+            self.on_chat_line(c, true);
             return;
         }
-        self.on_chat_line(c);
+        self.on_chat_line(c, false);
     }
 
     /// An object's or a resident's chat line, past the RLVa commands.
-    fn on_chat_line(&mut self, c: ChatMessage) {
+    /// A command diagnostic keeps the controller's OwnerSay classification
+    /// but is never speech relayed on behalf of a resident.
+    fn on_chat_line(&mut self, c: ChatMessage, rlva_diagnostic: bool) {
         let mut c = c;
         // `@shownames` and `@showloc` rewrite what an object or the system
         // says, never what a resident typed ("avatar => filter only their
@@ -6029,7 +6035,7 @@ impl World {
             && c.region
                 .and_then(|h| self.region_offset(h))
                 .is_some_and(|offset| radar::beyond_say_range(c.position, offset, self.agent.position, radar::chat_ranges().say));
-        self.push_chat(ChatLine {
+        let mut line = ChatLine {
             time,
             from,
             text: c.message,
@@ -6040,7 +6046,11 @@ impl World {
             beyond_range,
             speaker,
             private_history: false,
-        });
+        };
+        if !rlva_diagnostic && let Some(speaker) = self.relay_speaker(&line) {
+            line.speaker = speaker;
+        }
+        self.push_chat(line);
     }
 
     fn on_im(&mut self, mut im: InstantMessage) {

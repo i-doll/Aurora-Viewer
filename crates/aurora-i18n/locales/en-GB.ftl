@@ -709,7 +709,7 @@ anim-edit-pelvis-bound = Native animation positions must be finite and within -5
 
 rlva-im-queries-hint = Recognise @version, @stopim, @list and @except from online residents. Listing restrictions asks for permission.
 
-rlva-link-relayed-chat-hint = When an object’s name matches one nearby resident, use that resident’s profile link and chat colours. Click Object to inspect the sender. Anyone can name an object this way.
+rlva-link-relayed-chat-hint = When an object’s name matches one nearby resident, use that resident’s profile picture, profile link and chat colours. Click Object to inspect the sender. Anyone can name an object this way.
 
 rlva-legacy-naming = Recognise legacy attachment folder names
 

@@ -8602,9 +8602,11 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   `AURORA_DEMO_CLICKS=<ms>,x,y,menu`, a right click on an object in the distance
   opens no menu; on the avatar itself it still does.
   `chat-relay` enables relayed chat for the demo and opens nearby chat.
-  At frame 740 Echo speaks and an object with the same name repeats the line.
-  Both names should open Echo’s profile and both messages should use the same
-  text color. On the second line, click Object to inspect the relay.
+  At frame 740 Echo speaks and an object with the same name repeats the line
+  via `llOwnerSay`. Both rows should show the same picture or initials and
+  text color. Click either name or picture to open Echo’s profile. Click
+  Object to inspect the relay. Turn off the relay setting and the second
+  line should return to the object icon and Owner color.
   `chat` shows synthetic OOC, restricted ordinary/emote and directed-object
   messages in nearby chat. The log reports `ooc=true, direct=true,
   filtered_rows=2`; `chat-silent` disables ellipses and reports zero filtered

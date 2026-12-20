@@ -110,8 +110,7 @@ pub fn contact_sender_color(line: &ChatLine, world: &World) -> Option<Color32> {
         .or(a.ui_name)
         .map(set_color)
         .map(crate::interface_colors::on_panel)
-        // Only the linked name takes the avatar colour. The cube stays in
-        // the object colour, even when a contact set colours the name.
+        // A linked name follows the resident's default sender colour too.
         .or_else(|| world.relayed_resident(line).map(|_| text(get().sender_avatar)))
 }
 

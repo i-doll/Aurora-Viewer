@@ -1904,7 +1904,7 @@ fn line_job(
     if !line.kind.is_notice() && (!body_only || emote) {
         job.append(before, 0.0, name_fmt.clone());
         let who = match line.kind {
-            ChatKind::Object(_) | ChatKind::ObjectIm => Some(Sender::Object),
+            ChatKind::Object(_) | ChatKind::ObjectIm => Some(relay.map_or(Sender::Object, Sender::Avatar)),
             _ if !line.source.is_nil() => Some(Sender::Avatar(line.source)),
             _ => None,
         };
@@ -2096,12 +2096,6 @@ pub enum ConvAction {
 }
 
 use super::widgets::initials;
-
-/// Profile picture (or initials) of an avatar, `size` px square.
-fn avatar_pic(ui: &mut egui::Ui, p: &Palette, pic: Option<&egui::TextureHandle>, name: &str, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    super::widgets::avatar_picture(ui, p, rect, pic, name, false);
-}
 
 /// The id of a button of the window of tabs (Bubbles and Lines styles) by
 /// its icon ("send" for the send button); each window of its own has its
@@ -4136,9 +4130,11 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
             .show(ui, |ui| {
                 ui.set_width(w - 8.0);
                 ui.horizontal(|ui| {
-                    if object {
-                        let (rect, cube) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
-                        line_object_sender(cube, p, world, line, env.menu);
+                    let relay = world.relayed_resident(line);
+                    let sense = if object { egui::Sense::click() } else { egui::Sense::hover() };
+                    let (rect, picture) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), sense);
+                    if object && relay.is_none() {
+                        line_object_sender(picture, p, world, line, env.menu);
                         let (glyph, tint) = object_row::object_glyph(line, p, super::colors::sender_color(line));
                         if let Some(t) = env.icons.get(glyph) {
                             ui.painter().image(
@@ -4151,11 +4147,18 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                     } else {
                         // (none for a speaker `@shownames` hid:
                         // FSChatHistoryHeader shows Unknown_Icon)
-                        let pictured = if line.anonymous() { uuid::Uuid::nil() } else { line.source };
+                        let pictured = if line.anonymous() {
+                            uuid::Uuid::nil()
+                        } else {
+                            relay.unwrap_or(line.source)
+                        };
                         if !pictured.is_nil() {
                             env.wanted.insert(pictured);
                         }
-                        avatar_pic(ui, p, env.pics.get(&pictured), &name, 20.0);
+                        super::widgets::avatar_picture(ui, p, rect, env.pics.get(&pictured), &name, false);
+                        if let Some(id) = relay {
+                            relay_profile(picture, p, world, id);
+                        }
                     }
                     let col = super::colors::contact_sender_color(line, world)
                         .or(tone)
@@ -5868,6 +5871,9 @@ pub fn toasts(
                         let c = visual.left_edge(name.clone().unwrap_or(at..at)).translate(rect.min.to_vec2());
                         let r = egui::Rect::from_center_size(egui::pos2(c.min.x - 2.0 - side * 0.5, c.center().y), egui::vec2(side, side));
                         bubble_sender(painter, p, pics, wanted_pics, r, &who, line, shown);
+                        if let Some(id) = world.relayed_resident(line) {
+                            links.push((r, Link::Agent(id), p.ink));
+                        }
                     }
                     // the islands' pills: the sender's name acts like the
                     // conversations' (the Legacy Viewer's toast links it)
@@ -6137,6 +6143,21 @@ fn object_sender(resp: &egui::Response, p: &Palette, world: &World, line: &crate
     if resp.clicked() {
         super::context::request(&resp.ctx, object_inspect(world, line));
     }
+}
+
+/// The portrait links to the same profile as the relayed name. Keep the
+/// actual sender for the Object badge, message menu and moderation.
+fn relay_picture(ui: &egui::Ui, env: &mut LineEnv, line: &crate::world::ChatLine, rect: egui::Rect, name: &str) -> bool {
+    let Some(id) = env.world.relayed_resident(line) else { return false };
+    env.wanted.insert(id);
+    super::widgets::avatar_disc(ui, env.p, rect, env.pics.get(&id), name, false);
+    let r = ui.interact(
+        rect,
+        ui.scope_id().with(("relay_pic", line.time, line.source)),
+        egui::Sense::click(),
+    );
+    relay_profile(r, env.p, env.world, id);
+    true
 }
 
 /// The profile link is a name match only. Never pass the object's line to
@@ -9244,7 +9265,7 @@ mod tests {
         assert!(texts.iter().any(|t| t.source == USERNAME));
     }
     #[test]
-    fn object_sender_names_open_the_message_origin_in_every_chat_style() {
+    fn object_names_badges_and_relay_portraits_open_their_targets_in_every_chat_style() {
         use crate::ui::widgets::elide_tests::Frames;
         use aurora_net::{ChatMessage, ChatSourceType, ChatType, NetEvent};
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -9290,7 +9311,6 @@ mod tests {
         // arrival of other speakers.
         world.agent.position = glam::Vec3::splat(30.0);
         let icons = crate::ui::icons::Icons::default();
-        let pics = HashMap::new();
         world.rlva_configure(true);
         world.rlva.preferences.link_relayed_chat = true;
         world.rlva_demo_relay();
@@ -9300,13 +9320,22 @@ mod tests {
         let origin = world.chat_object(&relay).unwrap();
         let tag = aurora_i18n::UiUpper::ui_upper(aurora_i18n::tr!("ui-chat-tag-object"));
         for (line, expected, name, profile) in [
-            (&line, &expected, "Origin Vendor", false),
-            (&im_line, &im_expected, "Origin Mailer", false),
-            (&relay, origin, "Echo", true),
-            (&relay, origin, tag.as_str(), false),
+            (&line, &expected, Some("Origin Vendor"), false),
+            (&im_line, &im_expected, Some("Origin Mailer"), false),
+            (&relay, origin, Some("Echo"), true),
+            (&relay, origin, Some(tag.as_str()), false),
+            (&relay, origin, None, true), // portrait
         ] {
             for renderer in 0..5 {
+                if name.is_none() && renderer == 1 {
+                    continue; // compact chat has no portrait column
+                }
                 let mut frames = Frames::new();
+                let portrait = frames
+                    .ctx
+                    .load_texture("resident", egui::ColorImage::filled([4, 4], Color32::WHITE), Default::default());
+                let texture = portrait.id();
+                let pics = HashMap::from([(resident, portrait)]);
                 crate::theme::Theme::default().apply(&frames.ctx, 1.0);
                 let p = crate::theme::Theme::default().palette();
                 let mut emoji = crate::ui::emoji::Emoji::load();
@@ -9353,7 +9382,17 @@ mod tests {
                 };
                 frames.run(vec![], &mut draw);
                 let texts = frames.run(vec![], &mut draw);
-                let at = texts.iter().find(|t| t.source == name).unwrap().rect.center();
+                let at = if let Some(name) = name {
+                    texts.iter().find(|t| t.source == name).unwrap().rect.center()
+                } else {
+                    frames
+                        .shapes(vec![], &mut draw)
+                        .iter()
+                        .find(|shape| shape.texture_id() == texture)
+                        .expect("the matched resident's portrait")
+                        .visual_bounding_rect()
+                        .center()
+                };
                 for pressed in [true, false] {
                     frames.run(
                         vec![
@@ -9369,6 +9408,8 @@ mod tests {
                     );
                 }
                 let actions = crate::ui::context::take_requests(&frames.ctx);
+                assert_eq!(wanted.contains(&resident), line.source == relay.source && renderer != 1);
+                assert!(!wanted.contains(&line.source));
                 assert_eq!(crate::ui::profile::take_open_request(&frames.ctx), profile.then_some(resident));
                 if profile {
                     assert!(actions.is_empty());
@@ -9376,7 +9417,7 @@ mod tests {
                 }
                 assert!(
                     matches!(&actions[..], [CtxAction::AppLink(crate::slapp::AppLink::ObjectIm(o))] if o == expected),
-                    "{name}, renderer {renderer}: {actions:?}"
+                    "{name:?}, renderer {renderer}: {actions:?}"
                 );
             }
         }
