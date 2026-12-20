@@ -75,7 +75,14 @@ pub fn page(cx: &mut Cx) {
     });
     cx.track(&field!(camera.vr));
     cx.group(tr!("sbs-3d"), |cx| {
-        cx.toggle(tr!("sbs-3d"), tr!("sbs-3d-help"), &field!(camera.sbs.enabled));
+        // (the session's mode, which a failed start turns off without
+        // changing the saved switch: pressed, it tries again)
+        cx.row_with(tr!("sbs-3d"), tr!("sbs-3d-help"), &field!(camera.sbs.enabled), |ui, _, st, r| {
+            let mut on = st.sbs_wanted;
+            let pressed = crate::ui::widgets::switch(ui, &p, &mut on).changed();
+            r.toggle_sbs |= pressed;
+            false
+        });
         cx.slider_whole(tr!("sbs-separation"), "", &field!(camera.sbs.separation_mm), 50.0..=80.0, " mm");
         cx.slider_step(
             tr!("sbs-convergence"),
