@@ -227,6 +227,9 @@ pub(crate) struct FrameResult {
     /// The side-by-side mode's eye renderers miss interface textures: the
     /// main thread is to send them all again (`FramePacket::ui_full_set`).
     pub sbs_wants_ui_replay: bool,
+    /// The side-by-side mode is asked for but its eye renderers could not
+    /// be made: the frame was drawn on the whole window instead.
+    pub sbs_failed: bool,
     pub spent: Spent,
 }
 

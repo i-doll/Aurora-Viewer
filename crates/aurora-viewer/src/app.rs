@@ -732,6 +732,8 @@ pub struct App {
     sbs_toggle: Option<bool>,
     /// The cursor's picture as the mode draws it into both eyes.
     sbs_picture: sbs_mode::PointerPicture,
+    /// In the mode, how the left eye moves the name tags of the last frame.
+    sbs_tag_shift: Option<sbs_mode::LeftEyeShift>,
     vr_world_since: Option<Instant>,
     input: MoveInput,
     joystick: joystick::State,
@@ -2529,6 +2531,7 @@ impl App {
             sbs_saved,
             sbs_toggle: None,
             sbs_picture: Default::default(),
+            sbs_tag_shift: None,
             vr_world_since: None,
             input: MoveInput::default(),
             joystick: Default::default(),
@@ -14361,6 +14364,9 @@ impl App {
         }
         // the Director's fades and titles, drawn into the picture
         fp.rlva_overlays.extend(self.director_finish_overlays((w, h)));
+        self.sbs_tag_shift = self
+            .sbs_params()
+            .map(|params| sbs_mode::LeftEyeShift::new(fp.view, fp.proj, fp.near, params, w));
         if let Some(view) = studio_view {
             self.studio_render(&mut gfx.renderer, &mut fp, view);
         } else {

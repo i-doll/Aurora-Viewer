@@ -17415,6 +17415,7 @@ sbs-3d-help = Affiche le viewer en 3D sur des lunettes réglées sur leur mode c
 sbs-separation = Écart entre les yeux
 sbs-convergence = Distance de l’écran
 sbs-convergence-help = Ce qui se trouve à cette distance apparaît à la profondeur des menus.
+sbs-failed = Le mode lunettes 3D n'a pas pu démarrer.
 vr-resolution = Résolution VR par œil
 vr-resolution-help = Le choix automatique affiche les dimensions recommandées par le casque, limitées à 1 600 pixels par côté et aux limites du matériel. Redémarrez le viewer pour appliquer les modifications.
 vr-resolution-unavailable = Casque indisponible

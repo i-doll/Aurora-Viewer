@@ -14073,6 +14073,7 @@ impl Backend {
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
             sbs_wants_ui_replay: false,
+            sbs_failed: false,
             spent,
         }
     }
@@ -14754,8 +14755,12 @@ impl Backend {
             packet
         };
         let mut packet = packet;
+        // (not the frames the mode only lends to the normal path: a photo,
+        // a minimised window, the window not taken yet)
+        let sbs_failed = self.sbs_failed && packet.settings.sbs.is_some();
         let second = self.second_view_packet(&mut packet);
-        let result = self.render_view(packet);
+        let mut result = self.render_view(packet);
+        result.sbs_failed = sbs_failed;
         self.render_second_view(second);
         result
     }

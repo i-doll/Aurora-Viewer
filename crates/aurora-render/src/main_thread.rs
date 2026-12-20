@@ -551,6 +551,8 @@ pub struct Renderer {
     /// The side-by-side mode's eye renderers asked for every interface
     /// texture again, until the caller takes it (`take_sbs_ui_replay`).
     sbs_ui_replay: bool,
+    /// The side-by-side mode could not start (`take_sbs_failed`).
+    sbs_failed: bool,
     /// The instance the device comes from: the surfaces of the interface's
     /// windows outside the viewer's are made from it (outside.rs).
     instance: wgpu::Instance,
@@ -1230,6 +1232,7 @@ impl Renderer {
             held_textures: HeldTextures::default(),
             ui_full_set: false,
             sbs_ui_replay: false,
+            sbs_failed: false,
             instance,
             outside: Default::default(),
             outside_events: Vec::new(),
@@ -1918,6 +1921,7 @@ impl Renderer {
     /// Take in what a frame gave back.
     fn apply(&mut self, mut r: FrameResult) {
         self.sbs_ui_replay |= r.sbs_wants_ui_replay;
+        self.sbs_failed |= r.sbs_failed;
         self.hover_latest = r.hover;
         if let Some(h) = r.histogram.take() {
             self.histogram = Some(h);
@@ -2120,6 +2124,12 @@ impl Renderer {
     /// with a frame and [`Self::mark_ui_full_set`].
     pub fn take_sbs_ui_replay(&mut self) -> bool {
         std::mem::take(&mut self.sbs_ui_replay)
+    }
+
+    /// Whether the side-by-side mode could not start since the last call:
+    /// the frames are drawn on the whole window.
+    pub fn take_sbs_failed(&mut self) -> bool {
+        std::mem::take(&mut self.sbs_failed)
     }
 
     /// What the window outside `key` shows from now on: drawn after the

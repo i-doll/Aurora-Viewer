@@ -17400,6 +17400,7 @@ sbs-3d-help = Shows the viewer in 3D on glasses set to their side-by-side mode.
 sbs-separation = Eye separation
 sbs-convergence = Screen distance
 sbs-convergence-help = Things at this distance appear at the depth of the menus.
+sbs-failed = 3D glasses mode couldn't start.
 vr-resolution = VR resolution per eye
 vr-resolution-help = The automatic choice shows the headset’s suggested dimensions, limited to 1600 per side and runtime/device limits. Restart the viewer to apply changes.
 vr-resolution-unavailable = Headset unavailable
