@@ -14771,13 +14771,14 @@ impl App {
                 },
             );
             self.frame_profile.lap(Lap::Complexity);
-            let hud_size = gfx.window.inner_size();
-            self.world.hud_area = self.hud_area([hud_size.width, hud_size.height]);
+            let window_size = gfx.window.inner_size();
+            let hud_size = sbs_mode::eye_size([window_size.width, window_size.height], self.sbs.active());
+            self.world.hud_area = self.hud_area(hud_size);
             self.world.hud_aspect = match (self.snapshots.capturing, self.world.hud_area) {
                 // the HUD laid out for the photo's proportions
                 (Some(spec), _) => spec.photo.0 as f32 / spec.photo.1.max(1) as f32,
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
-                (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
+                (None, None) => hud_size[0] as f32 / hud_size[1].max(1) as f32,
             };
             self.world.kept_huds = self.huds_kept();
             self.world.hud_fill = self.huds_fill();
