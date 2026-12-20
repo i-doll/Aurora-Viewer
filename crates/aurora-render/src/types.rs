@@ -1919,6 +1919,8 @@ pub enum DlssDrawing {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderSettings {
+    /// Side-by-side glasses mode; None is off.
+    pub sbs: Option<crate::sbs::SbsParams>,
     /// Requested per-eye XR size, bounded by runtime limits.
     pub vr_resolution: Option<[u32; 2]>,
     pub vr_gamma: f32,
@@ -2063,6 +2065,7 @@ impl RenderSettings {
 impl Default for RenderSettings {
     fn default() -> Self {
         RenderSettings {
+            sbs: None,
             vr_resolution: None,
             vr_gamma: 1.0,
             vr_vibrancy: 1.0,

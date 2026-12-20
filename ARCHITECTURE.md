@@ -2578,7 +2578,8 @@ aurora-viewer ──► aurora-net ──► aurora-msg, aurora-llsd
 
 ### Experimental VR render output
 
-`stereo_view.rs` holds runtime-independent camera anchoring and asymmetric
+`sbs.rs` holds the side-by-side glasses mode's stereo maths (per-eye views, off-axis
+convergence, pixel shifts). `stereo_view.rs` holds runtime-independent camera anchoring and asymmetric
 infinite reverse-Z eye projection math. `xr_device.rs` is the Linux/Windows experimental
 Vulkan-enable2 bootstrap for the viewer's full graphics feature set. Linux and
 Windows try it at startup, only when VR is wanted from the start (`--vr`, or

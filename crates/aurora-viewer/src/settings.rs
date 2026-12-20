@@ -5138,6 +5138,7 @@ impl Settings {
         let mut water_effects = self.water_effects.render();
         water_effects.particle_budget = self.max_particles;
         aurora_render::RenderSettings {
+            sbs: self.camera.sbs.enabled.then(|| self.camera.sbs.params()),
             vr_gamma: self.camera.vr.gamma,
             vr_vibrancy: self.camera.vr.vibrancy,
             vr_resolution: self.camera.vr.resolution,
