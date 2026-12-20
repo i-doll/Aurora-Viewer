@@ -1,0 +1,59 @@
+# Local MCP server
+
+Preferences → MCP enables Aurora’s Model Context Protocol server for the current viewer. It starts in the world and stops on logout, exit or disabling the setting. The default endpoint is `http://127.0.0.1:33777/mcp`. Choose a different port for each viewer if running several. The page displays the address once listening. A failed bind is retried every five seconds.
+
+**Enable this only on a trusted machine.** The server accepts connections from local programs without a password. Every local program can act through the logged-in account, including reading private conversations, taking screenshots, sending messages, giving items away, moving inventory to Trash, editing scripts and interacting with objects. Do not forward the port, expose it through a proxy or give untrusted content control of a client. Tool output from residents, scripts and objects is untrusted input.
+
+## Additional permissions
+
+Each permission starts off. These settings persist across logins. Disable MCP when finished.
+
+- **Bridge chat** allows scripted channel sends and listeners through the compatible Firestorm LSL Bridge v2.33 from the custom viewer. Enable this before wearing that bridge. Reattach it if needed to announce the endpoint. Aurora does not install or update that script. For normal avatar chat, use `chat.send` with `as_avatar: true` and a channel. No bridge is needed for nearby chat history.
+- **Asset uploads** allows clients to read local asset files for upload and submit chargeable requests. Use absolute local paths. Review the quote before confirming an upload. Upload fees are independent of the payment limit.
+- **Permanent inventory deletion** enables `inventory.delete` with both `confirm` and `purge` true, including outside Trash. This cannot be undone. Moving an item to Trash still requires `confirm`.
+- **Payments** allows `money.pay` to spend the account balance. The default maximum is L$1,000 **per payment**. There is no cumulative limit. Use `dry_run: true` for a preview. A sent payment is a request to the simulator. Check transaction history before retrying an uncertain result.
+
+## Client setup
+
+Select Streamable HTTP and enter the endpoint above. Aurora accepts JSON-RPC 2.0 POST requests with application/json. It offers protocol version 2025-06-18. Short requests return JSON. A longer call may return a server-sent event with the response. No separate executable is required.
+
+To check the endpoint without changing the world, run this after enabling it and logging in yourself.
+
+```sh
+curl --no-buffer -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping","arguments":{}}}' \
+  http://127.0.0.1:33777/mcp
+```
+
+Use `tools/list` for the [tool catalogue and input schemas](../crates/aurora-viewer/src/app/mcp/tools.json). The desktop server offers 123 tools. Firestorm registers `viewer.quit` and `headless.getSession` only in its separate headless runner. They are excluded here. There is no remote login tool.
+
+Start with `viewer.getGrid`, `rlv.getStatus` and `rlv.canDo`. The last checks restrictions for a proposed tool and arguments. Other permission checks and simulator decisions still apply. A restriction can change while a call is pending. A blocked call returns error -32011 with restriction details. Some operations depend on visible geometry, loaded inventory, region capabilities or an attached bridge. A timeout or disconnect cannot reverse requests already sent.
+
+With `@showloc` active, `vision.snapshot` can capture the user or agent view. `camera.set` and `camera.get` omit coordinates, distance and orbit angles. Camera locks, visibility masks and other privacy restrictions still apply. `agent.getLocation` remains blocked.
+
+`object.setFaces` can edit your own modifiable attachments and HUDs. RLVa edit restrictions and the Build panel’s worn texture and material permissions still apply, including when specifying an asset UUID.
+
+## Inventory UUIDs and script resets
+
+`inventory.search`, `inventory.getFolder`, `inventory.getItem` and `appearance.getWorn` return the inventory entry UUID as both `item_id` and `id`. Use this UUID for inventory operations. The separate `asset_id` is null unless the normal inventory **Copy Asset UUID** action permits disclosure without admin privileges. Links returned by inventory tools have a `linked_id` pointing to an item or folder. Inspect that entry for its own permissions.
+
+For a script inside a rezzed object, use `object.contents` on the relevant prim. Pass the script's **object inventory** item UUID to `object.resetScripts`, for example `{"object_id":"<root UUID>","link":2,"item_id":"<script item UUID>"}`. A copy in personal inventory has a different UUID. The optional `script` selector accepts a unique name or item UUID instead of `item_id`.
+
+Omitting both selectors resets every modifiable script on the chosen link, or across the linkset if you also omit `link`. This clears script state. Missing, ambiguous and entirely protected selections fail. A mixed selection reports protected scripts in `skipped`. The `reset` count records requests submitted. The simulator does not acknowledge resets, and a later `running` status cannot prove a reset completed.
+
+## Mesh upload results
+
+A dry run requests the fee and discards the offer without paying. A confirmed call requests its own offer. The manual importer and MCP keep their offers separate.
+
+A failed confirmation sets `isError` and includes a per-file reason. For `outcome: unknown` or `uploaded_unverified`, check inventory and balance before retrying. The `uncertain` count is included in `failed`. In those cases `total_cost` is null and `confirmed_cost` covers only acknowledged receipts. If the quote changed or expired, obtain a fresh quote before confirming again.
+
+## Object placement
+
+`object.create` and `object.rez` place directly at the requested region coordinates. The viewer forwards recognized placement failures as MCP tool results with `isError: true`, readable text and structured details. Code `-32005` indicates a simulator placement alert. Code `-32001` indicates that Aurora could not confirm the result. Inspect nearby objects and inventory before retrying, especially with no-copy items.
+
+The simulator does not include a request ID in these alerts. Aurora associates matching failures with the single pending MCP placement. Avoid simultaneous manual placement while a call is pending.
+
+## Verification
+
+The offline workspace tests include a loopback transport test, preferences reset, schema validation, bridge parsing, asset permissions, path planning, snapshot encoding and upload path checks. For manual validation, verify the endpoint disappears on logout, check both interface styles, inspect a known object and try a small snapshot. Test each privileged action with its switch off first. Keep real payments, deletions and uploads out of a connectivity test.

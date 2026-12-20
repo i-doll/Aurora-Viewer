@@ -36,7 +36,16 @@ use uuid::Uuid;
 /// Tags answered by FSLSLBridge::lslToViewer whatever the sender.
 const HANDSHAKE_TAGS: [&str; 2] = ["<bridgeURL>", "<bridgeRequestError/>"];
 /// Tags answered only when they come from our bridge (FIRE-962 and later).
-const BRIDGE_TAGS: [&str; 4] = ["<clientAO ", "<bridgeGetScriptInfo>", "<bridgeMovelock ", "<bridgeError "];
+const BRIDGE_TAGS: [&str; 8] = [
+    "<bridgeChat>",
+    "<bridgeChatOpened ",
+    "<bridgeChatClosed ",
+    "<bridgeChatError ",
+    "<clientAO ",
+    "<bridgeGetScriptInfo>",
+    "<bridgeMovelock ",
+    "<bridgeError ",
+];
 
 #[derive(Debug, Default)]
 pub struct LslBridge {

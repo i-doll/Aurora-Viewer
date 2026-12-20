@@ -17,6 +17,7 @@ pub mod graphics;
 pub mod inventory;
 pub mod joystick;
 pub mod layout;
+pub mod mcp;
 pub mod media;
 pub mod network;
 pub mod privacy;
@@ -116,6 +117,7 @@ pub fn draw(cx: &mut Cx, page: Page, tab: usize) {
         Page::Privacy => privacy::page(cx),
         Page::Protections => protections::page(cx),
         Page::Rlva => rlva::page(cx),
+        Page::Mcp => mcp::page(cx),
         Page::Layout => layout::page(cx, tab),
         Page::Appearance => appearance::page(cx, tab),
         Page::Accessibility => accessibility::page(cx),

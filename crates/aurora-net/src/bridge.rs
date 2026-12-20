@@ -457,6 +457,25 @@ pub async fn send(command: Command) -> Result<Ack, String> {
     decode_ack(&bytes, command.sequence)
 }
 
+/// Send a command to a resident's already worn chat bridge. The caller
+/// authenticates the attachment, this layer restricts the simulator URL
+/// and disallows redirects just as for the built-in bridge.
+pub async fn post_chat(url: &str, body: String) -> Result<(), String> {
+    let failed = || aurora_i18n::tr!("bridge-request-failed").to_owned();
+    if !valid_url(url) {
+        return Err(failed());
+    }
+    http()?
+        .post(url)
+        .header("Content-Type", "application/llsd+xml")
+        .body(body)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map(|_| ())
+        .map_err(|_| failed())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

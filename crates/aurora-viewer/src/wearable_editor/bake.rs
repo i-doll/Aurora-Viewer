@@ -45,7 +45,7 @@ const TYPES: [&str; 17] = [
     "physics",
     "universal",
 ];
-const TEXTURES: &[(u32, &str, u8)] = &[
+pub(crate) const TEXTURES: &[(u32, &str, u8)] = &[
     (0, "head_bodypaint", 1),
     (1, "upper_shirt", 4),
     (2, "lower_pants", 5),
