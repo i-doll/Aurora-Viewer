@@ -367,6 +367,7 @@ mod rlva;
 mod rlva_location_tests;
 mod rlva_selftest;
 mod safe_graphics;
+mod sbs_mode;
 mod script_clicks;
 mod script_recovery;
 mod scripts;
@@ -723,6 +724,12 @@ pub struct App {
     vr_start_crashed: bool,
     /// `--vr`: enter VR once the world has shown for a moment.
     vr_at_start: bool,
+    /// The side-by-side glasses mode of this session (app/sbs_mode.rs).
+    sbs: sbs_mode::SbsMode,
+    /// The saved switch as last seen, to follow its changes.
+    sbs_saved: bool,
+    /// The toolbar button or the World menu row pressed.
+    sbs_toggle: Option<bool>,
     vr_world_since: Option<Instant>,
     input: MoveInput,
     joystick: joystick::State,
@@ -2438,6 +2445,8 @@ impl App {
         scene.surface_protection = settings.surface_protection();
         let update_demo = ui::update::UpdateDemo::from_env(&settings);
         let rlva_switch = crate::world::rlva::switch::Switch::new(settings.rlva_enabled);
+        let sbs_saved = settings.camera.sbs.enabled;
+        let sbs = sbs_mode::SbsMode::from_startup(sbs_saved, sbs_mode::env_on());
         Ok(Box::new(App {
             area_search_ui: ui::area_search::AreaSearchUi::from_saved(&settings.area_search),
             settings,
@@ -2514,6 +2523,9 @@ impl App {
             vr_runtime_gone: false,
             vr_start_crashed: false,
             vr_at_start: crate::cli::get().vr,
+            sbs,
+            sbs_saved,
+            sbs_toggle: None,
             vr_world_since: None,
             input: MoveInput::default(),
             joystick: Default::default(),
@@ -11308,10 +11320,9 @@ impl App {
         self.world.map.overlays.retain(|h, _| regions.contains_key(h));
     }
 
-    /// The side-by-side glasses' mode is on: its eye renderers are sent
-    /// egui's textures again from its CPU copy (egui_shadow.rs).
+    /// The side-by-side glasses mode is on in this session.
     fn sbs_on(&self) -> bool {
-        self.settings.camera.sbs.enabled
+        self.sbs.active()
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -12121,6 +12132,7 @@ impl App {
             return;
         };
         self.options_ui.vr_default_resolution = gfx.renderer.vr_default_resolution();
+        self.sbs_frame(&mut gfx.renderer);
         if let Some(pose) = gfx.renderer.vr_head_pose() {
             if self.vr_reference_generation.is_some_and(|previous| previous != pose.generation) {
                 self.vr_rebase_reference(false);
@@ -12158,7 +12170,8 @@ impl App {
         self.update_blender_live(&mut gfx.renderer);
         self.update_fit_clip();
         let t_up = Instant::now();
-        let (w, h) = gfx.renderer.size();
+        let (window_w, window_h) = gfx.renderer.size();
+        let [w, h] = sbs_mode::eye_size([window_w, window_h], self.sbs.active());
         // a photo drawn at its own size this frame: its proportions, the
         // part of it this frame draws, the height its details are chosen for
         // a 360° snapshot's face this frame: its camera swapped in, the
@@ -14402,6 +14415,9 @@ impl App {
         ui::fonts::preview::release_unused(&self.egui_ctx);
         let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
         let mut raw = gfx.egui_state.take_egui_input(&gfx.window);
+        if self.sbs.active() {
+            sbs_mode::narrow_input(&mut raw, [window_w, window_h]);
+        }
         if let Some(release) = tearoff_release {
             // End the old press before processing any new pointer input.
             raw.events.splice(..0, [release, egui::Event::PointerGone]);
@@ -15258,6 +15274,9 @@ impl App {
         }
         if std::mem::take(&mut self.vr_toggle) {
             let engaged = gfx.renderer.vr_engaged();
+            if !engaged {
+                self.sbs_leave_for_vr(&mut gfx.renderer);
+            }
             // the headset anchors on the view of the frame VR starts in: from
             // the avatar's eyes by default (mouselook, its head hidden),
             // which first has to be drawn; the desktop camera's place
@@ -16233,7 +16252,7 @@ impl App {
         self.perf
             .frame(paced.as_secs_f32().min(0.1) * 1000.0, net, &self.last_render, &self.scene.stats);
         self.frame_profile.lap(Lap::Tail);
-        self.end_profile_frame(w, h);
+        self.end_profile_frame(window_w, window_h);
         // before the deep profile, which takes the frame's upload bytes
         self.crash_frame();
         self.end_deep_profile(&gfx.renderer);
@@ -18486,6 +18505,7 @@ impl App {
             }
             BarAction::ToggleImmersive => self.toggle_immersive(),
             BarAction::ToggleGamingMode => self.toggle_gaming_mode(),
+            BarAction::ToggleSbs => self.toggle_sbs(),
             BarAction::ImmersiveHuds(visible) => self.set_immersive_huds(visible),
             BarAction::HoverTips(menu) => {
                 let tips = &mut self.settings.hover_tips;
@@ -20963,6 +20983,7 @@ impl App {
                         water_walk: self.toolbar_ui.water_walk_active,
                         chat_bar: self.chat_ui.bar_shown(),
                         gaming_mode: self.gaming_mode.on,
+                        sbs_3d: self.sbs.active(),
                         photo_roll_empty: self.snapshots.reel.reel.is_empty(),
                     },
                     double_click: self.double_click_action(),
@@ -23569,6 +23590,7 @@ impl App {
                 self.toolbar_ui.photo_roll_empty = self.snapshots.reel.reel.is_empty();
                 self.toolbar_ui.photo_roll_active = self.snapshots.reel.quick.is_open();
                 self.toolbar_ui.gaming_mode_active = self.gaming_mode.on;
+                self.toolbar_ui.sbs_active = self.sbs.active();
                 self.toolbar_ui.shown = ui::toolbar::Shown {
                     profile: self.profile_ui.mine_shown(self.world.agent_id),
                     build: self.build.lit(None),
@@ -28214,10 +28236,11 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(s) => {
                 ui::menu::window_geometry_changed(&self.egui_ctx);
                 if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
-                    g.renderer.apply_settings(crate::snapshot::light::render_settings(
+                    g.renderer.apply_settings(sbs_mode::render_settings(
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.sbs,
                     ));
                 }
                 g.renderer.resize(s.width, s.height);
@@ -28229,10 +28252,11 @@ impl ApplicationHandler for App {
                 // the automatic world resolution before the Resized event that
                 // winit sends next.
                 if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
-                    g.renderer.apply_settings(crate::snapshot::light::render_settings(
+                    g.renderer.apply_settings(sbs_mode::render_settings(
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.sbs,
                     ));
                 }
             }

@@ -580,6 +580,7 @@ fn toolbar_only_commands_have_a_menu_row() {
         ("common-world", "snapshot_to_disk"),
         ("common-world", "360capture"),
         ("common-world", "photo_roll"),
+        ("common-world", "sbs_3d"),
         ("common-advanced", "quickprefs"),
         ("common-advanced", "gaming_mode"),
         ("common-contents", "inventory_dual"),

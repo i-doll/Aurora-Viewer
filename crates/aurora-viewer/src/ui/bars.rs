@@ -160,6 +160,8 @@ pub enum BarAction {
     Photo360,
     /// The toolbar's Gaming mode, on or off (app/gaming_mode.rs).
     ToggleGamingMode,
+    /// The side-by-side glasses mode, on or off (app/sbs_mode.rs).
+    ToggleSbs,
     /// Our profile on its Picks tab, or closed when Picks is shown
     /// (Avatar.TogglePicks, llviewermenu.cpp).
     MyPicks,
@@ -506,6 +508,7 @@ pub struct MenuToggles {
     pub water_walk: bool,
     pub chat_bar: bool,
     pub gaming_mode: bool,
+    pub sbs_3d: bool,
     pub photo_roll_empty: bool,
 }
 
@@ -1768,6 +1771,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 *action = BarAction::ResetCamera;
             }
             vr_view_menu(ui, p, action);
+            command_entry(ui, p, panels, action, "sbs_3d", Some(st.toggles.sbs_3d));
         });
         menu::command(ui, p, "photos-video").group("photo-filled", aurora_i18n::tr!("ui-bars-photos-video"), |ui| {
             let photo = crate::keybinds::chord_label("KeyS", true, false, true);
@@ -3380,6 +3384,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "avatar_align" => toggle(super::avatar_align::window(panels.avatar_align_mini), &mut panels.avatar_align),
         "face_nearest_avatar" => return BarAction::FaceNearestAvatar,
         "gaming_mode" => return BarAction::ToggleGamingMode,
+        "sbs_3d" => return BarAction::ToggleSbs,
         _ => {}
     }
     BarAction::None
@@ -4353,6 +4358,8 @@ fn toolbar_row_dyn(
             toolbar.photo_roll_active
         } else if b.command == "gaming_mode" {
             toolbar.gaming_mode_active
+        } else if b.command == "sbs_3d" {
+            toolbar.sbs_active
         } else if b.command == "defaultchatbar" {
             toolbar.chat_bar_active
         } else if b.command == "name_tags" {

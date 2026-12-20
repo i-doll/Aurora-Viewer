@@ -596,12 +596,17 @@ fn camera_and_vr_page_resets_are_independent() {
     s.camera.vr.resolution = Some([2560, 2560]);
     s.camera.vr.gamma = 1.5;
     s.camera.vr.vibrancy = 0.7;
+    s.camera.sbs.enabled = true;
+    s.camera.sbs.separation_mm = 70.0;
+    s.camera.sbs.convergence_m = 5.0;
     s.camera.smoothing = 8.0;
     reset_page_settings(Page::Camera, &mut s);
     assert!(s.camera.vr.mouse_look);
     assert_eq!(s.camera.vr.resolution, Some([2560, 2560]));
     assert_eq!(s.camera.vr.gamma, 1.5);
     assert_eq!(s.camera.vr.vibrancy, 0.7);
+    assert!(s.camera.sbs.enabled);
+    assert_eq!((s.camera.sbs.separation_mm, s.camera.sbs.convergence_m), (70.0, 5.0));
     assert_eq!(s.camera.smoothing, Settings::default().camera.smoothing);
     s.camera.smoothing = 8.0;
     reset_page_settings(Page::Vr, &mut s);
@@ -609,6 +614,7 @@ fn camera_and_vr_page_resets_are_independent() {
     assert_eq!(s.camera.vr.resolution, None);
     assert_eq!(s.camera.vr.gamma, 1.0);
     assert_eq!(s.camera.vr.vibrancy, 1.0);
+    assert_eq!(s.camera.sbs, Settings::default().camera.sbs);
     assert_eq!(s.camera.smoothing, 8.0);
 }
 

@@ -252,17 +252,20 @@ pub fn page(cx: &mut Cx, tab: usize) {
     // the rest of the camera's settings (written by its shortcuts, its
     // windows): the page's reset puts them back too, as "Reset camera" did
     cx.track(&Custom {
-        // Reset ownership excludes the independently tracked camera.vr group.
+        // Reset ownership excludes the camera.vr and camera.sbs groups, which
+        // the VR page tracks.
         path: "camera.desktop",
         modified: |s, d| {
             let mut camera = s.camera.clone();
             camera.vr = d.camera.vr.clone();
+            camera.sbs = d.camera.sbs.clone();
             camera != d.camera
         },
         reset: |s, d| {
-            let vr = s.camera.vr.clone();
+            let (vr, sbs) = (s.camera.vr.clone(), s.camera.sbs.clone());
             s.camera = d.camera.clone();
             s.camera.vr = vr;
+            s.camera.sbs = sbs;
         },
     });
 }

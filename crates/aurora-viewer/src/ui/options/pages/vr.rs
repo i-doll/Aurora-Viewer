@@ -1,4 +1,5 @@
-//! Headset controls and per-eye resolution preferences.
+//! Headset controls and per-eye resolution preferences, and the side-by-side
+//! glasses mode.
 use super::super::cx::{Cx, field, fields};
 use aurora_i18n::tr;
 
@@ -73,4 +74,17 @@ pub fn page(cx: &mut Cx) {
         );
     });
     cx.track(&field!(camera.vr));
+    cx.group(tr!("sbs-3d"), |cx| {
+        cx.toggle(tr!("sbs-3d"), tr!("sbs-3d-help"), &field!(camera.sbs.enabled));
+        cx.slider_whole(tr!("sbs-separation"), "", &field!(camera.sbs.separation_mm), 50.0..=80.0, " mm");
+        cx.slider_step(
+            tr!("sbs-convergence"),
+            tr!("sbs-convergence-help"),
+            &field!(camera.sbs.convergence_m),
+            0.5..=20.0,
+            0.1,
+            " m",
+        );
+    });
+    cx.track(&field!(camera.sbs));
 }

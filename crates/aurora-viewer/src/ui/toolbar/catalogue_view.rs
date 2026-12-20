@@ -144,6 +144,7 @@ pub(super) fn category(command: &str) -> Category {
         | "immersive"
         | "view"
         | "vr_view"
+        | "sbs_3d"
         | "name_tags"
         | "hide_interface"
         | "huds"
@@ -227,6 +228,7 @@ pub(super) fn alias(command: &str) -> Option<&'static str> {
         "menu:common-world/snapshot_to_disk" => "snapshot_to_disk",
         "menu:common-world/360capture" => "360capture",
         "menu:common-world/photo_roll" => "photo_roll",
+        "menu:common-world/sbs_3d" => "sbs_3d",
         "menu:common-advanced/quickprefs" => "quickprefs",
         "menu:common-advanced/gaming_mode" => "gaming_mode",
         "menu:common-contents/inventory_dual" => "inventory_dual",

@@ -81,6 +81,7 @@ pub const COMMANDS: &[Command] = commands![
     "move", "Command_Move_Icon", "controls-movement-title", true;
     "view", "video-filled", "controls-camera-title", true;
     "vr_view", "device-vision-pro-filled", "vr-view", cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos"));
+    "sbs_3d", "eyeglass-2-filled", "sbs-3d", true;
     "mouselook", "Command_View_Icon", "common-mouselook-m", true;
     "people", "Command_People_Icon", "common-people", true;
     "friends", "Command_People_Icon", "common-friends", true;

@@ -3284,9 +3284,10 @@ LUT_3D_SIZE {n}
         snapshot::light::drawn_levels(&self.settings, &self.snapshots.ui.light, self.panels.snapshot).1
     }
 
-    /// The render settings with the photo's levels (`snapshot::light::render_settings`).
+    /// The render settings with the photo's levels (`snapshot::light::render_settings`),
+    /// side by side while the session's glasses mode is on (app/sbs_mode.rs).
     pub(super) fn photo_render_settings(&self) -> aurora_render::RenderSettings {
-        snapshot::light::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot)
+        super::sbs_mode::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot, self.sbs)
     }
 
     /// The exposure the frame is drawn with: the photo's, else Preferences'.
