@@ -146,6 +146,7 @@ fn place_portal_drags_start_from_every_favorites_and_places_view_and_leave_reord
                                 &icons,
                                 &view,
                                 egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(800.0, 30.0)),
+                                true,
                             );
                             if reorder_expected.get() {
                                 reordered.set(matches!(

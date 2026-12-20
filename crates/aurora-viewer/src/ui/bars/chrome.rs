@@ -291,6 +291,17 @@ pub(super) fn register_at(ui: &egui::Ui, button: &ToolButton, row: &super::Row, 
             .data(|data| data.get_temp::<Metrics>(metrics_id()))
             .is_some_and(|metrics| metrics.widths[i] == 0.0)
     });
+    // Side bars are laid out before the native blocks paint. Reserve the
+    // full-width row as soon as navigation has its final vertical position.
+    if button.command == "bar_navigation"
+        && !placeholder
+        && row.bar == Bar::Top
+        && !row.floating
+        && row.favorites.access == crate::settings::FavoritesAccess::Row
+    {
+        let bounds = super::favorites::placement(ui.ctx(), rect, row.favorites.folded, true);
+        islands::set_favorites_row_bottom(ui.ctx(), Some(bounds.bottom()));
+    }
     let slot = Slot {
         button: button.clone(),
         rect,
@@ -654,10 +665,8 @@ pub fn show(
                     action = next;
                 }
                 if st.favorites.access == crate::settings::FavoritesAccess::Row {
-                    let (favorites, next) = super::favorites::row(child.ctx(), p, icons, st.favorites, rect);
-                    if slot.bar == Bar::Top {
-                        super::islands::set_favorites_row_bottom(child.ctx(), Some(favorites.bottom()));
-                    }
+                    let (_, next) =
+                        super::favorites::row(child.ctx(), p, icons, st.favorites, rect, slot.bar == Bar::Top && !slot.floating);
                     if let Some(next) = next {
                         action = next;
                     }

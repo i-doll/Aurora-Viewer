@@ -3185,7 +3185,7 @@ pub fn top_bars(
         super::widgets::finish_bar_glass(&painter, slot, bar.response.rect, p);
     }
     if st.favorites.access == crate::settings::FavoritesAccess::Row {
-        let (row, a) = favorites::row(ui.ctx(), p, icons, st.favorites, bar.response.rect);
+        let (row, a) = favorites::row(ui.ctx(), p, icons, st.favorites, bar.response.rect, false);
         if let Some(a) = a {
             action = a;
         }

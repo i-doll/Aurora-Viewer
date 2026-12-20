@@ -21396,10 +21396,6 @@ impl App {
                 // what the bars leave: where the windows are laid out and
                 // snapped this frame (above the dock with the islands)
                 let mut area = ui::layout::bars_room(ui.available_rect_before_wrap(), bottom_top, classic_bars);
-                // the favourites' row under the islands keeps the windows under it
-                if let Some(row) = ui::bars::islands::favorites_row_bottom(ui.ctx()) {
-                    area.min.y = area.min.y.max(row + ui::bars::islands::MARGIN);
-                }
                 // the left and right toolbars, and the windows beside them
                 let sides = self.interface.sides(
                     &ui::interface::Frame {
@@ -21457,6 +21453,10 @@ impl App {
                     if classic_bars {
                         area.min.y = area.min.y.max(ui.available_rect_before_wrap().top());
                     }
+                }
+                // The top row keeps both side bars and windows below it.
+                if let Some(row) = ui::bars::islands::favorites_row_bottom(ui.ctx()) {
+                    area.min.y = area.min.y.max(row + ui::bars::islands::MARGIN);
                 }
                 tb = crate::frame_profile::step("bars_top", tb);
                 let mut shown_sides = if self.toolbar_ui.open { [true, true] } else { sides };
@@ -21531,9 +21531,6 @@ impl App {
                         chat = out;
                     }
                     chat_width_set |= resized;
-                    if let Some(bottom) = ui::bars::islands::favorites_row_bottom(ui.ctx()) {
-                        area.min.y = area.top().max(bottom + ui::bars::islands::MARGIN);
-                    }
                 }
                 tb = crate::frame_profile::step("bars_chat", tb);
                 // the floating blocks, the quick import bar's included
