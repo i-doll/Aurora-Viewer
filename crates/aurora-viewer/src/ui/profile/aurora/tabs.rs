@@ -554,7 +554,17 @@ fn pick_buttons(ui: &mut egui::Ui, env: &mut Env, pos: DVec3, region: &str) {
         {
             env.actions.push(ProfileAction::Teleport(pos));
         }
-        if widgets::action_button_if(ui, p, "map", aurora_i18n::tr!("common-map"), ActionKind::Flat, size, has_pos).clicked() {
+        if widgets::action_button_if(
+            ui,
+            p,
+            "map",
+            aurora_i18n::tr!("common-map"),
+            ActionKind::Flat,
+            size,
+            has_pos && crate::ui::context::can_show_on_map(env.world),
+        )
+        .clicked()
+        {
             env.actions.push(ProfileAction::ShowOnMap(pos));
         }
         if let Some(slurl) = slurl(region, pos, &env.world.map)
@@ -653,7 +663,17 @@ fn pick_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, v: &PickView) {
         {
             env.actions.push(ProfileAction::Teleport(e.pos));
         }
-        if widgets::action_button_if(ui, p, "map", aurora_i18n::tr!("common-map"), ActionKind::Flat, size, has_pos).clicked() {
+        if widgets::action_button_if(
+            ui,
+            p,
+            "map",
+            aurora_i18n::tr!("common-map"),
+            ActionKind::Flat,
+            size,
+            has_pos && crate::ui::context::can_show_on_map(env.world),
+        )
+        .clicked()
+        {
             env.actions.push(ProfileAction::ShowOnMap(e.pos));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1244,7 +1264,17 @@ fn classified_more(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, c: &Classif
             }));
             env.actions.push(ProfileAction::Teleport(c.pos_global));
         }
-        if widgets::action_button_if(ui, p, "map", aurora_i18n::tr!("common-map"), ActionKind::Flat, size, has_pos).clicked() {
+        if widgets::action_button_if(
+            ui,
+            p,
+            "map",
+            aurora_i18n::tr!("common-map"),
+            ActionKind::Flat,
+            size,
+            has_pos && crate::ui::context::can_show_on_map(env.world),
+        )
+        .clicked()
+        {
             env.actions.push(ProfileAction::Net(NetCommand::ClassifiedClick {
                 kind: ClassifiedClick::Map,
                 classified: Box::new(c.clone()),
@@ -1549,7 +1579,17 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
             {
                 env.actions.push(ProfileAction::Teleport(e.pos));
             }
-            if widgets::action_button_if(ui, p, "map", aurora_i18n::tr!("common-map"), ActionKind::Flat, size, has_pos).clicked() {
+            if widgets::action_button_if(
+                ui,
+                p,
+                "map",
+                aurora_i18n::tr!("common-map"),
+                ActionKind::Flat,
+                size,
+                has_pos && crate::ui::context::can_show_on_map(env.world),
+            )
+            .clicked()
+            {
                 env.actions.push(ProfileAction::ShowOnMap(e.pos));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

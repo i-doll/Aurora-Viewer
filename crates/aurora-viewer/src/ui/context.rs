@@ -1479,7 +1479,13 @@ fn avatar_menu_reporting(
             }
             menu::separator(ui, p);
             zoom(ui);
-            if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), mappable) {
+            if menu::item_if(
+                ui,
+                p,
+                "map",
+                aurora_i18n::tr!("common-show-on-map-2"),
+                mappable && can_show_on_map(world),
+            ) {
                 act(CtxAction::ShowOnMap(id));
             }
             // menu_fs_radar.xml's MarkAvatar, before Share
@@ -1563,7 +1569,13 @@ fn avatar_menu_reporting(
             contact_set_submenu(ui, p, world, &[id], aurora_i18n::tr!("common-add-to-contact-set"));
             zoom(ui);
             tp_to(ui);
-            if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), mappable) {
+            if menu::item_if(
+                ui,
+                p,
+                "map",
+                aurora_i18n::tr!("common-show-on-map-2"),
+                mappable && can_show_on_map(world),
+            ) {
                 act(CtxAction::ShowOnMap(id));
             }
             offer_tp(ui);
