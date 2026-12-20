@@ -233,6 +233,34 @@ pub(crate) struct FrameResult {
     pub spent: Spent,
 }
 
+impl FrameResult {
+    /// A result with nothing in it.
+    pub(crate) fn empty(index: u64) -> Self {
+        FrameResult {
+            index,
+            stats: RenderStats::default(),
+            hover: None,
+            picks: Vec::new(),
+            drawn: Vec::new(),
+            part_pick: None,
+            cull: CullCounts::default(),
+            captured: None,
+            snapshot: false,
+            equirect: None,
+            histogram: None,
+            thumbnails: Vec::new(),
+            shore_maps: Vec::new(),
+            outside: Vec::new(),
+            films: Vec::new(),
+            rt: 0,
+            lost_textures: Vec::new(),
+            sbs_wants_ui_replay: false,
+            sbs_failed: false,
+            spent: Spent::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -263,6 +263,10 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
         }
     }
 
+    /// Both eyes' pictures (and the pointer) put in the window and shown;
+    /// `grab` copies from the window's picture before it is shown (screen
+    /// grabs, live films), and is not called on a frame that shows nothing.
+    #[allow(clippy::too_many_arguments)]
     pub fn present(
         &mut self,
         device: &wgpu::Device,
@@ -271,6 +275,7 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
         eyes: [&wgpu::Texture; 2],
         layout: EyeLayout,
         pointer: Option<&SbsPointerDraw>,
+        grab: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Texture),
     ) -> PresentOutcome {
         if self
             .bindings
@@ -341,6 +346,7 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
                 }
             }
         }
+        grab(&mut encoder, &target.texture);
         queue.submit([encoder.finish()]);
         queue.present(target);
         PresentOutcome::Presented

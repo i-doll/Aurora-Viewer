@@ -3115,6 +3115,10 @@ pub(crate) struct Backend {
     /// labels, and the centre camera's view-projection they were placed
     /// with. None for any other renderer.
     sbs_eye: Option<(crate::label_depth::EyeShift, Mat4)>,
+    /// An eye renderer of the side-by-side mode: the window's second camera
+    /// picture and the id it has in this renderer's egui
+    /// (`borrow_second_view`).
+    borrowed_second_view: Option<(wgpu::Texture, egui::TextureId)>,
     /// The eye renderers could not be made: not tried again until the mode
     /// is turned off and on.
     sbs_failed: bool,
@@ -3886,6 +3890,62 @@ fn keep_held_writes(delta: &mut egui::TexturesDelta, holds: impl Fn(&egui::Textu
     delta
         .set
         .retain(|id, changes| changes.first().is_none_or(egui::epaint::ImageDelta::is_whole) || holds(id));
+}
+
+/// Who draws a frame of the side-by-side mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SbsRoute {
+    /// The eyes, shown side by side.
+    Eyes,
+    /// The eyes, and the window's picture of both read back: a screen grab
+    /// (with the interface whether the scene alone or the whole frame was
+    /// asked) or a live film's frame.
+    ScreenGrab,
+    /// The window's renderer, offscreen at its own size as without the
+    /// mode: a photo, a tile of one, a 360° face or an offline film frame.
+    Window,
+}
+
+fn sbs_route(capture: Option<Capture>, output: bool) -> SbsRoute {
+    if output {
+        return SbsRoute::Window;
+    }
+    match capture {
+        Some(Capture::Snapshot(_) | Capture::Film(_, Some(_), _)) => SbsRoute::Window,
+        Some(Capture::Full | Capture::Scene | Capture::Film(_, None, _)) => SbsRoute::ScreenGrab,
+        None => SbsRoute::Eyes,
+    }
+}
+
+/// Whether a frame draws the second camera's view: not a frame drawn
+/// offscreen (a photo, a film, a 360° face, a caller's texture).
+fn draws_second_view(output: bool, capture: Option<Capture>) -> bool {
+    !output && !matches!(capture, Some(Capture::Snapshot(_) | Capture::Film(..)))
+}
+
+/// What the window's renderer answers during a side-by-side frame (its
+/// screen grab, and the readbacks of the photos and films it drew) goes
+/// into the left eye's result, which keeps the interaction's answers.
+fn merge_window_products(eye0: &mut FrameResult, window: FrameResult) {
+    let FrameResult {
+        captured,
+        snapshot,
+        equirect,
+        histogram,
+        mut thumbnails,
+        mut shore_maps,
+        mut films,
+        mut lost_textures,
+        ..
+    } = window;
+    eye0.captured = captured.or(eye0.captured.take());
+    eye0.snapshot |= snapshot;
+    eye0.equirect = eye0.equirect.take().or(equirect);
+    eye0.histogram = eye0.histogram.take().or(histogram);
+    eye0.thumbnails.append(&mut thumbnails);
+    eye0.shore_maps.append(&mut shore_maps);
+    eye0.films.append(&mut films);
+    eye0.lost_textures.append(&mut lost_textures);
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -7859,6 +7919,7 @@ impl Backend {
             xr_polled: std::time::Instant::now(),
             sbs_world: None,
             sbs_eye: None,
+            borrowed_second_view: None,
             sbs_failed: false,
             snapshot_window: None,
             target_bytes: None,
@@ -14482,9 +14543,13 @@ impl Backend {
     /// offscreen, a window wgpu has not taken yet or sl-ngx's presenter
     /// still holds.
     fn sbs_window(&mut self, packet: &FramePacket) -> Option<crate::sbs::EyeLayout> {
-        let offscreen = packet.output.is_some() || matches!(packet.capture, Some(Capture::Snapshot(_) | Capture::Film(_, Some(_), _)));
-        if offscreen || packet.surface.minimised {
+        if sbs_route(packet.capture, packet.output.is_some()) == SbsRoute::Window || packet.surface.minimised {
             return None;
+        }
+        // (a 360° capture given up between its faces, as a normal frame ends it)
+        if self.cube_hold {
+            self.release_snapshot();
+            self.cube = None;
         }
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         {
@@ -14584,6 +14649,13 @@ impl Backend {
             .sbs_pointer
             .take()
             .map(|p| crate::sbs::pointer_draw(&p, hover_depth, world.params, focal_px, near));
+        // (before the eyes' outputs: a frame drawn into a texture draws none)
+        let second_view = self.second_view_packet(&mut packet).map(|mut p| {
+            p.world_shift = shift;
+            p
+        });
+        let wanted = packet.capture.take();
+        let cutout = packet.params.cutout;
         let views = crate::sbs::eye_views(packet.params.view, proj, world.params);
         let mut other = split_eye_packet(&packet);
         aim_eye_packet(&mut packet, views[0], world.eyes[0].clone(), layout.eye);
@@ -14591,6 +14663,7 @@ impl Backend {
         let eye_ui = ui.filter(|_| eyes_draw_ui);
         other.ui = eye_ui.as_ref().map(crate::ui_frame::EguiFrame::duplicate);
         packet.ui = eye_ui;
+        let second_picture = self.second.as_ref().and_then(|s| s.target.as_ref()).map(|t| t.texture.clone());
         for (eye, (backend, p)) in world.backends.iter_mut().zip([&mut packet, &mut other]).enumerate() {
             if let Some(ui) = &mut p.ui {
                 keep_held_writes(&mut ui.textures_delta, |id| backend.ui_textures.holds(&backend.egui, id));
@@ -14602,15 +14675,19 @@ impl Backend {
                 near,
             };
             backend.sbs_eye = Some((shift, centre));
+            backend.borrow_second_view(second_picture.as_ref());
         }
-        // the picks are the left eye's, whose picture the pointer is on
-        // (`split_eye_packet` leaves them out of the right eye's)
-        packet.capture = None;
-        packet.histogram = None;
-        packet.thumbnail = None;
-        packet.second_view = None;
+        // the picks, the histogram and the thumbnail are the left eye's,
+        // whose picture the pointer is on (`split_eye_packet` leaves them
+        // out of the right eye's)
         let mut first = world.backends[0].render_view(packet);
         let _second = world.backends[1].render_view(other);
+        let mut films = std::mem::take(&mut self.film_reads);
+        films.begin(match wanted {
+            Some(Capture::Film(tag, None, shutter)) if shutter.is_none_or(|s| s.last()) => Some(tag),
+            _ => None,
+        });
+        let mut grab = None;
         let outcome = if self.lost.get() {
             crate::sbs_present::PresentOutcome::Skipped
         } else {
@@ -14621,13 +14698,31 @@ impl Backend {
                 [&world.eyes[0], &world.eyes[1]],
                 world.layout,
                 pointer.as_ref(),
+                |encoder, picture| match wanted {
+                    Some(Capture::Full | Capture::Scene) => grab = self.encode_capture(encoder, picture, false),
+                    Some(Capture::Film(_, None, _)) if self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) => {
+                        let bgra = matches!(
+                            picture.format(),
+                            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+                        );
+                        films.encode(&self.device, encoder, picture, bgra, cutout);
+                    }
+                    _ => {}
+                },
             )
         };
+        films.end_frame();
+        films.map();
+        self.film_reads = films;
+        let captured = grab.and_then(|grab| self.read_capture(grab, cutout));
+        self.render_second_view(second_view, Some(&world.backends[0].probes));
         // what the window's renderer held is answered now, with nothing:
         // it draws no frame for as long as the eyes do
         self.give_up_picks();
         first.picks.append(&mut self.depth_pick.take_click_answers());
         first.drawn.append(&mut self.drawn_pick.take_answers());
+        let window = self.sbs_window_products(first.index, captured);
+        merge_window_products(&mut first, window);
         first.stats.presented = outcome == crate::sbs_present::PresentOutcome::Presented;
         first.sbs_wants_ui_replay = ask;
         if outcome == crate::sbs_present::PresentOutcome::Reconfigure {
@@ -14635,6 +14730,24 @@ impl Backend {
         }
         self.sbs_world = Some(world);
         Ok(first)
+    }
+
+    /// What the window's renderer has to answer on a frame the eyes draw:
+    /// its screen grab, and what it drew before that is read back since
+    /// (an offline film's frames, the thumbnails and shore maps of a photo
+    /// frame).
+    fn sbs_window_products(&mut self, index: u64, captured: Option<(u32, u32, Vec<u8>)>) -> FrameResult {
+        if self.film_reads.busy() {
+            self.lost.poll(&self.device);
+        }
+        let mut result = FrameResult::empty(index);
+        result.captured = captured;
+        result.histogram = self.histogram.take();
+        result.thumbnails = self.thumbnails.take();
+        result.shore_maps = self.water_shore.take();
+        result.films = self.film_reads.answers();
+        result.lost_textures = std::mem::take(&mut self.lost_textures);
+        result
     }
 
     pub fn render(&mut self, mut packet: FramePacket) -> FrameResult {
@@ -14761,13 +14874,34 @@ impl Backend {
         let second = self.second_view_packet(&mut packet);
         let mut result = self.render_view(packet);
         result.sbs_failed = sbs_failed;
-        self.render_second_view(second);
+        self.render_second_view(second, None);
         result
     }
 
     /// The egui texture of the second camera's last picture.
     fn second_view_texture(&self) -> Option<egui::TextureId> {
-        self.second.as_ref().and_then(|s| s.target.as_ref()).map(|t| t.id)
+        self.second
+            .as_ref()
+            .and_then(|s| s.target.as_ref())
+            .map(|t| t.id)
+            .or(self.borrowed_second_view.as_ref().map(|(_, id)| *id))
+    }
+
+    /// An eye of the side-by-side mode shows the window's second camera
+    /// picture (`texture`, None without one) through its own egui renderer:
+    /// registered there again whenever the window makes a new one.
+    fn borrow_second_view(&mut self, texture: Option<&wgpu::Texture>) {
+        if self.borrowed_second_view.as_ref().map(|(t, _)| t) == texture {
+            return;
+        }
+        if let Some((_, id)) = self.borrowed_second_view.take() {
+            self.egui.free_texture(&id);
+        }
+        if let Some(texture) = texture {
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let id = self.egui.register_native_texture(&self.device, &view, wgpu::FilterMode::Linear);
+            self.borrowed_second_view = Some((texture.clone(), id));
+        }
     }
 
     /// The second camera's copy of this frame (second_view.rs), when the
@@ -14775,7 +14909,7 @@ impl Backend {
     /// and a frame drawn into a caller's texture, draw none.
     fn second_view_packet(&mut self, packet: &mut FramePacket) -> Option<FramePacket> {
         let job = packet.second_view.take()?;
-        let offscreen = packet.output.is_some() || matches!(packet.capture, Some(Capture::Snapshot(_) | Capture::Film(..)));
+        let offscreen = !draws_second_view(packet.output.is_some(), packet.capture);
         // (nor while the window's own targets are refused or its renderer
         // waits to be made again: the second view's memory is theirs; it is
         // let go once it has idled, `IDLE_FRAMES`)
@@ -14814,7 +14948,10 @@ impl Backend {
         frame_is_slow(self.last_frame_ms)
     }
 
-    fn render_second_view(&mut self, packet: Option<FramePacket>) {
+    /// The second camera's view, lit by the reflection probes of `probes`:
+    /// the window's own when None, the left eye's in the side-by-side mode
+    /// (the window then captures none).
+    fn render_second_view(&mut self, packet: Option<FramePacket>, probes: Option<&crate::probes::Probes>) {
         let Some(mut packet) = packet else {
             if let Some(second) = &mut self.second {
                 second.idle += 1;
@@ -14917,7 +15054,7 @@ impl Backend {
         // the window's reflection probes, captured by this renderer: the
         // second one's own stay empty, and without them the ambient light
         // of everything in shade is black
-        if second.backend.probes.share_cubes(&self.probes) {
+        if second.backend.probes.share_cubes(probes.unwrap_or(&self.probes)) {
             second.backend.remake_frame_groups();
         }
         let _ = second.backend.render_view(packet);
@@ -15009,6 +15146,7 @@ impl Backend {
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
                 fresh.sbs_eye = self.sbs_eye;
+                fresh.borrowed_second_view = self.borrowed_second_view.take();
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -25984,5 +26122,81 @@ mod tests {
         );
         assert!(!delta.set.contains_key(&missing));
         delta.clear();
+    }
+
+    #[test]
+    fn photo_frames_go_to_the_window_backend() {
+        let photo = SnapshotSpec {
+            width: 3840,
+            height: 2160,
+            interface: false,
+            huds: false,
+            photo: (3840, 2160),
+            cube: None,
+        };
+        let face = SnapshotSpec { cube: Some(2), ..photo };
+        let shutter = crate::film_readback::Shutter { index: 0, count: 4 };
+        assert_eq!(sbs_route(Some(Capture::Snapshot(photo)), false), SbsRoute::Window);
+        assert_eq!(sbs_route(Some(Capture::Snapshot(face)), false), SbsRoute::Window, "a 360° face");
+        assert_eq!(
+            sbs_route(Some(Capture::Film(7, Some(photo), Some(shutter))), false),
+            SbsRoute::Window,
+            "an offline film frame"
+        );
+        assert_eq!(sbs_route(Some(Capture::Full), false), SbsRoute::ScreenGrab);
+        assert_eq!(sbs_route(Some(Capture::Scene), false), SbsRoute::ScreenGrab);
+        assert_eq!(
+            sbs_route(Some(Capture::Film(7, None, None)), false),
+            SbsRoute::ScreenGrab,
+            "a live film frame"
+        );
+        assert_eq!(sbs_route(None, false), SbsRoute::Eyes);
+        assert_eq!(sbs_route(None, true), SbsRoute::Window, "a caller's texture");
+    }
+
+    #[test]
+    fn window_products_merge_into_the_eye_result() {
+        let mut eye = FrameResult::empty(42);
+        eye.hover = Some(Vec3::X);
+        eye.picks.push((1, Some(Vec3::Y)));
+        eye.stats.presented = true;
+        eye.thumbnails.push(crate::Thumbnail {
+            tag: 1,
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+        let mut window = FrameResult::empty(42);
+        window.hover = Some(Vec3::Z);
+        window.picks.push((2, None));
+        window.stats.presented = false;
+        window.captured = Some((2, 1, vec![0; 8]));
+        window.snapshot = true;
+        window.films.push(crate::film_readback::FilmFrame { tag: 7, pixels: None });
+        window.thumbnails.push(crate::Thumbnail {
+            tag: 2,
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+        merge_window_products(&mut eye, window);
+        assert_eq!(eye.captured.as_ref().map(|(w, h, _)| (*w, *h)), Some((2, 1)));
+        assert!(eye.snapshot);
+        assert_eq!(eye.films.iter().map(|f| f.tag).collect::<Vec<_>>(), [7]);
+        assert_eq!(eye.thumbnails.iter().map(|t| t.tag).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(eye.hover, Some(Vec3::X), "the interaction stays the left eye's");
+        assert_eq!(eye.picks, [(1, Some(Vec3::Y))]);
+        assert!(eye.stats.presented, "presented is the compositor's");
+    }
+
+    #[test]
+    fn second_view_job_is_taken_before_eye_outputs() {
+        // a frame the eyes draw, before `aim_eye_packet` gives it an eye's
+        // texture: the window's second camera is drawn
+        assert!(draws_second_view(false, None));
+        assert!(draws_second_view(false, Some(Capture::Full)));
+        // after it, the same frame would draw none
+        assert!(!draws_second_view(true, None));
+        assert!(!draws_second_view(false, Some(Capture::Film(7, None, None))));
     }
 }
