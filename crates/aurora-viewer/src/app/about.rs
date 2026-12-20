@@ -193,7 +193,7 @@ impl App {
         let s = &self.settings;
         let gpu = &renderer.info;
         let mut sections = Vec::new();
-        let (w, h) = renderer.size();
+        let (w, h) = renderer.surface_size();
         sections.push(Section {
             icon: "app-window-filled",
             title: "about-section-viewer",

@@ -361,11 +361,10 @@ impl App {
         if !self.cursor_hold.recenters() {
             return;
         }
-        let Some(g) = &self.gfx else {
+        let Some([w, h]) = self.view_area() else {
             return;
         };
-        let size = g.window.inner_size();
-        let center = (size.width as f32 / 2.0, size.height as f32 / 2.0);
+        let center = (w as f32 / 2.0, h as f32 / 2.0);
         if (self.cursor_pos.0 - center.0).abs() > 0.5 || (self.cursor_pos.1 - center.1).abs() > 0.5 {
             self.move_cursor(center);
         }
@@ -418,7 +417,8 @@ impl App {
     fn unlock_cursor(&mut self) {
         if let Some(g) = &self.gfx {
             let _ = g.window.set_cursor_grab(CursorGrabMode::None);
-            g.window.set_cursor_visible(true);
+            // (the side-by-side mode keeps the system cursor hidden)
+            g.window.set_cursor_visible(!self.sbs.active());
         }
     }
 
@@ -434,11 +434,10 @@ impl App {
     }
 
     fn move_cursor_to_center(&mut self) {
-        let Some(g) = &self.gfx else {
+        let Some([w, h]) = self.view_area() else {
             return;
         };
-        let size = g.window.inner_size();
-        self.move_cursor((size.width as f32 / 2.0, size.height as f32 / 2.0));
+        self.move_cursor((w as f32 / 2.0, h as f32 / 2.0));
     }
 
     fn move_cursor(&mut self, (x, y): (f32, f32)) {
