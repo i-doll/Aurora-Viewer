@@ -52,6 +52,29 @@ pub fn focal_px(proj: Mat4, eye_width_px: f32) -> f32 {
     proj.x_axis.x * eye_width_px / 2.0
 }
 
+/// Where each eye sits in a side-by-side window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EyeLayout {
+    pub eye: [u32; 2],
+    pub left_x: u32,
+    pub right_x: u32,
+}
+
+/// The halves of a `window`-sized surface, None when it has no room for two
+/// eyes (minimised). An odd width leaves the last column black.
+pub fn eye_layout(window: [u32; 2]) -> Option<EyeLayout> {
+    let [width, height] = window;
+    if width < 2 || height == 0 {
+        return None;
+    }
+    let half = width / 2;
+    Some(EyeLayout {
+        eye: [half, height],
+        left_x: 0,
+        right_x: half,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +172,22 @@ mod tests {
         assert!((eyes[0].position.distance(eyes[1].position) - 0.064).abs() < 1e-5);
         let right = view.inverse().x_axis.truncate();
         assert!((eyes[1].position - eyes[0].position).dot(right) > 0.0);
+    }
+
+    #[test]
+    fn eye_layout_partitions_odd_and_tiny_windows() {
+        assert_eq!(
+            eye_layout([3840, 1080]),
+            Some(EyeLayout {
+                eye: [1920, 1080],
+                left_x: 0,
+                right_x: 1920,
+            })
+        );
+        let odd = eye_layout([3841, 1080]).expect("an odd window has two eyes");
+        assert_eq!(odd.eye, [1920, 1080]);
+        assert_eq!(odd.right_x, 1920);
+        assert_eq!(eye_layout([1, 1]), None);
+        assert_eq!(eye_layout([3840, 0]), None);
     }
 }

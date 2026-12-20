@@ -202,6 +202,7 @@ mod rt_lights_debug;
 mod rt_noise;
 mod rt_shadows;
 pub mod sbs;
+mod sbs_present;
 pub mod second_view;
 mod selection;
 mod setup_work;

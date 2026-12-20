@@ -3110,6 +3110,10 @@ pub(crate) struct Backend {
     /// (`XR_IDLE_POLL`).
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     xr_polled: std::time::Instant,
+    sbs_world: Option<Box<SbsWorld>>,
+    /// The eye renderers could not be made: not tried again until the mode
+    /// is turned off and on.
+    sbs_failed: bool,
     /// The window's size while a photo frame draws at its own size in
     /// `config` (`Capture::Snapshot`); put back by `result`.
     snapshot_window: Option<(u32, u32)>,
@@ -3773,6 +3777,76 @@ struct XrWorld {
     grading: Option<crate::vr_mirror::HeadsetGrade>,
     session: crate::xr_frame::Session,
     runtime: openxr::Instance,
+}
+
+/// The side-by-side glasses' mode: one renderer per eye, each drawing into its
+/// own picture, put side by side in the window.
+struct SbsWorld {
+    backends: [Backend; 2],
+    eyes: [wgpu::Texture; 2],
+    layout: crate::sbs::EyeLayout,
+    params: crate::sbs::SbsParams,
+    compositor: crate::sbs_present::Compositor,
+    #[expect(dead_code, reason = "read once the interface is drawn in each eye")]
+    ui_ready: bool,
+}
+
+/// An eye's packet drawn from `eye` into `output`, `size` pixels.
+fn aim_eye_packet(p: &mut FramePacket, eye: crate::stereo_view::EyeView, output: wgpu::Texture, size: [u32; 2]) {
+    p.output = Some(output);
+    p.params.view = eye.view;
+    p.params.proj = eye.projection;
+    p.params.camera_pos = eye.position;
+    p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
+    p.params.photo_tile = Mat4::IDENTITY;
+    p.params.photo_scale = 1.0;
+    p.params.photo_context = crate::types::PhotoContext::None;
+    p.params.photo_job = None;
+    p.params.film_job = None;
+    p.surface.width = size[0];
+    p.surface.height = size[1];
+    if let Some(gpu) = &mut p.lists.gpu {
+        gpu.planes = crate::gpu_cull::view_planes(eye.projection * eye.view);
+        gpu.eye = eye.position;
+        gpu.pixel_scale = size[1] as f32 * eye.projection.y_axis.y;
+    }
+}
+
+/// The second eye's packet: the same scene, camera and lists, without what
+/// only one renderer answers or applies (the frame's writes and uploads, the
+/// interface, the readbacks, the weather's move).
+fn split_eye_packet(packet: &FramePacket) -> FramePacket {
+    let mut lists = DrawLists::default();
+    lists.copy_from(&packet.lists);
+    let mut params = packet.params.clone();
+    params.part_pick = None;
+    FramePacket {
+        output: None,
+        index: packet.index,
+        writes: Default::default(),
+        uploads: packet.uploads.empty_sibling(),
+        scene: packet.scene.clone(),
+        params,
+        lists,
+        ui: None,
+        outside: Default::default(),
+        surface: packet.surface,
+        settings: packet.settings,
+        hover: None,
+        picks: Vec::new(),
+        drawn: Vec::new(),
+        drawn_forgotten: Vec::new(),
+        capture: None,
+        memory_free: None,
+        equirect: None,
+        histogram: None,
+        thumbnail: None,
+        second_view: None,
+        motion_cut: packet.motion_cut,
+        world_shift: [0.0; 2],
+        input_at: None,
+        rt: None,
+    }
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -7744,6 +7818,8 @@ impl Backend {
             xr_retry: (0, None),
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             xr_polled: std::time::Instant::now(),
+            sbs_world: None,
+            sbs_failed: false,
             snapshot_window: None,
             target_bytes: None,
             taa_bytes: 0,
@@ -12163,12 +12239,43 @@ impl Backend {
         self.pipeline_workers.append(&mut other.pipeline_workers);
     }
 
-    /// The VR eye backends' workers, before the XR world is dropped.
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    fn adopt_eye_workers(&mut self, world: &mut XrWorld) {
-        for eye in &mut world.backends {
+    /// The eye backends' workers (VR, side by side), before they are dropped.
+    fn adopt_eye_workers(&mut self, eyes: &mut [Backend; 2]) {
+        for eye in eyes {
             self.adopt_pipeline_workers(eye);
         }
+    }
+
+    /// Two eye backends drawing `size` pictures into textures of the
+    /// window's format, from `seed` (a kept start of this renderer).
+    fn new_eye_backends(&self, seed: &BackendInit, size: [u32; 2], scene: &SceneGpu) -> Result<[Backend; 2], RenderError> {
+        let mut init = seed.clone();
+        init.surface = Some(Arc::clone(&self.surface));
+        init.external = true;
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            init.xr = None;
+        }
+        init.width = size[0];
+        init.height = size[1];
+        init.output_format = Some(self.config.format);
+        init.scene = scene.clone();
+        // Eye backends own independent depth, visibility, exposure and temporal history.
+        // Scene geometry/textures and the frame's write/upload journal stay shared.
+        let left = Backend::new(init.clone())?;
+        let right = Backend::new(init)?;
+        Ok([left, right])
+    }
+
+    /// A border crossing moves each renderer's weather memory once: both
+    /// eyes' (each keeps its own) and the window's, idle while the eyes draw
+    /// and drawing again after them or on a frame they skip (the packet goes
+    /// on without it, never applied twice).
+    fn shift_all_weather(&mut self, eyes: &mut [Backend; 2], shift: [f32; 2]) {
+        for eye in eyes {
+            eye.shift_weather(shift);
+        }
+        self.shift_weather(shift);
     }
 
     /// Wait for the pipeline workers still compiling, as the renderer goes.
@@ -13087,8 +13194,8 @@ impl Backend {
         }
         // (nor while a VR start waits for the window it was given back for:
         // taken again each frame, a window wgpu refuses would never be
-        // given up)
-        if self.fg_presenter.is_none() && self.vr_takes_window() {
+        // given up; nor while the side-by-side mode draws it)
+        if self.fg_presenter.is_none() && (self.vr_takes_window() || self.sbs_takes_window()) {
             return;
         }
         // (nor on a window given up: the viewer closes, `configure_first`)
@@ -14100,20 +14207,9 @@ impl Backend {
                     packet.settings.vr_resolution,
                 )?;
                 self.vr.set_default_resolution(Some(session.default_resolution));
-                let mut init = (**seed).clone();
-                init.surface = Some(Arc::clone(&self.surface));
-                init.external = true;
-                init.xr = None;
-                init.width = session.width;
-                init.height = session.height;
-                init.output_format = Some(self.config.format);
-                init.scene = packet.scene.clone();
-                // Eye backends own independent depth, visibility, exposure and temporal history.
-                // Scene geometry/textures and the frame's write/upload journal stay shared.
-                let left = Backend::new(init.clone())?;
-                let right = Backend::new(init)?;
+                let backends = self.new_eye_backends(seed, [session.width, session.height], &packet.scene)?;
                 Ok(XrWorld {
-                    backends: [left, right],
+                    backends,
                     mirror: crate::vr_mirror::Mirror::new(&self.device, &self.config, &self.present_modes),
                     grading: ([packet.settings.vr_gamma, packet.settings.vr_vibrancy] != [1.0; 2] && !session.grades_on_submission())
                         .then(|| crate::vr_mirror::HeadsetGrade::new(&self.device, session.output_template())),
@@ -14146,15 +14242,8 @@ impl Backend {
         let Some(mut world) = self.xr_world.take() else {
             return Err(Box::new(packet));
         };
-        // a border crossing moves each renderer's weather memory once: both
-        // eyes' (each keeps its own) and the window's, idle while the
-        // headset draws and drawing again after it or on a frame the
-        // headset skips (the packet goes on without it, never applied twice)
         let shift = std::mem::take(&mut packet.world_shift);
-        for eye in &mut world.backends {
-            eye.shift_weather(shift);
-        }
-        self.shift_weather(shift);
+        self.shift_all_weather(&mut world.backends, shift);
         if !self.vr.wanted() {
             world.session.request_stop();
         }
@@ -14180,7 +14269,7 @@ impl Backend {
             }
             Err(e) => {
                 log::info!("XR world ended: {e}");
-                self.adopt_eye_workers(&mut world);
+                self.adopt_eye_workers(&mut world.backends);
                 if world.session.runtime_lost {
                     log::warn!("XR runtime closing: VR ends, the viewer goes on without it");
                     self.vr.lose_runtime();
@@ -14223,36 +14312,7 @@ impl Backend {
             ui
         });
         packet.lists.strip_viewer_overlays();
-        let mut other_lists = DrawLists::default();
-        other_lists.copy_from(&packet.lists);
-        let mut other = FramePacket {
-            output: None,
-            index: packet.index,
-            writes: Default::default(),
-            uploads: packet.uploads.empty_sibling(),
-            scene: packet.scene.clone(),
-            params: packet.params.clone(),
-            lists: other_lists,
-            ui: None,
-            outside: Default::default(),
-            surface: packet.surface,
-            settings: packet.settings,
-            hover: None,
-            picks: Vec::new(),
-            drawn: Vec::new(),
-            drawn_forgotten: Vec::new(),
-            capture: None,
-            memory_free: None,
-            equirect: None,
-            histogram: None,
-            thumbnail: None,
-            second_view: None,
-            motion_cut: packet.motion_cut,
-            // (moved above, every renderer once)
-            world_shift: [0.0; 2],
-            input_at: None,
-            rt: None,
-        };
+        let mut other = split_eye_packet(&packet);
         let bounded = |value: f32, min: f32, max: f32| if value.is_finite() { value.clamp(min, max) } else { 1.0 };
         let grade = [
             bounded(packet.settings.vr_gamma, 0.5, 2.5),
@@ -14267,26 +14327,8 @@ impl Backend {
                 .get_or_insert_with(|| crate::vr_mirror::HeadsetGrade::new(&self.device, &eyes.textures[0]))
         });
         let sources = grading.as_ref().map_or(&eyes.textures, |grading| &grading.sources);
-        let apply = |p: &mut FramePacket, i: usize| {
-            let eye = eyes.cameras[i];
-            p.output = Some(sources[i].clone());
-            p.params.view = eye.view;
-            p.params.proj = eye.projection;
-            p.params.camera_pos = eye.position;
-            p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
-            p.params.photo_tile = Mat4::IDENTITY;
-            p.params.photo_scale = 1.0;
-            p.params.photo_context = crate::types::PhotoContext::None;
-            p.params.photo_job = None;
-            p.params.film_job = None;
-            p.surface.width = world.session.width;
-            p.surface.height = world.session.height;
-            if let Some(gpu) = &mut p.lists.gpu {
-                gpu.planes = crate::gpu_cull::view_planes(eye.projection * eye.view);
-                gpu.eye = eye.position;
-                gpu.pixel_scale = world.session.height as f32 * eye.projection.y_axis.y;
-            }
-        };
+        let size = [world.session.width, world.session.height];
+        let apply = |p: &mut FramePacket, i: usize| aim_eye_packet(p, eyes.cameras[i], sources[i].clone(), size);
         // minimised, the mirror gets 0 x 0 and draws nothing: like the
         // desktop frames, it must not recreate the swapchain at the old size
         let desktop_size = if packet.surface.minimised {
@@ -14319,13 +14361,183 @@ impl Backend {
         );
         if let Err(e) = world.session.end(grade) {
             log::error!("XR world submission failed: {e}");
-            self.adopt_eye_workers(&mut world);
+            self.adopt_eye_workers(&mut world.backends);
             self.vr.finish(true);
             self.motion_cut = true;
             self.configure_window();
         } else {
             self.xr_world = Some(world);
         }
+        Ok(first)
+    }
+
+    /// VR has the window, or asks for it.
+    fn vr_holds_window(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        return self.xr_world.is_some() || self.vr.wanted();
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        false
+    }
+
+    /// Linux: the side-by-side mode draws the window itself, so sl-ngx's
+    /// presenter stays stopped.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn sbs_takes_window(&self) -> bool {
+        !self.external && self.settings.sbs.is_some()
+    }
+
+    /// The side-by-side mode left: its eye renderers let go and the window
+    /// given back to the normal frames.
+    fn end_sbs(&mut self) {
+        let Some(mut world) = self.sbs_world.take() else {
+            return;
+        };
+        self.adopt_eye_workers(&mut world.backends);
+        drop(world);
+        self.motion_cut = true;
+        if !self.lost.get() {
+            self.configure_window();
+        }
+        log::info!("side by side: eye renderers let go");
+    }
+
+    fn new_sbs_world(
+        &self,
+        scene: &SceneGpu,
+        layout: crate::sbs::EyeLayout,
+        params: crate::sbs::SbsParams,
+    ) -> Result<SbsWorld, Box<dyn std::error::Error>> {
+        let seed = self.second_seed.as_ref().ok_or("no start to make them from")?;
+        let eyes = crate::sbs_present::eye_textures(&self.device, self.config.format, layout.eye)?;
+        let backends = self.new_eye_backends(seed, layout.eye, scene)?;
+        Ok(SbsWorld {
+            backends,
+            eyes,
+            layout,
+            params,
+            compositor: crate::sbs_present::Compositor::new(&self.device, &self.config),
+            ui_ready: false,
+        })
+    }
+
+    /// The halves of the window the eyes are drawn into, None when the frame
+    /// goes to the normal path: a minimised window, a photo or a frame drawn
+    /// offscreen, a window wgpu has not taken yet or sl-ngx's presenter
+    /// still holds.
+    fn sbs_window(&mut self, packet: &FramePacket) -> Option<crate::sbs::EyeLayout> {
+        let offscreen = packet.output.is_some() || matches!(packet.capture, Some(Capture::Snapshot(_) | Capture::Film(_, Some(_), _)));
+        if offscreen || packet.surface.minimised {
+            return None;
+        }
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        {
+            self.stop_fg_presenter(None);
+            if !self.fg_presenter_left_ended() {
+                return None;
+            }
+        }
+        if !self.first_configuration.configured() {
+            return None;
+        }
+        self.apply_surface(packet.surface);
+        crate::sbs::eye_layout([self.config.width, self.config.height])
+    }
+
+    /// One frame drawn once per eye and shown side by side in the window.
+    /// Err hands the packet to the normal path, as `render_xr` does.
+    fn render_sbs(&mut self, mut packet: FramePacket) -> Result<FrameResult, Box<FramePacket>> {
+        let Some(params) = packet.settings.sbs else {
+            return Err(Box::new(packet));
+        };
+        let mut world = self.sbs_world.take();
+        let shift = std::mem::take(&mut packet.world_shift);
+        match world.as_mut() {
+            Some(world) => self.shift_all_weather(&mut world.backends, shift),
+            None => self.shift_weather(shift),
+        }
+        let Some(layout) = self.sbs_window(&packet) else {
+            self.sbs_world = world;
+            return Err(Box::new(packet));
+        };
+        let mut world = match world {
+            Some(mut world) => {
+                if world.layout != layout {
+                    match crate::sbs_present::eye_textures(&self.device, self.config.format, layout.eye) {
+                        Ok(eyes) => {
+                            world.eyes = eyes;
+                            world.layout = layout;
+                            world.ui_ready = false;
+                        }
+                        Err(e) => {
+                            log::warn!("side by side: eye pictures of {}x{} refused: {e}", layout.eye[0], layout.eye[1]);
+                            self.sbs_world = Some(world);
+                            self.end_sbs();
+                            self.sbs_failed = true;
+                            return Err(Box::new(packet));
+                        }
+                    }
+                }
+                world
+            }
+            None => match self.new_sbs_world(&packet.scene, layout, params) {
+                Ok(world) => {
+                    log::info!("side by side: eye renderers made, {}x{} each", layout.eye[0], layout.eye[1]);
+                    Box::new(world)
+                }
+                Err(e) => {
+                    log::error!("side by side: eye renderers could not be made: {e}");
+                    self.sbs_failed = true;
+                    return Err(Box::new(packet));
+                }
+            },
+        };
+        world.params = params;
+        if let Some(mut ui) = packet.ui.take() {
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
+            ui.textures_delta.clear();
+        }
+        let [width, height] = layout.eye;
+        let mut proj = packet.params.proj;
+        proj.x_axis.x = proj.y_axis.y.abs() * height as f32 / width as f32;
+        let views = crate::sbs::eye_views(packet.params.view, proj, world.params);
+        let mut other = split_eye_packet(&packet);
+        aim_eye_packet(&mut packet, views[0], world.eyes[0].clone(), layout.eye);
+        aim_eye_packet(&mut other, views[1], world.eyes[1].clone(), layout.eye);
+        for p in [&mut packet, &mut other] {
+            p.hover = None;
+            p.picks.clear();
+            p.drawn.clear();
+            p.params.part_pick = None;
+        }
+        packet.capture = None;
+        packet.histogram = None;
+        packet.thumbnail = None;
+        packet.second_view = None;
+        let mut first = world.backends[0].render_view(packet);
+        let _second = world.backends[1].render_view(other);
+        let outcome = if self.lost.get() {
+            crate::sbs_present::PresentOutcome::Skipped
+        } else {
+            world.compositor.present(
+                &self.device,
+                &self.queue,
+                &self.surface,
+                [&world.eyes[0], &world.eyes[1]],
+                world.layout,
+            )
+        };
+        first.stats.presented = outcome == crate::sbs_present::PresentOutcome::Presented;
+        if outcome == crate::sbs_present::PresentOutcome::Reconfigure {
+            self.configure_window();
+        }
+        self.sbs_world = Some(world);
         Ok(first)
     }
 
@@ -14420,12 +14632,26 @@ impl Backend {
         if !self.vr.wanted() && self.xr_world.is_none() {
             self.xr_retry = (0, None);
         }
+        if self.sbs_world.is_some() && (self.lost.get() || packet.settings.sbs.is_none() || self.vr_holds_window()) {
+            self.end_sbs();
+        }
+        if packet.settings.sbs.is_none() {
+            self.sbs_failed = false;
+        }
         // a lost device draws nothing until the app replaces the renderer
         // (app/gpu_recovery.rs): the frame goes to `render_view`, which
         // retires it as a skipped one, not to the headset's eyes and mirror
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let packet = if !self.lost.get() && self.xr_seed.is_some() && (self.vr.wanted() || self.xr_world.is_some()) {
             match self.render_xr(packet) {
+                Ok(result) => return result,
+                Err(packet) => *packet,
+            }
+        } else {
+            packet
+        };
+        let packet = if !self.external && !self.lost.get() && !self.sbs_failed && packet.settings.sbs.is_some() && !self.vr_holds_window() {
+            match self.render_sbs(packet) {
                 Ok(result) => return result,
                 Err(packet) => *packet,
             }
