@@ -65,6 +65,7 @@ fn same_sender(a: &ChatLine, b: &ChatLine) -> bool {
     !a.kind.is_notice()
         && !b.kind.is_notice()
         && a.source == b.source
+        && a.speaker == b.speaker
         && a.from == b.from
         && is_object(a.kind) == is_object(b.kind)
         && a.kind.is_own() == b.kind.is_own()
@@ -154,7 +155,7 @@ pub(super) fn cards(
 ) {
     let now = std::time::SystemTime::now();
     let recent = recent(world, now, seconds, max_lines, residents, |line| {
-        let small = super::object_row::compact(line, compact_automated);
+        let small = super::object_row::compact(world, line, compact_automated);
         let (width, size, look) = if small {
             let painter = ctx.layer_painter(egui::LayerId::background());
             let time_w = if times {
@@ -191,7 +192,7 @@ pub(super) fn cards(
             let radius = ui.visuals().window_corner_radius;
             let glass = p.panel_alpha < 255;
             let mut slot = None;
-            let small = super::object_row::compact(group[0], compact_automated);
+            let small = super::object_row::compact(world, group[0], compact_automated);
             let (start, link0, name0) = (super::painted(ui), links.len(), names.len());
             let card = egui::Frame::new()
                 .fill(if glass { Color32::TRANSPARENT } else { tint })
@@ -302,15 +303,23 @@ fn card<'a>(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let size = chat_size(ui.ctx(), 12.5);
                 let font = egui::FontId::new(size, crate::ui::fonts::semibold(ui.ctx()));
+                let color = name_color(first, world);
+                let room = text_w - thread::object_tag_space(ui, world, first);
                 let galley = ui.painter().layout(
                     super::overlay_name(world, first).into_owned(),
                     font,
-                    name_color(first, world),
-                    text_w * 0.6,
+                    color,
+                    (text_w * 0.6).min(room.max(1.0)),
                 );
                 let (r, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                 emoji.paint_galley(ui.painter(), r.min, galley, size, p.ink, 1.0);
-                names.push((r, first));
+                if let Some(id) = world.relayed_resident(first) {
+                    links.push((r, Link::Agent(id), color));
+                    let tag = thread::object_tag(ui, p, egui::Sense::hover());
+                    names.push((tag.rect, first));
+                } else {
+                    names.push((r, first));
+                }
                 // a member of the Aurora team (objects never are)
                 let author = if first.kind.is_own() { world.agent_id } else { first.source };
                 if !matches!(first.kind, ChatKind::Object(_) | ChatKind::ObjectIm) {
@@ -371,6 +380,7 @@ fn compact_card<'a>(
             badges,
             sender,
             name,
+            ..
         } = line_job(
             ui.ctx(),
             line,

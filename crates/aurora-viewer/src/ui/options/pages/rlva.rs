@@ -43,6 +43,11 @@ pub fn page(cx: &mut Cx) {
             tr!("rlva-redirect-typing-hint"),
             &field!(rlva.show_redirect_typing),
         );
+        cx.keywords("object chat relay impersonation redirchat").toggle(
+            tr!("rlva-link-relayed-chat"),
+            tr!("rlva-link-relayed-chat-hint"),
+            &field!(rlva.link_relayed_chat),
+        );
         cx.toggle(
             tr!("rlva-replace-unlocked"),
             tr!("rlva-replace-unlocked-hint"),

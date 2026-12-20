@@ -53,8 +53,9 @@ const RIGHT: f32 = 14.0;
 /// The line takes a compact row: no person sent it (an object's line, said,
 /// shouted, whispered, owner-say, said to us or a script error; an
 /// object's IM; a notice), while the option is on.
-pub(crate) fn compact(line: &ChatLine, on: bool) -> bool {
-    on && line.kind.is_automated()
+pub(super) fn compact(world: &World, line: &ChatLine, on: bool) -> bool {
+    // Keep both links visible and use the ordinary resident text style.
+    on && line.kind.is_automated() && world.relayed_resident(line).is_none()
 }
 
 /// The viewer's notices are compacted too: in the nearby chat with the
@@ -69,7 +70,7 @@ pub(super) fn compact_in(line: &ChatLine, env: &LineEnv) -> bool {
     if line.kind == ChatKind::System {
         env.compact_notices
     } else {
-        compact(line, env.compact_automated)
+        compact(env.world, line, env.compact_automated)
     }
 }
 
@@ -307,6 +308,7 @@ pub(super) mod tests {
     /// the option off.
     #[test]
     fn only_what_no_person_sent_is_compacted_and_only_with_the_option() {
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let objects = [
             ChatType::Normal,
             ChatType::Shout,
@@ -320,8 +322,8 @@ pub(super) mod tests {
             .map(ChatKind::Object)
             .chain([ChatKind::ObjectIm, ChatKind::System]);
         for kind in automated {
-            assert!(compact(&line(kind, "hi"), true), "{kind:?}");
-            assert!(!compact(&line(kind, "hi"), false), "{kind:?} with the option off");
+            assert!(compact(&world, &line(kind, "hi"), true), "{kind:?}");
+            assert!(!compact(&world, &line(kind, "hi"), false), "{kind:?} with the option off");
         }
         for kind in [
             ChatKind::Local(ChatType::Normal),
@@ -331,7 +333,7 @@ pub(super) mod tests {
             ChatKind::Invite(1),
             ChatKind::InventoryOffer(1),
         ] {
-            assert!(!compact(&line(kind, "hi"), true), "{kind:?}");
+            assert!(!compact(&world, &line(kind, "hi"), true), "{kind:?}");
         }
     }
 

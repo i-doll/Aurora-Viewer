@@ -38,6 +38,8 @@ pub struct Preferences {
     pub show_ellipsis: bool,
     pub split_redirect_chat: bool,
     pub show_redirect_typing: bool,
+    /// Aurora's opt-in presentation of nearby speech relayed by objects.
+    pub link_relayed_chat: bool,
     pub replace_unlocked: bool,
     pub experimental_commands: bool,
     pub lock_mouselook: bool,
@@ -70,6 +72,7 @@ impl Default for Preferences {
             show_ellipsis: true,
             split_redirect_chat: false,
             show_redirect_typing: false,
+            link_relayed_chat: false,
             replace_unlocked: true,
             experimental_commands: true,
             lock_mouselook: false,
@@ -118,6 +121,7 @@ mod tests {
         assert!(settings.rlva.allow_ooc && settings.rlva.show_ellipsis);
         assert!(!settings.rlva.split_redirect_chat && settings.rlva.compatibility_list.is_empty());
         assert!(!settings.rlva.lock_mouselook);
+        assert!(!settings.rlva.link_relayed_chat);
         assert!(!settings.rlva.show_redirect_typing && settings.rlva.replace_unlocked && settings.rlva.experimental_commands);
         assert!(!settings.rlva.debug_commands && !settings.rlva.debug_hide_unset_duplicate);
         assert_eq!(settings.rlva.blocked_experiences, "bfe25fb4-222c-11e5-85a2-fa4c4ccaa202");

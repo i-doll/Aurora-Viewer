@@ -381,6 +381,7 @@ impl<'a> Grouping<'a> {
             || match self.prev {
                 Some(p) => {
                     p.source != line.source
+                        || p.speaker != line.speaker
                         || p.kind.is_own() != line.kind.is_own()
                         // the SHOUTS / WHISPERS tag is the header's: a line
                         // said at another volume opens its own (#1323)

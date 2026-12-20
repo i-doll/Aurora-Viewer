@@ -37,7 +37,7 @@ use super::{LineEnv, Mark, chat_text_bracketed, chat_text_marked, hhmm, history_
 use crate::theme::Palette;
 use crate::ui::fonts::chat_size;
 use crate::world::chat_log::format::Slt;
-use crate::world::{ChatKind, ChatLine, Origin};
+use crate::world::{ChatKind, ChatLine, Origin, World};
 use aurora_i18n::UiUpper;
 use aurora_net::ChatType;
 use egui::{Color32, RichText};
@@ -293,13 +293,16 @@ fn body(env: &LineEnv, line: &ChatLine, name: &str) -> (String, Color32, bool) {
 
 /// The tags after a name: MOD and OBJECT on a pill, SHOUTS and WHISPERS
 /// as words (the mockup's `.tag` and `.vol`).
-fn tags(ui: &mut egui::Ui, p: &Palette, th: &Thread, line: &ChatLine, who: &Who) {
+fn tags(ui: &mut egui::Ui, env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) {
+    let p = env.p;
     if !who.object {
         // the size of the pills below
         crate::ui::staff::after_name(ui, p, who.mark, 9.5);
     }
     if who.object {
-        tag(ui, aurora_i18n::tr!("ui-chat-tag-object"), Some(p.raised), p.muted);
+        if env.world.relayed_resident(line).is_none() {
+            tag(ui, aurora_i18n::tr!("ui-chat-tag-object"), Some(p.raised), p.muted);
+        }
     } else if th.moderators.is_some_and(|m| m.contains(&line.source)) {
         tag(
             ui,
@@ -318,17 +321,35 @@ fn tags(ui: &mut egui::Ui, p: &Palette, th: &Thread, line: &ChatLine, who: &Who)
 /// A tag: small semi-bold capitals, on a pill of `fill` when given (also
 /// the cards of the nearby chat lines, `console.rs`).
 pub(super) fn tag(ui: &mut egui::Ui, text: &str, fill: Option<Color32>, color: Color32) {
+    let _ = draw_tag(ui, text, fill, color, egui::Sense::hover());
+}
+
+pub(super) fn object_tag_space(ui: &egui::Ui, world: &World, line: &ChatLine) -> f32 {
+    if world.relayed_resident(line).is_none() {
+        return 0.0;
+    }
+    let font = egui::FontId::new(chat_size(ui.ctx(), 9.5), crate::ui::fonts::semibold(ui.ctx()));
+    let text = aurora_i18n::tr!("ui-chat-tag-object").ui_upper();
+    ui.painter().layout_no_wrap(text, font, ui.visuals().text_color()).size().x + 10.0 + ui.spacing().item_spacing.x
+}
+
+pub(super) fn object_tag(ui: &mut egui::Ui, p: &Palette, sense: egui::Sense) -> egui::Response {
+    draw_tag(ui, aurora_i18n::tr!("ui-chat-tag-object"), Some(p.raised), p.muted, sense)
+}
+
+fn draw_tag(ui: &mut egui::Ui, text: &str, fill: Option<Color32>, color: Color32, sense: egui::Sense) -> egui::Response {
     // beside the names: at the chat's text size
     let k = chat_size(ui.ctx(), 1.0);
     let font = egui::FontId::new(k * if fill.is_some() { 9.5 } else { 10.0 }, crate::ui::fonts::semibold(ui.ctx()));
     let galley = ui.painter().layout_no_wrap(text.ui_upper(), font, color);
     let pad = if fill.is_some() { 5.0 } else { 0.0 };
     let size = egui::vec2(galley.size().x + 2.0 * pad, 15.0 * k);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, crate::ui::widgets::inner_radius(ui.visuals()), fill);
     }
     crate::ui::widgets::paint_row_text(ui.painter(), galley, rect.left() + pad, rect.center().y, color);
+    response
 }
 
 /// The name of a head or a compact row: clickable to the profile, with the
@@ -344,10 +365,16 @@ fn name_label(ui: &mut egui::Ui, env: &LineEnv, line: &ChatLine, name: &str, col
     }
     // the head of the line, selected as the rest of it (`select::head_end`)
     let behind = super::select::head_begin(ui);
+    let reserve = object_tag_space(ui, env.world, line);
+    let max = if reserve > 0.0 {
+        max.min((ui.available_width() - reserve).max(1.0))
+    } else {
+        max
+    };
     let r = ui.add(crate::ui::widgets::elided_label(ui, text, max).sense(egui::Sense::click()));
     super::select::head_end(ui, behind, r.rect);
     if who.object {
-        super::line_object_sender(r, env.p, env.world, line, env.menu);
+        super::object_name(ui, r, env, line);
         return;
     }
     if who.avatar.is_nil() {
@@ -413,7 +440,7 @@ fn roomy_row(
                     ui.spacing_mut().item_spacing.x = 7.0;
                     let color = name_color(env, th, line, who);
                     name_label(ui, env, line, name, color, who, text_w * 0.6);
-                    tags(ui, p, th, line, who);
+                    tags(ui, env, th, line, who);
                     let time = when(line);
                     if th.times && !time.is_empty() {
                         let behind = super::select::head_begin(ui);
@@ -437,6 +464,7 @@ fn roomy_row(
                         line.wording(env.names),
                         env.want_names,
                         super::EmoteName {
+                            inline_tag: th.compact,
                             name: super::shown_name(line, name),
                             line,
                             names: env.names,
@@ -528,7 +556,7 @@ fn compact_row(
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let lead = |ui: &mut egui::Ui| {
                         name_label(ui, env, line, name, name_color, who, max);
-                        tags(ui, p, th, line, who);
+                        tags(ui, env, th, line, who);
                     };
                     if size > text_size {
                         // a message of emoji alone has rows as tall as its
@@ -562,6 +590,7 @@ fn compact_row(
                         line.wording(env.names),
                         env.want_names,
                         super::EmoteName {
+                            inline_tag: th.compact,
                             name: super::shown_name(line, name),
                             line,
                             names: env.names,

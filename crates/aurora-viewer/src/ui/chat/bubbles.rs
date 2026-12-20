@@ -268,13 +268,13 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                             col,
                         )
                         .strong(),
-                    max_bubble,
+                    (max_bubble - super::thread::object_tag_space(ui, world, line)).max(1.0),
                 )
                 .sense(egui::Sense::click()),
             );
             super::select::head_end(ui, behind, r.rect);
             if object {
-                super::line_object_sender(r, p, world, line, env.menu);
+                super::object_name(ui, r, env, line);
             } else if !avatar.is_nil() {
                 line_name_menu(&r, p, world, avatar, env.names, line, env.menu);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -302,7 +302,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         (false, Some(t)) => t,
         // an object keeps the color of objects; a resident's text reads on
         // the bubble like any text of the interface
-        (false, None) if object => super::super::colors::chat_color(line, world),
+        (false, None) if object && world.relayed_resident(line).is_none() => super::super::colors::chat_color(line, world),
         // a keyword's colour shows on any bubble (Preferences › Chat): the
         // override below applies it
         (false, None) => p.ink,
@@ -345,6 +345,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                             line.wording(env.names),
                             env.want_names,
                             super::EmoteName {
+                                inline_tag: false,
                                 name: &name,
                                 line,
                                 names: env.names,

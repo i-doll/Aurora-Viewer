@@ -8323,6 +8323,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PEOPLE_FILTER=<text>` | Initial name filter for a People demo scenario |
 | `AURORA_DEMO_ANTI_SPAM=1\|off\|global\|text\|burst` | Synthetic offer, script prompt and sound floods with Protections controls; `burst` many sources at once, one grouped notice |
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
+| `AURORA_DEMO_RLVA=chat-relay` | A nearby resident and an object repeating their speech |
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the next-login alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
@@ -8600,6 +8601,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   `interact` and `fartouch` apply that restriction with the panels closed: with
   `AURORA_DEMO_CLICKS=<ms>,x,y,menu`, a right click on an object in the distance
   opens no menu; on the avatar itself it still does.
+  `chat-relay` enables relayed chat for the demo and opens nearby chat.
+  At frame 740 Echo speaks and an object with the same name repeats the line.
+  Both names should open Echo’s profile and both messages should use the same
+  text color. On the second line, click Object to inspect the relay.
   `chat` shows synthetic OOC, restricted ordinary/emote and directed-object
   messages in nearby chat. The log reports `ooc=true, direct=true,
   filtered_rows=2`; `chat-silent` disables ellipses and reports zero filtered

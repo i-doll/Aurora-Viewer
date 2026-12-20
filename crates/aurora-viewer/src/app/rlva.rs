@@ -652,6 +652,13 @@ impl App {
                 self.settings.chat_commands.enabled = true;
                 self.settings.chat_commands.teleport_home = "tph".into();
                 "@tplm=n".to_owned()
+            } else if scenario == "chat-relay" {
+                self.panels.settings = false;
+                self.panels.inventory = false;
+                self.panels.chat = true;
+                self.chat_ui.selected = None;
+                self.settings.rlva.link_relayed_chat = true;
+                "@clear".to_owned()
             } else if matches!(scenario, "chat" | "chat-silent") {
                 self.panels.settings = false;
                 self.panels.inventory = false;
@@ -851,6 +858,9 @@ impl App {
         }
         if matches!(mode.as_str(), "chat" | "chat-silent") && self.frame_count == 740 {
             self.world.rlva_demo_chat();
+        }
+        if mode == "chat-relay" && self.frame_count == 740 {
+            self.world.rlva_demo_relay();
         }
         if mode == "chat-home" && self.frame_count == 740 {
             let handled = self.chat_command("tph");

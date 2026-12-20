@@ -1757,6 +1757,8 @@ struct BubbleJob {
     sender: Option<(usize, Sender)>,
     /// The characters of the sender's name (none for a notice).
     name: Option<std::ops::Range<usize>>,
+    /// Separate from the profile link, including when a toast wraps.
+    object_tag: Option<std::ops::Range<usize>>,
 }
 
 /// The badge before a link: a web link's trust, a place's region rating.
@@ -1821,6 +1823,7 @@ fn line_job(
     let compact = matches!(look, JobLook::Compact);
     // a line that holds a keyword takes its colour, name included unless
     // its contact set colours names (`contact_sender_color` below)
+    let relay = world.relayed_resident(line);
     let col = if body_only {
         message_color(line, p, world)
     } else {
@@ -1829,7 +1832,12 @@ fn line_job(
             if compact {
                 object_row::text_color(line, p)
             } else {
-                color_for(line.kind, p)
+                let kind = match relay {
+                    Some(id) if id == world.agent_id => ChatKind::OWN,
+                    Some(_) => ChatKind::Local(ChatType::Normal),
+                    None => line.kind,
+                };
+                color_for(kind, p)
             }
         })
     };
@@ -1889,6 +1897,8 @@ fn line_job(
     };
     let mut sender = None;
     let mut name = None;
+    let mut links = Vec::new();
+    let mut object_tag = None;
     // the body of a card: no name, except an emote's, in its own colour
     let name_fmt = if body_only { text_fmt.clone() } else { name_fmt };
     if !line.kind.is_notice() && (!body_only || emote) {
@@ -1905,11 +1915,19 @@ fn line_job(
         sender = who.map(|w| (job.text.chars().count(), w));
         let from = overlay_name(world, line);
         let start = job.text.chars().count();
-        name = Some(start..start + from.chars().count());
+        let end = start + from.chars().count();
+        name = Some(start..end);
         job.append(&from, lead, name_fmt.clone());
+        if let Some(id) = relay {
+            links.push((start..end, Link::Agent(id)));
+            if !body_only {
+                let tag = aurora_i18n::tr!("ui-chat-tag-object");
+                job.append(tag, 5.0, egui::TextFormat::simple(egui::FontId::proportional(size), p.muted));
+                object_tag = Some(end..end + tag.chars().count());
+            }
+        }
         job.append(after, 0.0, name_fmt);
     }
-    let mut links = Vec::new();
     let mut badges = Vec::new();
     let mut at = job.text.chars().count();
     let name_of = |s: &Seg| match s {
@@ -1995,6 +2013,7 @@ fn line_job(
         badges,
         sender,
         name,
+        object_tag,
     }
 }
 
@@ -2780,6 +2799,8 @@ pub(crate) fn chat_text_marked(
 /// The sender's name an emote's action follows (`emote_text_marked`).
 #[derive(Clone, Copy)]
 pub(crate) struct EmoteName<'a> {
+    /// Compact emotes have no separate header to carry the Object link.
+    inline_tag: bool,
     /// The name as the line shows it.
     pub name: &'a str,
     pub line: &'a crate::world::ChatLine,
@@ -2853,6 +2874,7 @@ fn emote_name(
     emphasis: super::fonts::TextEmphasis,
     mark: Option<Mark>,
 ) {
+    let relay = world.relayed_resident(emote.line);
     let target = sender_link(world, emote.line);
     let mut pieces = Vec::new();
     let mut at = 0;
@@ -2876,7 +2898,11 @@ fn emote_name(
             }
             Some(SenderLink::Object(_)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
-                line_object_sender(r, p, world, emote.line, emote.menu);
+                if let Some(id) = relay {
+                    relay_profile(r, p, world, id);
+                } else {
+                    line_object_sender(r, p, world, emote.line, emote.menu);
+                }
             }
             Some(SenderLink::Resident(id)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
@@ -2889,6 +2915,10 @@ fn emote_name(
                 }
             }
         }
+    }
+    if emote.inline_tag && relay.is_some() {
+        ui.add_space(5.0);
+        line_object_sender(thread::object_tag(ui, p, egui::Sense::click()), p, world, emote.line, emote.menu);
     }
 }
 
@@ -4131,7 +4161,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         .or(tone)
                         .unwrap_or_else(|| super::colors::sender_color(line));
                     let time = header_time(ui, p, hhmm(line.time));
-                    let reserve = time.size().x + ui.spacing().item_spacing.x;
+                    let reserve = time.size().x + ui.spacing().item_spacing.x + thread::object_tag_space(ui, world, line);
                     let emphasis = moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
                     let behind = select::head_begin(ui);
                     let r = header_names(ui, p, shown_name(line, &name), username.as_deref(), col, reserve, emphasis);
@@ -4144,7 +4174,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         _ => line.source,
                     };
                     if object {
-                        line_object_sender(r.clone(), p, world, line, env.menu);
+                        object_name(ui, r.clone(), env, line);
                     } else if !avatar.is_nil() {
                         line_name_menu(&r, p, world, avatar, env.names, line, env.menu);
                     }
@@ -4191,6 +4221,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         line.wording(env.names),
                         env.want_names,
                         EmoteName {
+                            inline_tag: false,
                             name: shown_name(line, &name),
                             line,
                             names: env.names,
@@ -5808,6 +5839,7 @@ pub fn toasts(
                         badges,
                         sender,
                         name,
+                        object_tag,
                     } = line_job(
                         ui.ctx(),
                         line,
@@ -5839,11 +5871,12 @@ pub fn toasts(
                     }
                     // the islands' pills: the sender's name acts like the
                     // conversations' (the Legacy Viewer's toast links it)
-                    if pills
-                        && let Some(range) = name
-                        && let Some(r) = visual.range_rects(rect.min, range).first().copied()
-                    {
-                        names.push((r, line));
+                    // A relayed name is already a profile link in line_links.
+                    // Its Object label keeps the original sender's menu.
+                    if let Some(range) = object_tag.or(if pills { name } else { None }) {
+                        for r in visual.range_rects(rect.min, range) {
+                            names.push((r, line));
+                        }
                     }
                     let col = color_for(line.kind, p).gamma_multiply(shown);
                     line_extras(ui, p, world, &visual, rect.min, size, shown, badges, line_links, col, &mut links);
@@ -6104,6 +6137,28 @@ fn object_sender(resp: &egui::Response, p: &Palette, world: &World, line: &crate
     if resp.clicked() {
         super::context::request(&resp.ctx, object_inspect(world, line));
     }
+}
+
+/// The profile link is a name match only. Never pass the object's line to
+/// a resident's report menu, or decorate it with staff or moderator badges.
+fn relay_profile(r: egui::Response, p: &Palette, world: &World, id: uuid::Uuid) {
+    name_menu(&r, p, world, id, NameScope::World);
+    let r = r
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(aurora_i18n::tr!("common-view-profile"));
+    if r.clicked() {
+        super::profile::request_open(&r.ctx, id);
+    }
+}
+
+fn object_name(ui: &mut egui::Ui, r: egui::Response, env: &LineEnv, line: &crate::world::ChatLine) {
+    let object = if let Some(id) = env.world.relayed_resident(line) {
+        relay_profile(r, env.p, env.world, id);
+        thread::object_tag(ui, env.p, egui::Sense::click())
+    } else {
+        r
+    };
+    line_object_sender(object, env.p, env.world, line, env.menu);
 }
 
 /// The name or the cube of a full-size line from an object: `object_sender`,
@@ -9231,12 +9286,25 @@ mod tests {
         assert_eq!((im_line.kind, im_line.source), (ChatKind::ObjectIm, mailer));
         let im_expected = world.chat_object(&im_line).unwrap().clone();
         assert!(im_expected.slurl.ends_with("/10/20/30"));
-        // The object's latest origin stays known when it leaves the scene
-        // or the agent moves (one per object, not per line).
-        world.agent.position = glam::Vec3::ZERO;
+        // The origin attached to each line survives movement and the
+        // arrival of other speakers.
+        world.agent.position = glam::Vec3::splat(30.0);
         let icons = crate::ui::icons::Icons::default();
         let pics = HashMap::new();
-        for (line, expected, name) in [(&line, &expected, "Origin Vendor"), (&im_line, &im_expected, "Origin Mailer")] {
+        world.rlva_configure(true);
+        world.rlva.preferences.link_relayed_chat = true;
+        world.rlva_demo_relay();
+        let relay = world.chat.back().unwrap().clone();
+        let resident = world.chat.iter().rev().nth(1).unwrap().source;
+        assert_eq!(world.relayed_resident(&relay), Some(resident));
+        let origin = world.chat_object(&relay).unwrap();
+        let tag = aurora_i18n::UiUpper::ui_upper(aurora_i18n::tr!("ui-chat-tag-object"));
+        for (line, expected, name, profile) in [
+            (&line, &expected, "Origin Vendor", false),
+            (&im_line, &im_expected, "Origin Mailer", false),
+            (&relay, origin, "Echo", true),
+            (&relay, origin, tag.as_str(), false),
+        ] {
             for renderer in 0..5 {
                 let mut frames = Frames::new();
                 crate::theme::Theme::default().apply(&frames.ctx, 1.0);
@@ -9301,6 +9369,11 @@ mod tests {
                     );
                 }
                 let actions = crate::ui::context::take_requests(&frames.ctx);
+                assert_eq!(crate::ui::profile::take_open_request(&frames.ctx), profile.then_some(resident));
+                if profile {
+                    assert!(actions.is_empty());
+                    continue;
+                }
                 assert!(
                     matches!(&actions[..], [CtxAction::AppLink(crate::slapp::AppLink::ObjectIm(o))] if o == expected),
                     "{name}, renderer {renderer}: {actions:?}"

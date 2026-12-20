@@ -498,6 +498,9 @@ pub enum Speaker {
     /// No restriction, or someone it does not reach.
     #[default]
     Named,
+    /// An object spoke under a unique nearby name. Only the profile link
+    /// and colours use this match. The line's source remains the object.
+    Relayed(Uuid),
     /// Named (oneself aside, an `@shownames:<uuid>` exception), but around
     /// us under the restriction: not coloured as Linden staff
     /// (`World::rlva_speaker`).
