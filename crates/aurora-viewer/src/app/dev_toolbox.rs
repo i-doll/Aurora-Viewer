@@ -729,7 +729,7 @@ impl App {
             info.memory_label(),
             if info.integrated { "integrated" } else { "discrete" }
         );
-        let (w, h) = renderer.size();
+        let (w, h) = renderer.surface_size();
         let _ = writeln!(out, "Screen: {w}×{h} at {:.0} Hz", self.screen_rate.hz());
         let aa = super::about::aa_name(self.settings.antialiasing, renderer.dlss_drawing());
         let _ = writeln!(

@@ -112,7 +112,116 @@ pub(crate) fn narrow_input(raw: &mut egui::RawInput, window: [u32; 2]) {
     }
 }
 
+/// The view and projection the pointer works through, and the eye they
+/// look from: the left eye's in the mode, whose picture the cursor is mapped
+/// onto (`aurora_render::sbs::remap_cursor_x`), the camera's otherwise.
+pub(crate) fn pointer_camera(eye: Vec3, view: Mat4, proj: Mat4, sbs: Option<aurora_render::sbs::SbsParams>) -> (Vec3, Mat4, Mat4) {
+    match sbs {
+        Some(params) => {
+            let [left, _] = aurora_render::sbs::eye_views(view, proj, params);
+            (left.position, left.view, left.projection)
+        }
+        None => (eye, view, proj),
+    }
+}
+
+/// The cursor's picture as the eyes draw it, converted once per picture.
+#[derive(Default)]
+pub(crate) struct PointerPicture {
+    /// The picture's pixels (held, so that their address names no other),
+    /// its image and its number.
+    last: Option<(std::sync::Arc<[u8]>, std::sync::Arc<egui::ColorImage>, u64)>,
+}
+
+impl PointerPicture {
+    pub(crate) fn image(&mut self, cursor: &egui::CustomCursorImage) -> (std::sync::Arc<egui::ColorImage>, u64) {
+        if let Some((rgba, image, id)) = &self.last
+            && std::sync::Arc::ptr_eq(rgba, &cursor.rgba)
+        {
+            return (image.clone(), *id);
+        }
+        let size = [usize::from(cursor.size[0]), usize::from(cursor.size[1])];
+        let image = if cursor.rgba.len() == size[0] * size[1] * 4 {
+            egui::ColorImage::from_rgba_unmultiplied(size, &cursor.rgba)
+        } else {
+            egui::ColorImage::default()
+        };
+        let image = std::sync::Arc::new(image);
+        let id = self.last.as_ref().map_or(1, |(_, _, id)| id + 1);
+        self.last = Some((cursor.rgba.clone(), image.clone(), id));
+        (image, id)
+    }
+}
+
 impl App {
+    /// The side-by-side parameters while the mode is on.
+    pub(super) fn sbs_params(&self) -> Option<aurora_render::sbs::SbsParams> {
+        self.sbs.active().then(|| self.settings.camera.sbs.params())
+    }
+
+    /// The part of the window the app lays out, projects and points in, in
+    /// physical pixels: the left eye's picture in the mode, the whole window
+    /// otherwise.
+    pub(super) fn view_area(&self) -> Option<[u32; 2]> {
+        let size = self.gfx.as_ref()?.window.inner_size();
+        Some(eye_size([size.width, size.height], self.sbs.active()))
+    }
+
+    /// The build tools' camera, through the eye the pointer works in
+    /// (`pointer_camera`).
+    pub(super) fn pointer_cam(
+        &self,
+        eye: Vec3,
+        target: Vec3,
+        view: Mat4,
+        proj: Mat4,
+        fov_y: f32,
+        viewport: [f32; 2],
+    ) -> crate::build::geom::Cam {
+        let (eye, view, proj) = pointer_camera(eye, view, proj, self.sbs_params());
+        crate::build::geom::Cam::for_world(eye, target, view, proj, fov_y, viewport, self.egui_ctx.pixels_per_point())
+    }
+
+    /// A cursor move in the right eye's half of the window, mapped onto the
+    /// left eye's picture: the pointer works the same in either half.
+    pub(super) fn sbs_cursor_event(&self, event: WindowEvent, from_outside: bool) -> WindowEvent {
+        let layout = match &self.gfx {
+            Some(g) if self.sbs.active() => {
+                let size = g.window.inner_size();
+                aurora_render::sbs::eye_layout([size.width, size.height])
+            }
+            _ => None,
+        };
+        match (event, layout) {
+            (WindowEvent::CursorMoved { device_id, mut position }, Some(layout)) if !from_outside => {
+                position.x = aurora_render::sbs::remap_cursor_x(position.x, layout);
+                WindowEvent::CursorMoved { device_id, position }
+            }
+            (event, _) => event,
+        }
+    }
+
+    /// The pointer the eyes draw this frame, in place of the system cursor
+    /// they cannot show in both: the frame's cursor picture, or the arrow for
+    /// a system cursor. None while it is hidden (typing, the camera's hold,
+    /// the Director, the flycam), away from the window, or the window is not
+    /// in front.
+    pub(super) fn sbs_pointer(&mut self, ctx: &egui::Context, output: &egui::PlatformOutput) -> Option<aurora_render::sbs::SbsPointer> {
+        let hidden = output.cursor_icon == egui::CursorIcon::None || self.director_pointer_hidden() || self.game_control_cursor_hidden();
+        if hidden || !self.focused || !ctx.input(|i| i.pointer.has_pointer()) {
+            return None;
+        }
+        let cursor = output.cursor_image.clone().or_else(|| self.cursors.pointer())?;
+        let (image, image_id) = self.sbs_picture.image(&cursor);
+        Some(aurora_render::sbs::SbsPointer {
+            pos: [self.cursor_pos.0, self.cursor_pos.1],
+            over_ui: self.interface_under_cursor(),
+            image,
+            hotspot: [f32::from(cursor.hotspot[0]), f32::from(cursor.hotspot[1])],
+            image_id,
+        })
+    }
+
     /// The session's mode follows the saved setting when it changes
     /// (Preferences, the toolbar, the menu) and VR View's state.
     pub(super) fn sbs_frame(&mut self, renderer: &mut Renderer) {
@@ -206,6 +315,43 @@ mod tests {
         // the next start without the variable follows the saved setting
         assert!(!SbsMode::from_startup(settings.camera.sbs.enabled, false).active());
         assert!(SbsMode::from_startup(true, false).active());
+    }
+
+    #[test]
+    fn pointer_camera_is_the_left_eye_only_in_the_mode() {
+        let proj = Mat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 0.1);
+        let view = Mat4::look_at_rh(Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 2.0, 3.0), Vec3::Z);
+        let eye = Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(pointer_camera(eye, view, proj, None), (eye, view, proj));
+        let params = aurora_render::sbs::SbsParams {
+            separation_m: 0.064,
+            convergence_m: 3.0,
+        };
+        let (left, left_view, _) = pointer_camera(eye, view, proj, Some(params));
+        assert!((left.distance(eye) - 0.032).abs() < 1e-4);
+        assert!(left_view.inverse().w_axis.truncate().distance(left) < 1e-4);
+    }
+
+    #[test]
+    fn pointer_picture_converts_once_per_picture() {
+        let cursor = |rgba: Vec<u8>| egui::CustomCursorImage {
+            rgba: rgba.into(),
+            size: [1, 1],
+            hotspot: [0, 0],
+        };
+        let mut picture = PointerPicture::default();
+        let arrow = cursor(vec![255, 0, 0, 255]);
+        let (image, first) = picture.image(&arrow);
+        assert_eq!(image.size, [1, 1]);
+        assert_eq!(picture.image(&arrow).1, first);
+        let hand = cursor(vec![0, 255, 0, 255]);
+        assert_ne!(picture.image(&hand).1, first);
+        // a picture whose pixels do not fill its size draws nothing
+        let broken = egui::CustomCursorImage {
+            size: [2, 2],
+            ..cursor(vec![0; 4])
+        };
+        assert_eq!(picture.image(&broken).0.pixels.len(), 0);
     }
 
     #[test]

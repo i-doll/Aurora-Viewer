@@ -242,6 +242,8 @@ struct Slot {
     /// The ticket, the pixel as drawn and the pointer's camera of that frame
     /// (inverse, without the jitter).
     pending: Option<(u64, PickPixel, Mat4)>,
+    /// Answered already (`DrawnPick::give_up`): its readback is dropped.
+    dropped: bool,
 }
 
 pub struct DrawnPick {
@@ -294,6 +296,7 @@ impl DrawnPick {
                 }),
                 state: Arc::new(AtomicU8::new(IDLE)),
                 pending: None,
+                dropped: false,
             })
             .collect();
         DrawnPick {
@@ -351,6 +354,27 @@ impl DrawnPick {
         {
             self.answers.push((ticket, Drawn::default()));
         }
+    }
+
+    /// Every request held answered with nothing now: those waiting, and
+    /// those whose readback is still on its way, dropped when it lands.
+    pub fn give_up(&mut self) {
+        self.abandon();
+        for (ticket, ..) in self.waiting.0.drain(..) {
+            self.answers.push((ticket, Drawn::default()));
+        }
+        for s in &mut self.slots {
+            if let Some((ticket, ..)) = s.pending
+                && !std::mem::replace(&mut s.dropped, true)
+            {
+                self.answers.push((ticket, Drawn::default()));
+            }
+        }
+    }
+
+    /// Answers another renderer gave for requests made to this one.
+    pub fn add_answers(&mut self, mut answers: Vec<DrawnAnswer>) {
+        self.answers.append(&mut answers);
     }
 
     /// Copy both targets of the request begun this frame to its readback
@@ -415,7 +439,9 @@ impl DrawnPick {
             };
             s.state.store(IDLE, Ordering::Release);
             s.pending = None;
-            self.answers.push((ticket, drawn));
+            if !std::mem::take(&mut s.dropped) {
+                self.answers.push((ticket, drawn));
+            }
         }
     }
 

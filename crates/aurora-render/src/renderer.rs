@@ -14192,6 +14192,16 @@ impl Backend {
         self.rebuild_targets();
     }
 
+    /// Picks this renderer stops drawing for (the window's while the
+    /// side-by-side eyes draw, the left eye's when they stop): each one it
+    /// holds is answered with nothing, and what is still being read back is
+    /// dropped when it lands, so no answer of an older frame comes later.
+    fn give_up_picks(&mut self) {
+        self.depth_pick.give_up();
+        self.drawn_pick.give_up();
+        self.part_pick.give_up();
+    }
+
     /// End of a frame that cannot be drawn (no swapchain image, its
     /// encoding failed, or the device is lost). Its writes were replayed and
     /// its copies are still submitted: the scene's mirrors count them as
@@ -14433,6 +14443,11 @@ impl Backend {
         let Some(mut world) = self.sbs_world.take() else {
             return;
         };
+        // the left eye's picks, answered by the window's next frame
+        let eye = &mut world.backends[0];
+        eye.give_up_picks();
+        self.depth_pick.add_click_answers(eye.depth_pick.take_click_answers());
+        self.drawn_pick.add_answers(eye.drawn_pick.take_answers());
         self.adopt_eye_workers(&mut world.backends);
         drop(world);
         self.motion_cut = true;
@@ -14559,6 +14574,15 @@ impl Backend {
         let centre = proj * packet.params.view;
         let focal_px = crate::sbs::focal_px(proj, width as f32);
         let near = packet.params.near;
+        let hover_depth = world.backends[0]
+            .depth_pick
+            .latest()
+            .map(|p| -packet.params.view.transform_point3(p).z);
+        let pointer = packet
+            .params
+            .sbs_pointer
+            .take()
+            .map(|p| crate::sbs::pointer_draw(&p, hover_depth, world.params, focal_px, near));
         let views = crate::sbs::eye_views(packet.params.view, proj, world.params);
         let mut other = split_eye_packet(&packet);
         aim_eye_packet(&mut packet, views[0], world.eyes[0].clone(), layout.eye);
@@ -14578,12 +14602,8 @@ impl Backend {
             };
             backend.sbs_eye = Some((shift, centre));
         }
-        for p in [&mut packet, &mut other] {
-            p.hover = None;
-            p.picks.clear();
-            p.drawn.clear();
-            p.params.part_pick = None;
-        }
+        // the picks are the left eye's, whose picture the pointer is on
+        // (`split_eye_packet` leaves them out of the right eye's)
         packet.capture = None;
         packet.histogram = None;
         packet.thumbnail = None;
@@ -14599,8 +14619,14 @@ impl Backend {
                 &self.surface,
                 [&world.eyes[0], &world.eyes[1]],
                 world.layout,
+                pointer.as_ref(),
             )
         };
+        // what the window's renderer held is answered now, with nothing:
+        // it draws no frame for as long as the eyes do
+        self.give_up_picks();
+        first.picks.append(&mut self.depth_pick.take_click_answers());
+        first.drawn.append(&mut self.drawn_pick.take_answers());
         first.stats.presented = outcome == crate::sbs_present::PresentOutcome::Presented;
         first.sbs_wants_ui_replay = ask;
         if outcome == crate::sbs_present::PresentOutcome::Reconfigure {

@@ -4,6 +4,7 @@
 //! `stereo_view`.
 use crate::stereo_view::EyeView;
 use glam::{Mat4, Vec3};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SbsParams {
@@ -73,6 +74,57 @@ pub fn eye_layout(window: [u32; 2]) -> Option<EyeLayout> {
         left_x: 0,
         right_x: half,
     })
+}
+
+/// A window x in the eye picture it falls in: the right half maps onto the
+/// left one, so that the pointer works through the left eye wherever it is.
+/// Crossing the seam jumps from one edge of the eye to the other, which only
+/// happens on leaving one eye's picture for the other's.
+pub fn remap_cursor_x(x: f64, layout: EyeLayout) -> f64 {
+    let right = f64::from(layout.right_x);
+    if x >= right { x - right } else { x }
+}
+
+/// The pointer drawn into both eyes' pictures in place of the system
+/// cursor, which the glasses would show in one eye only.
+#[derive(Debug, Clone)]
+pub struct SbsPointer {
+    /// The cursor's tip, in the left eye's pixels.
+    pub pos: [f32; 2],
+    /// Over the interface: drawn at the screen's depth.
+    pub over_ui: bool,
+    pub image: Arc<egui::ColorImage>,
+    /// The tip within the image, in pixels.
+    pub hotspot: [f32; 2],
+    /// Changes with the image.
+    pub image_id: u64,
+}
+
+/// The pointer's image placed in each eye's picture: its top left corner,
+/// in eye pixels.
+#[derive(Debug, Clone)]
+pub(crate) struct SbsPointerDraw {
+    pub left: [f32; 2],
+    pub right: [f32; 2],
+    pub image: Arc<egui::ColorImage>,
+    pub image_id: u64,
+}
+
+/// The pointer in both eyes: in the right eye where the point under it is,
+/// at the depth of the world under the cursor (`hover_depth_m`, from the
+/// camera); over the interface or the sky, at the screen's depth.
+pub(crate) fn pointer_draw(p: &SbsPointer, hover_depth_m: Option<f32>, params: SbsParams, focal_px: f32, near: f32) -> SbsPointerDraw {
+    let left = [p.pos[0] - p.hotspot[0], p.pos[1] - p.hotspot[1]];
+    let disparity = match hover_depth_m {
+        Some(depth) if !p.over_ui => eye_shift_px(1, depth, near, params, focal_px) - eye_shift_px(0, depth, near, params, focal_px),
+        _ => 0.0,
+    };
+    SbsPointerDraw {
+        left,
+        right: [left[0] + disparity, left[1]],
+        image: p.image.clone(),
+        image_id: p.image_id,
+    }
 }
 
 #[cfg(test)]
@@ -189,5 +241,61 @@ mod tests {
         assert_eq!(odd.right_x, 1920);
         assert_eq!(eye_layout([1, 1]), None);
         assert_eq!(eye_layout([3840, 0]), None);
+    }
+
+    #[test]
+    fn right_half_pointer_maps_like_left_half() {
+        let layout = eye_layout([3840, 1080]).expect("two eyes");
+        assert_eq!(remap_cursor_x(2020.0, layout), 100.0);
+        assert_eq!(remap_cursor_x(100.0, layout), 100.0);
+        let odd = eye_layout([3841, 1080]).expect("an odd window has two eyes");
+        assert_eq!(remap_cursor_x(2020.0, odd), 100.0);
+        assert_eq!(remap_cursor_x(1919.0, odd), 1919.0);
+    }
+
+    /// The seam is a jump from the left eye's right edge to its left edge:
+    /// the pointer only crosses it by leaving one eye's picture for the
+    /// other's, and stays continuous on either side of it.
+    #[test]
+    fn drag_across_the_seam_stays_continuous() {
+        let layout = eye_layout([3840, 1080]).expect("two eyes");
+        assert_eq!(remap_cursor_x(1919.5, layout), 1919.5);
+        assert_eq!(remap_cursor_x(1920.5, layout), 0.5);
+        let steps: Vec<f64> = (0..8).map(|i| remap_cursor_x(1920.5 + f64::from(i) * 10.0, layout)).collect();
+        assert!(steps.windows(2).all(|w| (w[1] - w[0] - 10.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn pointer_right_eye_offset_follows_hover_depth() {
+        let p = params();
+        let focal = focal_px(proj(), WIDTH);
+        let pointer = SbsPointer {
+            pos: [500.0, 300.0],
+            over_ui: false,
+            image: Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::WHITE)),
+            hotspot: [1.0, 2.0],
+            image_id: 7,
+        };
+        let offset = |depth: Option<f32>, over_ui: bool| {
+            let pointer = SbsPointer {
+                over_ui,
+                ..pointer.clone()
+            };
+            let d = pointer_draw(&pointer, depth, p, focal, NEAR);
+            assert_eq!(d.left, [499.0, 298.0]);
+            assert_eq!(d.right[1], d.left[1]);
+            assert_eq!(d.image_id, 7);
+            d.right[0] - d.left[0]
+        };
+        assert!(offset(Some(p.convergence_m), false).abs() < 1e-3);
+        // nearer than the convergence: crossed, the right eye's to the left
+        assert!(offset(Some(1.0), false) < -1.0);
+        assert!(offset(Some(50.0), false) > 1.0);
+        let z = 1.0;
+        let expected = eye_shift_px(1, z, NEAR, p, focal) - eye_shift_px(0, z, NEAR, p, focal);
+        assert!((offset(Some(z), false) - expected).abs() < 1e-4);
+        // over the interface or the sky: at the screen
+        assert_eq!(offset(Some(1.0), true), 0.0);
+        assert_eq!(offset(None, false), 0.0);
     }
 }

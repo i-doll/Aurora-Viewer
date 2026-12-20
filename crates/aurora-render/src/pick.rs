@@ -96,6 +96,8 @@ struct Slot {
     pending: Option<PickPixel>,
     /// Copied this frame: to map once submitted.
     encoded: bool,
+    /// Given up (`DepthPick::give_up`): its answer is dropped.
+    dropped: bool,
 }
 
 /// A click's own parameters, output and readback: several clicks can be
@@ -107,6 +109,8 @@ struct ClickSlot {
     state: Arc<AtomicU8>,
     /// The request copied into this slot, until its answer is read.
     pending: Option<(u64, PickPixel)>,
+    /// Answered already (`DepthPick::give_up`): its readback is dropped.
+    dropped: bool,
 }
 
 /// A click whose depth is asked: its ticket and its pixel.
@@ -205,6 +209,7 @@ impl DepthPick {
                 state: Arc::new(AtomicU8::new(IDLE)),
                 pending: None,
                 encoded: false,
+                dropped: false,
             })
             .collect();
         let clicks = (0..CLICK_SLOTS)
@@ -217,6 +222,7 @@ impl DepthPick {
                 ),
                 state: Arc::new(AtomicU8::new(IDLE)),
                 pending: None,
+                dropped: false,
             })
             .collect();
         DepthPick {
@@ -249,6 +255,28 @@ impl DepthPick {
         self.latest = None;
     }
 
+    /// Every click held answered with nothing now, and the hover forgotten:
+    /// the readbacks still on their way are dropped when they land.
+    pub fn give_up(&mut self) {
+        self.scene_changed();
+        self.request = None;
+        for s in &mut self.slots {
+            s.dropped |= s.pending.is_some();
+        }
+        for s in &mut self.clicks {
+            if let Some((ticket, _)) = s.pending
+                && !std::mem::replace(&mut s.dropped, true)
+            {
+                self.click_answers.push((ticket, None));
+            }
+        }
+    }
+
+    /// Answers another renderer gave for clicks asked of this one.
+    pub fn add_click_answers(&mut self, mut answers: Vec<ClickAnswer>) {
+        self.click_answers.append(&mut answers);
+    }
+
     /// The last hover answer (None for the sky or not yet known).
     pub fn latest(&self) -> Option<Vec3> {
         self.latest
@@ -262,7 +290,8 @@ impl DepthPick {
             };
             match s.state.load(Ordering::Acquire) {
                 MAPPED => {
-                    if let Ok(view) = s.buffer.get_mapped_range(..)
+                    if !s.dropped
+                        && let Ok(view) = s.buffer.get_mapped_range(..)
                         && let Some(b) = view.get(..4)
                     {
                         self.latest = px.world(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
@@ -274,6 +303,7 @@ impl DepthPick {
             }
             s.state.store(IDLE, Ordering::Release);
             s.pending = None;
+            s.dropped = false;
         }
     }
 
@@ -450,7 +480,9 @@ impl DepthPick {
             };
             s.state.store(IDLE, Ordering::Release);
             s.pending = None;
-            self.click_answers.push((id, answer));
+            if !std::mem::take(&mut s.dropped) {
+                self.click_answers.push((id, answer));
+            }
         }
     }
 

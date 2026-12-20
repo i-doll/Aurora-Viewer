@@ -730,6 +730,8 @@ pub struct App {
     sbs_saved: bool,
     /// The toolbar button or the World menu row pressed.
     sbs_toggle: Option<bool>,
+    /// The cursor's picture as the mode draws it into both eyes.
+    sbs_picture: sbs_mode::PointerPicture,
     vr_world_since: Option<Instant>,
     input: MoveInput,
     joystick: joystick::State,
@@ -2526,6 +2528,7 @@ impl App {
             sbs,
             sbs_saved,
             sbs_toggle: None,
+            sbs_picture: Default::default(),
             vr_world_since: None,
             input: MoveInput::default(),
             joystick: Default::default(),
@@ -12170,7 +12173,7 @@ impl App {
         self.update_blender_live(&mut gfx.renderer);
         self.update_fit_clip();
         let t_up = Instant::now();
-        let (window_w, window_h) = gfx.renderer.size();
+        let (window_w, window_h) = gfx.renderer.surface_size();
         let [w, h] = sbs_mode::eye_size([window_w, window_h], self.sbs.active());
         // a photo drawn at its own size this frame: its proportions, the
         // part of it this frame draws, the height its details are chosen for
@@ -12933,14 +12936,13 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = crate::build::geom::Cam::for_world(
+            self.build.cam = self.pointer_cam(
                 render_eye,
                 studio_view.map_or(self.camera.target, |v| v.target),
                 view,
                 proj,
                 render_fov,
                 [w as f32, h as f32],
-                self.egui_ctx.pixels_per_point(),
             );
             if self.build.tool == crate::build::Tool::Edit
                 && self.build.hud_selected(&self.world)
@@ -12958,14 +12960,13 @@ impl App {
                 };
             let panned = self.camera.pan_edit(pan, &mut self.world.agent, &self.settings.camera);
             if panned {
-                self.build.cam = crate::build::geom::Cam::for_world(
+                self.build.cam = self.pointer_cam(
                     self.camera.position,
                     self.camera.target,
                     self.camera.view(),
                     self.camera.proj(aspect),
                     self.camera.fov_y,
                     [w as f32, h as f32],
-                    self.egui_ctx.pixels_per_point(),
                 );
             }
             let over_ui = self.ui_takes_pointer();
@@ -13128,14 +13129,13 @@ impl App {
                     cull.planes = [glam::Vec4::W; 6];
                 }
                 self.scene.fov_y = self.camera.fov_y;
-                self.build.cam = crate::build::geom::Cam::for_world(
+                self.build.cam = self.pointer_cam(
                     self.camera.position,
                     self.camera.target,
                     view,
                     proj,
                     self.camera.fov_y,
                     [w as f32, h as f32],
-                    self.egui_ctx.pixels_per_point(),
                 );
             }
             // Only the offscreen photo sees this pose. Input, build picking
@@ -14087,6 +14087,8 @@ impl App {
                 .filter(|_| self.snapshots.capturing.is_none())
                 .filter(|_| self.cursor_pos.0 >= 0.0 && self.cursor_pos.1 >= 0.0)
                 .map(|_| [self.cursor_pos.0 as u32, self.cursor_pos.1 as u32]),
+            // (set with the frame's cursor, below)
+            sbs_pointer: None,
             // softer than a selection: the alpha scales the halo, its dark
             // edge and the tint inside (PART_TINT)
             part_color: {
@@ -15114,6 +15116,13 @@ impl App {
                 full.platform_output.cursor_image.is_some(),
                 self.plate_hover,
             );
+        }
+        // the glasses would show the system cursor in one eye only: it stays
+        // hidden, and the eyes draw the pointer into both pictures
+        if self.sbs.active() {
+            fp.sbs_pointer = self.sbs_pointer(&ctx, &full.platform_output);
+            full.platform_output.cursor_icon = egui::CursorIcon::None;
+            full.platform_output.cursor_image = None;
         }
         // a picture is sent from `cursor_shown`, once: egui-winit would send
         // it again at every frame (cursors.rs)
@@ -28002,6 +28011,8 @@ impl ApplicationHandler for App {
             outside::Went::Outside => return,
             outside::Went::On => true,
         };
+        // the right eye's half of the window points where the left's does
+        let event = self.sbs_cursor_event(event, from_outside);
         // before the windows and the world: both see the same button
         let event = self.read_command_click(event);
         self.typing_pointer.window_event(&event);

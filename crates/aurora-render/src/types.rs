@@ -2728,6 +2728,9 @@ pub struct FrameParams {
     /// The pixel whose visible part of `part_faces` to read back
     /// (part_pick.rs): the cursor while Ctrl hovers the subject.
     pub part_pick: Option<[u32; 2]>,
+    /// The pointer the side-by-side glasses mode draws into both eyes (the
+    /// system cursor is hidden); None: none drawn.
+    pub sbs_pointer: Option<crate::sbs::SbsPointer>,
     pub view: Mat4,
     /// VR pivot policy; ignored by the desktop renderer.
     pub vr_rig: crate::stereo_view::RigMode,

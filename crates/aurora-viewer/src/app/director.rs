@@ -690,9 +690,15 @@ impl App {
         }
         let hide = self.director.d.playing() && self.director.d.hide_pointer && !self.exit_prompt.open;
         if hide != self.director.pointer_hidden {
-            window.set_cursor_visible(!hide);
+            // (the side-by-side mode keeps the system cursor hidden)
+            window.set_cursor_visible(!hide && !self.sbs.active());
             self.director.pointer_hidden = hide;
         }
+    }
+
+    /// A playback hides the pointer.
+    pub(super) fn director_pointer_hidden(&self) -> bool {
+        self.director.pointer_hidden
     }
 
     /// Escape ends a playback or a scrub, or the choosing in the scene the

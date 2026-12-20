@@ -121,20 +121,17 @@ impl App {
             self.camera.mouselook(),
             self.world.agent.is_sitting(),
         );
-        let cursor = (mode == Mode::Cursor)
-            .then(|| self.gfx.as_ref().map(|g| g.window.inner_size()))
-            .flatten()
-            .map(|size| {
-                let (w, h) = (size.width as i32, size.height as i32);
-                Cursor {
-                    x: (self.cursor_pos.0 as i32).clamp(0, w),
-                    y: (self.cursor_pos.1 as i32).clamp(0, h),
-                    width: w,
-                    height: h,
-                    left: self.left_down,
-                    right: self.right_drag,
-                }
-            });
+        let cursor = (mode == Mode::Cursor).then(|| self.view_area()).flatten().map(|[w, h]| {
+            let (w, h) = (w as i32, h as i32);
+            Cursor {
+                x: (self.cursor_pos.0 as i32).clamp(0, w),
+                y: (self.cursor_pos.1 as i32).clamp(0, h),
+                width: w,
+                height: h,
+                left: self.left_down,
+                right: self.right_drag,
+            }
+        });
         let frame = Frame {
             now,
             mode,
@@ -438,13 +435,16 @@ impl App {
         if a.mouse_dx == 0.0 && a.mouse_dy == 0.0 {
             return;
         }
+        let Some([w, h]) = self.view_area() else { return };
         let Some(g) = &self.gfx else { return };
-        let size = g.window.inner_size();
+        // (in the side-by-side mode, short of the right eye's picture, which
+        // would bring it back at the left edge)
+        let right = if self.sbs.active() { w.saturating_sub(1) } else { w };
         // round(DX · 1200 · dt); +DY is up on the stick, down on the screen
         let dx = (a.mouse_dx * CURSOR_SPEED * dt).round();
         let dy = (a.mouse_dy * CURSOR_SPEED * dt).round();
-        let x = (self.cursor_pos.0 + dx).clamp(0.0, size.width as f32);
-        let y = (self.cursor_pos.1 + dy).clamp(0.0, size.height as f32);
+        let x = (self.cursor_pos.0 + dx).clamp(0.0, right as f32);
+        let y = (self.cursor_pos.1 + dy).clamp(0.0, h as f32);
         if (x, y) != self.cursor_pos {
             let _ = g
                 .window
@@ -667,8 +667,14 @@ impl App {
         if hidden != h.hidden {
             h.hidden = hidden;
             if let Some(g) = &self.gfx {
-                g.window.set_cursor_visible(!hidden);
+                // (the side-by-side mode keeps the system cursor hidden)
+                g.window.set_cursor_visible(!hidden && !self.sbs.active());
             }
         }
+    }
+
+    /// The flycam hides the cursor.
+    pub(super) fn game_control_cursor_hidden(&self) -> bool {
+        self.game_control.hide.hidden
     }
 }
