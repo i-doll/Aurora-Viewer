@@ -166,6 +166,8 @@ pub enum BarAction {
     Photo360,
     /// The toolbar's Gaming mode, on or off (app/gaming_mode.rs).
     ToggleGamingMode,
+    /// The side-by-side glasses mode, on or off (app/sbs_mode.rs).
+    ToggleSbs,
     /// Our profile on its Picks tab, or closed when Picks is shown
     /// (Avatar.TogglePicks, llviewermenu.cpp).
     MyPicks,
@@ -533,6 +535,7 @@ pub struct MenuToggles {
     pub water_walk: bool,
     pub chat_bar: bool,
     pub gaming_mode: bool,
+    pub sbs_3d: bool,
     pub photo_roll_empty: bool,
 }
 
@@ -3222,6 +3225,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "avatar_align" => toggle(super::avatar_align::window(panels.avatar_align_mini), &mut panels.avatar_align),
         "face_nearest_avatar" => return BarAction::FaceNearestAvatar,
         "gaming_mode" => return BarAction::ToggleGamingMode,
+        "sbs_3d" => return BarAction::ToggleSbs,
         _ => {}
     }
     BarAction::None
