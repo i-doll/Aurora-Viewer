@@ -110,6 +110,7 @@ impl App {
             .engine
             .update_controllers(&self.joystick.snapshot.devices, &self.settings.game_control, focused);
         self.game_control_preferences();
+        let view_area = self.view_area();
         let gc = &mut self.game_control;
         if let Some(fps) = self.world.sim_fps {
             gc.engine.set_server_fps(fps);
@@ -121,7 +122,7 @@ impl App {
             self.camera.mouselook(),
             self.world.agent.is_sitting(),
         );
-        let cursor = (mode == Mode::Cursor).then(|| self.view_area()).flatten().map(|[w, h]| {
+        let cursor = view_area.filter(|_| mode == Mode::Cursor).map(|[w, h]| {
             let (w, h) = (w as i32, h as i32);
             Cursor {
                 x: (self.cursor_pos.0 as i32).clamp(0, w),

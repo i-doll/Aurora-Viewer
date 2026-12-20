@@ -3475,8 +3475,8 @@ mod tests {
     #[test]
     fn left_eye_ray_hits_an_off_centre_object() {
         let size = (1920, 1080);
-        let proj = Mat4::perspective_infinite_reverse_rh(60f32.to_radians(), 1920.0 / 1080.0, 0.1);
-        let view = Mat4::look_at_rh(Vec3::new(10.0, 20.0, 30.0), Vec3::new(15.0, 25.0, 31.0), Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(60f32.to_radians(), 1920.0 / 1080.0, 0.1);
+        let view = glam::camera::rh::view::look_at_mat4(Vec3::new(10.0, 20.0, 30.0), Vec3::new(15.0, 25.0, 31.0), Vec3::Z);
         let sbs = Some(crate::sbs::SbsParams {
             separation_m: 0.064,
             convergence_m: 3.0,
