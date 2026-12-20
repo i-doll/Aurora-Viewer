@@ -31,8 +31,8 @@ Preferences › VR has two settings:
 
 Menus, name tags and the pointer sit at their depth in both eyes. Snapshots are
 flat; screen grabs and live recordings show both eyes. The second camera is
-drawn in both eyes. Name tags that are hidden behind objects are shifted in
-depth; `AURORA_LABEL_OCCLUSION=0` removes that shift.
+drawn in both eyes. With `AURORA_LABEL_OCCLUSION=0`, name tags and other world
+labels are drawn over the scene and stay at the depth of the screen.
 
 VR View and this mode switch each other off. If the mode cannot start, it turns
 itself off for the session and an alert says so. `AURORA_SBS=1` starts it for
@@ -42,7 +42,9 @@ Limits:
 
 - There is no head tracking: the view does not follow your head.
 - Editing handles are drawn at one depth in both eyes.
-- Dragging across the middle of the screen jumps from one eye to the other.
+- Moving the pointer across the middle of the screen takes it to the other edge
+  of the picture. A drag carries on past the middle until you let go.
+- Ray-traced shadows are replaced by regular shadows while the mode is on.
 
 ## Platform status
 
