@@ -77,6 +77,9 @@ impl Preferences {
 
 pub struct Cursors {
     pointer: Option<egui::CustomCursorImage>,
+    /// The arrow drawn in place of the system one where no system cursor can
+    /// show (side-by-side 3D), at the pointer size.
+    drawn_arrow: Option<egui::CustomCursorImage>,
     preferences: Preferences,
     touch: Option<egui::CustomCursorImage>,
     sit: Option<egui::CustomCursorImage>,
@@ -112,6 +115,7 @@ impl Cursors {
         }
         Self {
             pointer: pointer_image(palette, preferences),
+            drawn_arrow: drawn_arrow(palette, preferences),
             preferences: preferences.clone(),
             // the fingertip is the hotspot, like the system hand
             touch: touch_image(palette, preferences),
@@ -143,12 +147,17 @@ impl Cursors {
             return;
         }
         self.pointer = pointer_image(palette, preferences);
+        self.drawn_arrow = drawn_arrow(palette, preferences);
         self.touch = touch_image(palette, preferences);
         self.preferences.clone_from(preferences);
     }
     /// The normal arrow used by the platform when no special action cursor applies.
     pub fn pointer(&self) -> Option<egui::CustomCursorImage> {
         self.pointer.clone()
+    }
+    /// The pointer as a picture even when the look is the system's.
+    pub fn drawn_pointer(&self) -> Option<egui::CustomCursorImage> {
+        self.pointer.clone().or_else(|| self.drawn_arrow.clone())
     }
     /// Windows maps the system Grabbing icon to arrows, so use the Tabler
     /// grasping hand with a contrasting native-cursor outline.
@@ -311,6 +320,19 @@ fn pointer_image(palette: &crate::theme::Palette, preferences: &Preferences) -> 
         PointerLook::System => return None,
     };
     Some(finish(&pixmap, hotspot))
+}
+
+fn drawn_arrow(palette: &crate::theme::Palette, preferences: &Preferences) -> Option<egui::CustomCursorImage> {
+    if preferences.look != PointerLook::System {
+        return None;
+    }
+    pointer_image(
+        palette,
+        &Preferences {
+            look: PointerLook::Arrow,
+            ..preferences.clone()
+        },
+    )
 }
 
 fn touch_image(palette: &crate::theme::Palette, preferences: &Preferences) -> Option<egui::CustomCursorImage> {
@@ -666,6 +688,26 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_system_look_still_has_a_drawn_pointer() {
+        let palette = crate::theme::Theme::default().palette();
+        let cursors = Cursors::with_palette(&palette);
+        assert!(cursors.pointer().is_none());
+        let drawn = cursors.drawn_pointer().unwrap();
+        assert_eq!(drawn.size, [32, 32]);
+        let ring = Cursors::with_preferences(
+            &palette,
+            &Preferences {
+                look: PointerLook::Ring,
+                ..Preferences::default()
+            },
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &ring.pointer().unwrap().rgba,
+            &ring.drawn_pointer().unwrap().rgba
+        ));
     }
 
     #[test]
