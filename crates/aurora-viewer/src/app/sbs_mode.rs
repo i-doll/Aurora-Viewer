@@ -61,6 +61,13 @@ impl SbsMode {
         self.on
     }
 
+    /// The renderer could not start the mode: it leaves for this session,
+    /// the saved switch untouched. True when it was on.
+    pub(crate) fn failed(&mut self) -> bool {
+        self.pending_on = false;
+        std::mem::take(&mut self.on)
+    }
+
     /// On, or waiting for VR View to stop.
     pub(crate) fn wanted(&self) -> bool {
         self.on || self.pending_on
@@ -123,6 +130,45 @@ pub(crate) fn pointer_camera(eye: Vec3, view: Mat4, proj: Mat4, sbs: Option<auro
         }
         None => (eye, view, proj),
     }
+}
+
+/// How far the left eye moves what the interface laid out for the centre
+/// camera at a distance: the shift `aurora_render::label_depth` gives a
+/// name tag in that eye's picture.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LeftEyeShift {
+    centre_view_proj: Mat4,
+    params: aurora_render::sbs::SbsParams,
+    focal_px: f32,
+    near: f32,
+}
+
+impl LeftEyeShift {
+    /// For a frame of the centre camera `view` and `proj`, drawn `eye_width`
+    /// pixels wide per eye.
+    pub(crate) fn new(view: Mat4, proj: Mat4, near: f32, params: aurora_render::sbs::SbsParams, eye_width: u32) -> Self {
+        Self {
+            centre_view_proj: proj * view,
+            params,
+            focal_px: aurora_render::sbs::focal_px(proj, eye_width as f32),
+            near,
+        }
+    }
+}
+
+/// Where the left eye draws an interface `rect` (in points) marked at the
+/// world point `at`: moved by that eye's shift at its distance. Unchanged
+/// outside the mode, and for a mark behind the camera.
+pub(crate) fn left_eye_rect(rect: egui::Rect, at: Vec3, shift: Option<&LeftEyeShift>, pixels_per_point: f32) -> egui::Rect {
+    let Some(s) = shift else {
+        return rect;
+    };
+    let distance = (s.centre_view_proj * at.extend(1.0)).w;
+    if distance <= 1e-6 {
+        return rect;
+    }
+    let px = aurora_render::sbs::eye_shift_px(0, distance, s.near, s.params, s.focal_px);
+    rect.translate(egui::vec2(px / pixels_per_point.max(0.1), 0.0))
 }
 
 /// The cursor's picture as the eyes draw it, converted once per picture.
@@ -236,6 +282,16 @@ impl App {
             renderer.set_vr_enabled(false);
         }
         self.sbs.tick(vr);
+        // (taken every frame: a failure reported after the mode left is no news)
+        if renderer.take_sbs_failed() && self.sbs.failed() {
+            log::warn!("side by side: the eye renderers could not be made, the mode leaves for this session");
+            self.world.notifications.push(
+                crate::world::notifications::Kind::Alert,
+                aurora_i18n::tr!("sbs-failed"),
+                String::new(),
+                crate::world::notifications::Data::None,
+            );
+        }
         if self.sbs.active() != was {
             renderer.apply_settings(self.photo_render_settings());
         }
@@ -304,6 +360,53 @@ mod tests {
             assert!(mode.active());
             assert_eq!(eye_size(window, mode.active()), [1920, 1080]);
         }
+    }
+
+    #[test]
+    fn a_name_tag_is_found_where_the_left_eye_draws_it() {
+        let proj = Mat4::perspective_infinite_reverse_rh(1.0, 1920.0 / 1080.0, 0.1);
+        let view = Mat4::look_at_rh(Vec3::ZERO, Vec3::X, Vec3::Z);
+        let params = aurora_render::sbs::SbsParams {
+            separation_m: 0.064,
+            convergence_m: 3.0,
+        };
+        let shift = LeftEyeShift::new(view, proj, 0.1, params, 1920);
+        let ppp = 1.5;
+        let near_tag = egui::Rect::from_center_size(egui::pos2(640.0, 360.0), egui::vec2(10.0, 8.0));
+        let at = Vec3::new(1.0, 0.0, 0.0);
+        let drawn = left_eye_rect(near_tag, at, Some(&shift), ppp);
+        let moved = drawn.center().x - near_tag.center().x;
+        let expected = aurora_render::sbs::eye_shift_px(0, 1.0, 0.1, params, aurora_render::sbs::focal_px(proj, 1920.0)) / ppp;
+        assert!((moved - expected).abs() < 1e-3);
+        // nearer than the screen distance: the left eye draws it to the right,
+        // by more than half its width
+        assert!(moved > near_tag.width() / 2.0);
+        assert!(drawn.contains(drawn.center()));
+        assert!(!drawn.contains(near_tag.center()));
+        // at the screen distance it stays; outside the mode it never moves
+        let at_screen = left_eye_rect(near_tag, Vec3::new(3.0, 0.0, 0.0), Some(&shift), ppp);
+        assert!((at_screen.center().x - near_tag.center().x).abs() < 1e-3);
+        assert_eq!(left_eye_rect(near_tag, at, None, ppp), near_tag);
+        // behind the camera: left alone
+        assert_eq!(left_eye_rect(near_tag, Vec3::new(-1.0, 0.0, 0.0), Some(&shift), ppp), near_tag);
+    }
+
+    #[test]
+    fn a_failed_start_leaves_for_the_session_only() {
+        let mut mode = SbsMode::from_startup(true, false);
+        assert!(mode.failed());
+        assert!(!mode.active() && !mode.wanted());
+        assert_eq!(eye_size([3840, 1080], mode.active()), [3840, 1080]);
+        // nothing to leave a second time
+        assert!(!mode.failed());
+        // asked again (the toolbar, Preferences): it tries again
+        assert_eq!(mode.request(true, VrState::Off), SbsRequest::Apply);
+        assert!(mode.active());
+        // waiting for VR View to stop: given up as well
+        let mut waiting = SbsMode::default();
+        assert_eq!(waiting.request(true, VrState::Active), SbsRequest::StopVrFirst);
+        assert!(!waiting.failed());
+        assert!(!waiting.wanted());
     }
 
     #[test]

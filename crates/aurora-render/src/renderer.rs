@@ -16757,6 +16757,7 @@ impl Backend {
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
             sbs_wants_ui_replay: false,
+            sbs_failed: false,
             spent,
         }
     }
