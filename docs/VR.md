@@ -7,6 +7,43 @@ controllers and in-headset menus are not implemented. No viewer UI, nameplates,
 worn HUDs, selection outlines or editing overlays appear in the headset.
 The desktop remains a left-eye mirror with an exit instruction.
 
+## Side-by-side 3D glasses
+
+XR display glasses can show the viewer in 3D without a headset runtime. The
+viewer draws a left and a right eye next to each other, and the glasses split
+them.
+
+1. Switch the glasses to their 3D (side-by-side) mode, so they show up as a
+   3840×1080 screen.
+2. Put the viewer window fullscreen on that screen.
+3. Set the desktop scale of that screen to 1 (in niri, `scale 1` for that
+   output). Any other scale makes the two halves the wrong size.
+4. Turn on **3D glasses (side by side)** in the toolbar or the World menu, or
+   in Preferences › VR.
+
+Preferences › VR has two settings:
+
+- **Eye separation** (50–80 mm, default 64): the distance between your eyes. Lower it
+  if the 3D feels strained, raise it for a stronger effect.
+- **Screen distance** (0.5–20 m, default 3): things at this distance appear at
+  the depth of the menus. Things closer pop out of the screen, things farther
+  sit behind it.
+
+Menus, name tags and the pointer sit at their depth in both eyes. Snapshots are
+flat; screen grabs and live recordings show both eyes. The second camera is
+drawn in both eyes. Name tags that are hidden behind objects are shifted in
+depth; `AURORA_LABEL_OCCLUSION=0` removes that shift.
+
+VR View and this mode switch each other off. If the mode cannot start, it turns
+itself off for the session and an alert says so. `AURORA_SBS=1` starts it for
+one run (see [TESTING.md](TESTING.md)).
+
+Limits:
+
+- There is no head tracking: the view does not follow your head.
+- Editing handles are drawn at one depth in both eyes.
+- Dragging across the middle of the screen jumps from one eye to the other.
+
 ## Platform status
 
 | Platform | Graphics binding | Build/automated evidence | Human headset evidence |
