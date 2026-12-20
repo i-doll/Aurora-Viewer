@@ -12905,13 +12905,14 @@ impl App {
                 },
             );
             self.frame_profile.lap(Lap::Complexity);
-            let hud_size = gfx.window.inner_size();
-            self.world.hud_area = self.hud_area([hud_size.width, hud_size.height]);
+            let window_size = gfx.window.inner_size();
+            let hud_size = sbs_mode::eye_size([window_size.width, window_size.height], self.sbs.active());
+            self.world.hud_area = self.hud_area(hud_size);
             self.world.hud_aspect = match (self.snapshots.capturing, self.world.hud_area) {
                 // the HUD laid out for the photo's proportions
                 (Some(spec), _) => spec.width as f32 / spec.height.max(1) as f32,
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
-                (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
+                (None, None) => hud_size[0] as f32 / hud_size[1].max(1) as f32,
             };
             if self.build.hud_selected(&self.world) && !self.huds_shown() {
                 self.build.deselect_all(&self.world);
@@ -12922,7 +12923,7 @@ impl App {
                 .scene
                 .lists
                 .hud_view
-                .map(|view| self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x));
+                .map(|view| self.world.hud_view(hud_size, view.min_x, view.max_x));
             self.update_hud_drag(drag_view);
             if let Some(view) = drag_view {
                 self.keep_scaled_huds_accessible(view);
@@ -13436,10 +13437,9 @@ impl App {
             // still needs (and while it is paused: the tab is still shown)
             self.build.mesh_physics.apply(&mut self.scene.meshes);
             let huds_shown = self.huds_shown();
-            self.scene
-                .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
-                    gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
-                });
+            self.scene.build_huds(&self.world, hud_size, huds_shown, |id| {
+                gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
+            });
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);
