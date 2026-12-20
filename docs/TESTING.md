@@ -5423,7 +5423,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_TRAIL_FULL=1\|alt` | The footprints' map drawn afresh whenever its prints change, as before #6118 (`alt`: ten seconds each way) |
 | `AURORA_RT_SNOW=0\|alt` | The lying snow left off what the traced reflections and bounced light hit, as before (`alt`: ten seconds each way) |
 | `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
-| `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
+| `AURORA_DEMO_SNOW_ROOF=1\|edge` | Four canopies in the snow, or a close view of a canopy over a raised platform |
 | `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
@@ -5578,6 +5578,13 @@ both open states and the selection count. Capture at frame 620.
   under it). The rain's shelter map holds what is seen from above: a face
   turned down is left out, unless it is two-sided or has alpha (masked or
   blended).
+  `AURORA_DEMO_SNOW_ROOF=edge` with `AURORA_SNOW=0.7`,
+  `AURORA_SNOW_LYING=1`, `AURORA_SNOW_DEEP=1`, `AURORA_SHADOWS=3`
+  and `AURORA_WEATHER_QUALITY=high` frames a translucent canopy projecting
+  beyond a raised platform. At frame 700, inspect the front of the platform
+  below the right edge of the canopy. The ground snow should end at the
+  platform without a spike climbing its face. Compare with
+  `AURORA_SNOW_DEEP=0` to see the supports.
   `AURORA_DEMO_SNOW_DRIFTS=1` (with `AURORA_SNOW`, `AURORA_SNOW_LYING` and
   `AURORA_SNOW_DEEP=1`) sets a pitched roof at 35° north of the arrival
   (its ridge 4 m up, its eaves 2.6 m, nothing under it) and a 3 m wall west

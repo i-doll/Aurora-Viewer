@@ -6902,7 +6902,12 @@ fn fs_snow_base(in: RainWetOut) -> @location(0) vec4<f32> {
             let far = max(1.0 - length(p) / 0.36, 0.0);
             let w = far * far * level[k];
             let is_mine = level[k] > 0.5 && abs(h[k] - seed) <= 0.1 + 0.9 * length(p - seed_at);
-            let is_theirs = pair && level[k] > 0.5 && !is_mine && abs(h[k] - other_z) < abs(h[k] - seed);
+            // A canopy, its platform and the ground can all fall in the
+            // same footprint. The third height can be closer to the second
+            // seed and still be on a different surface. Apply the same
+            // slope limit to both fits or the lower snow forms spikes.
+            let is_theirs = pair && level[k] > 0.5 && !is_mine && abs(h[k] - other_z) < abs(h[k] - seed)
+                && abs(h[k] - other_z) <= 0.1 + 0.9 * length(p - other_at);
             if (is_mine) { snow_fit_add(&mine, p, h[k], w + 1e-4); }
             if (is_theirs) { snow_fit_add(&theirs, p, h[k], w + 1e-4); }
             // (the next step up counts as it, or the edge moved in under it)
@@ -6992,7 +6997,12 @@ fn snow_base_at(xy: vec2<f32>) -> vec4<f32> {
             let to_hi = select(1e6, abs(own - ref_v.x), ref_v.x > -1e8);
             let to_lo = select(1e6, abs(own - ref_v.y), ref_v.y > -1e8);
             if (min(to_hi, to_lo) > 0.2) { continue; }
-            t = select(vec4<f32>(-1e9, own, -SNOW_BASE_NEAR, 1.0), vec4<f32>(own, -1e9, SNOW_BASE_NEAR, 1.0), to_hi < to_lo);
+            // A surface can be the top of a step and the floor under
+            // a canopy. Change the sign for its role in this pair, but
+            // keep its distance to the edge. Jumping to 30 cm here
+            // stretched the shoulder across a single cell.
+            let inset = max(abs(t.z), 1e-4);
+            t = select(vec4<f32>(-1e9, own, -inset, 1.0), vec4<f32>(own, -1e9, inset, 1.0), to_hi < to_lo);
         }
         if (t.x > -1e8) { hi += vec2<f32>(t.x, 1.0) * wk; }
         if (t.y > -1e8) { lo += vec2<f32>(t.y, 1.0) * wk; }
@@ -7109,7 +7119,11 @@ fn snow_triangle_judge(at: array<vec2<f32>, 3>, b: array<vec4<f32>, 3>, s: f32) 
             if (f.y > 0.5 && plane - f.x > tol && select((f.x < lo_ref - tol), (f.x > lo_ref + tol), edge)) { unsupported = true; break; }
         }
     }
-    let side = select(apart, min(apart, 0.5 * range), range > 0.15);
+    // Coarse cells can span a canopy, a ledge and the ground. Once
+    // an edge is known, a step too high to fill cannot belong to the
+    // same side, even when the cell is wide enough for a gentle slope.
+    let side_limit = min(apart, SNOW_FILL_STEP);
+    let side = select(apart, min(side_limit, 0.5 * range), range > 0.15);
     // and in under an upper surface, the lower one's snow, sloping down to
     // what it lies on: a wall hides it, under a roof it is the snow's end (a
     // sheet cut off at a cell's edge hung in the air there)
@@ -7120,7 +7134,7 @@ fn snow_triangle_judge(at: array<vec2<f32>, 3>, b: array<vec4<f32>, 3>, s: f32) 
     // (all on one ground: under a tree's leaves the lower surface is another
     // leaf here, the ground there, and its snow hung from them in streaks)
     for (var k = 1u; k < 3u; k++) {
-        under = under && abs(b[k].y - b[0].y) < apart;
+        under = under && abs(b[k].y - b[0].y) < side_limit;
     }
     let lower = (edge || !unsupported) && !(lone && range <= apart && bent < 0.06 + 0.2 * range);
     let upper = !unsupported && (edge || under);
