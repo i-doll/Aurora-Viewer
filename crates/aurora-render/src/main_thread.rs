@@ -358,6 +358,29 @@ impl AvatarWeather {
     }
 }
 
+/// A threaded draw can return statistics from before the latest ground
+/// reset. Keep the requested state until that packet is acknowledged.
+#[derive(Default)]
+struct GroundReset(Option<(u64, bool)>);
+
+impl GroundReset {
+    fn submit(&mut self, index: u64, clean: bool, fill: bool) {
+        if clean || fill {
+            self.0 = Some((index, fill));
+        }
+    }
+
+    fn complete(&mut self, index: u64) {
+        if self.0.is_some_and(|(sent, _)| index >= sent) {
+            self.0 = None;
+        }
+    }
+
+    fn ground(&self, wet: bool, snow: bool) -> (bool, bool) {
+        self.0.map_or((wet, snow), |(_, fill)| (false, fill))
+    }
+}
+
 /// Handles of the scene's buffers (reference counted: no GPU work).
 fn scene_gpu(
     records: &RecordStore,
@@ -1820,7 +1843,7 @@ impl Renderer {
 
     /// The last completed frame still had rainwater on the ground.
     pub fn wet_ground(&self) -> bool {
-        self.last_stats.wet_ground
+        self.ground_reset.ground(self.last_stats.wet_ground, self.last_stats.snow_lying).0
     }
 
     /// Keep the G-buffer while weather affects the ground (pipelines and
@@ -1888,7 +1911,7 @@ impl Renderer {
     /// finished. The app's footprints and snow work wait for it, or for snow
     /// falling.
     pub fn snow_lying(&self) -> bool {
-        self.last_stats.snow_lying
+        self.ground_reset.ground(self.last_stats.wet_ground, self.last_stats.snow_lying).1
     }
 
     /// The probe slots to place probes in: the `asked` ones the device fits,

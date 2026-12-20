@@ -242,6 +242,14 @@ fn density_and_shade(p: vec3f, w: vec4f, off: vec2f, full: bool) -> vec2f {
     return vec2f(saturate(remap(base, m * er, 1.0, 0.0, 1.0)), n.g);
 }
 
+// Light rays and upward sky taps often leave the cloud layer.
+// Reject them before fetching the weather map, using density's bounds.
+fn light_density(p: vec3f, off: vec2f) -> f32 {
+    let h = height_of(p);
+    if h <= u.layer.x || h >= top_km() { return 0.0; }
+    return density(p, weather_at(p, off), off, false);
+}
+
 fn density(p: vec3f, w: vec4f, off: vec2f, full: bool) -> f32 {
     return density_and_shade(p, w, off, full).x;
 }
@@ -345,7 +353,7 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
             for (var k = 0; k < 4; k++) {
                 let mid = 0.5 * (lo + hi);
                 let pm = dir * mid;
-                if density(pm, weather_at(pm, off), off, false) > 0.002 { hi = mid; } else { lo = mid; }
+                if light_density(pm, off) > 0.002 { hi = mid; } else { lo = mid; }
             }
             ds = min(ds, tt - hi + 0.5 * (hi - lo));
             tt = 0.5 * (hi + tt);
@@ -365,11 +373,11 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
             var lp = p;
             for (var j = 0u; j < lsteps; j++) {
                 lp += sun * ls;
-                od += density(lp, weather_at(lp, off), off, false) * ls;
+                od += light_density(lp, off) * ls;
                 ls *= 1.7;
             }
             let fp = lp + sun * 1.2;
-            od += density(fp, weather_at(fp, off), off, false);
+            od += light_density(fp, off);
             od *= SIGMA * u.drift.w;
             var s = 0.0;
             var a = 1.0;
@@ -384,14 +392,14 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
             }
             let powder = 1.0 - 0.6 * exp(-sigma * 0.15);
             let hf = saturate((height_of(p) - u.layer.x) / (top_km() - u.layer.x));
-            // The sky light reaches a point through the cloud above it: one
-            // tap straight up darkens the undersides and the cores.
+            // The sky light reaches a point through the cloud above it: three
+            // taps straight up darken the undersides and the cores.
             let up = normalize(p + vec3f(0.0, r_planet(), 0.0));
             let ap = p + up * 0.3;
             let bp = p + up * 0.6;
             let cp = p + up * 1.0;
-            let sky_od = (density(ap, weather_at(ap, off), off, false) * 0.3 + density(bp, weather_at(bp, off), off, false) * 0.4
-                + density(cp, weather_at(cp, off), off, false) * 0.4) * SIGMA * u.drift.w;
+            let sky_od = (light_density(ap, off) * 0.3 + light_density(bp, off) * 0.4
+                + light_density(cp, off) * 0.4) * SIGMA * u.drift.w;
             let sky_vis = mix(0.25, 1.0, exp(-sky_od * 0.012));
             let ls_rad = u.sun_col.rgb * SUN_GAIN * s * 4.0 * PI * powder + u.amb_col.rgb * AMB_GAIN * mix(0.5, 1.0, hf) * sky_vis;
             // A sheet is lit unevenly where it is thick or thin (the base

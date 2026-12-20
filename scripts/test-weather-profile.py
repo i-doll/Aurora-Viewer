@@ -32,6 +32,11 @@ class WeatherProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expected off"):
             self.read("main switch off at frame 360\nperf settings: weather_surfaces=on\n" + WARM + SAMPLE, "weather-off")
 
+    def test_transition_requires_fresh_applied_settings(self):
+        for prefix in ["", "perf settings: weather_surfaces=on\n"]:
+            with self.assertRaisesRegex(ValueError, "expected on"):
+                self.read(prefix + "Falling card off at frame 360\n" + WARM + SAMPLE, "falling-off")
+
     def test_pipeline_compilation_restarts_warmup(self):
         pending = WARM + SAMPLE + "compiling the pipelines for 1 sample(s)\n" + WARM
         with self.assertRaisesRegex(ValueError, "pipelines"):

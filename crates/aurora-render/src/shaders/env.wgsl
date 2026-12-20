@@ -5940,7 +5940,12 @@ fn with_snow(wet: vec4<f32>, snow: vec4<f32>) -> vec4<f32> {
 
 // Whether the wet pass's pixel is deep snow's (`deep_snow_over`): none
 // while no snow can lie.
-fn rain_deep_snow(world: vec3<f32>) -> f32 {
+fn rain_deep_snow(world: vec3<f32>, pixel: vec2<f32>) -> f32 {
+    // The prepass already drew solid snow here. Unmarked pixels still
+    // need the thin-cover and footprint tests in deep_snow_over.
+    if ((u32(frame.snow_cover.z + 0.5) & 16u) != 0u && textureLoad(snow_mask, vec2<i32>(pixel), 0).r > 0.5) {
+        return 1.0;
+    }
     if (!snow_about()) { return 0.0; }
     return deep_snow_over(world);
 }
@@ -7787,9 +7792,28 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
         vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u),
         vec2<u32>(0u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u));
     let quad = vertex / 6u;
-    let level = min(quad / (n * n), levels - 1u);
-    let local = quad % (n * n);
-    let cell_ij = vec2<u32>(local % n, local / n);
+    let square = n * n;
+    let ring = square * 3u / 4u;
+    let level = select(0u, 1u + (quad - square) / ring, quad >= square);
+    let q = snow_square(level, n, levels);
+    var cell_ij = vec2<u32>(quad % n, quad / n);
+    if (level > 0u) {
+        // Row-major traversal around the finer square. Its snapped centre
+        // can be one coarse cell ahead on either axis (snow_cell_skipped).
+        let hole = vec2<u32>(floor(q.me / q.s) - q.origin) - vec2<u32>(n / 4u);
+        let local = quad - square - (level - 1u) * ring;
+        let start = hole.y * n;
+        if (local < start) {
+            cell_ij = vec2<u32>(local % n, local / n);
+        } else if (local < start + square / 4u) {
+            let middle = local - start;
+            let x = middle % (n / 2u);
+            cell_ij = vec2<u32>(select(x, x + n / 2u, x >= hole.x), hole.y + middle / (n / 2u));
+        } else {
+            let tail = local + square / 4u;
+            cell_ij = vec2<u32>(tail % n, tail / n);
+        }
+    }
     // Nested squares around my avatar (not the camera: orbiting leaves
     // them still), each `n` cells a side, each level's cells twice its
     // finer one's. Each is centred on me snapped to twice its own cell, so
@@ -7798,7 +7822,6 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     // slides over the ground (one warped grid moved its coarse cells a fine
     // cell at a time, and they changed shape: the snow's outline popped)
     let cam = frame.camera_pos.xyz;
-    let q = snow_square(level, n, levels);
     let me = q.me;
     var out: SnowMeshOut;
     out.valid = 0.0;

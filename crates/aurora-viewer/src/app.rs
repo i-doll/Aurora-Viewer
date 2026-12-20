@@ -19918,7 +19918,7 @@ impl App {
         self.frame_profile.settings(|| {
             format!(
                 "{width}x{height} vsync={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
-                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} weather_surfaces={} {:?}",
+                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} weather_enabled={} precipitation={} weather_surfaces={} {:?}",
                 s.vsync,
                 s.direct_present,
                 if s.fps_cap { s.fps_limit } else { 0 },
@@ -19931,6 +19931,8 @@ impl App {
                 crate::scene::probes::refresh_rate(s.probe_refresh),
                 s.mirrors,
                 s.pbr_enabled,
+                self.weather_now.enabled,
+                self.weather_now.precipitation_on,
                 // Saved settings alone never include the weather's G-buffer
                 // request. A pending pipeline has no applied settings yet.
                 match self.last_render.settings {
