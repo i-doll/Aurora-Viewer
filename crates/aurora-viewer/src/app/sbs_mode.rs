@@ -364,8 +364,8 @@ mod tests {
 
     #[test]
     fn a_name_tag_is_found_where_the_left_eye_draws_it() {
-        let proj = Mat4::perspective_infinite_reverse_rh(1.0, 1920.0 / 1080.0, 0.1);
-        let view = Mat4::look_at_rh(Vec3::ZERO, Vec3::X, Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1920.0 / 1080.0, 0.1);
+        let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
         let params = aurora_render::sbs::SbsParams {
             separation_m: 0.064,
             convergence_m: 3.0,
@@ -422,8 +422,8 @@ mod tests {
 
     #[test]
     fn pointer_camera_is_the_left_eye_only_in_the_mode() {
-        let proj = Mat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 0.1);
-        let view = Mat4::look_at_rh(Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 2.0, 3.0), Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 16.0 / 9.0, 0.1);
+        let view = glam::camera::rh::view::look_at_mat4(Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 2.0, 3.0), Vec3::Z);
         let eye = Vec3::new(1.0, 2.0, 3.0);
         assert_eq!(pointer_camera(eye, view, proj, None), (eye, view, proj));
         let params = aurora_render::sbs::SbsParams {
