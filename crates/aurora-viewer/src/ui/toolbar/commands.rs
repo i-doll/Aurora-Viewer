@@ -49,6 +49,35 @@ impl Catalogue {
                 .iter()
                 .filter(|entry| entry.parent == parent && !moved.contains(entry.button.command.as_str())),
         );
+        // A saved ordering can explicitly keep every old row at its former
+        // level. Don't append empty flyouts or orphan dividers in that case.
+        if !layout.is_empty() {
+            let mut after_divider = true;
+            children.retain(|entry| {
+                if entry.group {
+                    let id = &entry.button.command;
+                    let placed = layout
+                        .get(id)
+                        .is_some_and(|items| items.iter().any(|item| self.find(item).is_some_and(|child| !child.separator)));
+                    if !placed
+                        && !self
+                            .entries
+                            .iter()
+                            .any(|child| child.parent == *id && !child.separator && !moved.contains(child.button.command.as_str()))
+                    {
+                        return false;
+                    }
+                }
+                if entry.separator && after_divider {
+                    return false;
+                }
+                after_divider = entry.separator;
+                true
+            });
+            if children.last().is_some_and(|entry| entry.separator) {
+                children.pop();
+            }
+        }
         children
     }
 
@@ -81,9 +110,14 @@ impl Catalogue {
     }
 }
 
+struct MenuKey {
+    id: String,
+    layout_only: bool,
+}
+
 #[derive(Default)]
 struct Session {
-    path: Vec<String>,
+    path: Vec<MenuKey>,
     catalogue: Catalogue,
     target: Option<String>,
     fired: bool,
@@ -101,9 +135,19 @@ pub fn scanning() -> bool {
 
 /// Explicit keys are independent of translated labels and source line numbers.
 pub fn identified<R>(ui: &mut Ui, key: impl AsRef<str>, body: impl FnOnce(&mut Ui) -> R) -> R {
+    with_key(ui, key.as_ref(), false, body)
+}
+
+/// A layout group has its own draggable row, but adding it must not rename
+/// the commands saved on toolbars, in shortcuts or in custom menu layouts.
+pub(crate) fn with_key<R>(ui: &mut Ui, key: &str, layout_only: bool, body: impl FnOnce(&mut Ui) -> R) -> R {
     SESSION.with_borrow_mut(|session| {
         if let Some(session) = session {
-            session.path.push(key.as_ref().to_owned());
+            let id = match session.path.iter().rev().find(|parent| !parent.layout_only) {
+                Some(parent) => format!("{}/{key}", parent.id),
+                None => format!("{PREFIX}{key}"),
+            };
+            session.path.push(MenuKey { id, layout_only });
         }
     });
     let result = body(ui);
@@ -130,9 +174,11 @@ pub fn scope(ui: &mut Ui, target: Option<String>, body: impl FnOnce(&mut Ui)) ->
 pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked: Option<bool>) -> Response {
     let (id, clicked) = SESSION.with_borrow_mut(|session| {
         let Some(session) = session else { return (String::new(), false) };
-        let id = format!("{PREFIX}{}", session.path.join("/"));
-        let parent = session.path[..session.path.len().saturating_sub(1)].join("/");
-        let parent = if parent.is_empty() { parent } else { format!("{PREFIX}{parent}") };
+        let Some((key, ancestors)) = session.path.split_last() else {
+            return (String::new(), false);
+        };
+        let id = key.id.clone();
+        let parent = ancestors.last().map(|key| key.id.clone()).unwrap_or_default();
         let enabled = enabled && session.disabled == 0;
         let tooltip = aurora_i18n::key_of(label).map_or_else(|| label.to_owned(), |key| format!("@{key}"));
         let held = session.catalogue.entries.iter().find(|entry| entry.button.command == id);
@@ -141,7 +187,7 @@ pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked
             if held.button.tooltip != tooltip && !session.catalogue.unnamed.contains(&tooltip) {
                 session.catalogue.unnamed.push(tooltip);
             }
-        } else if !session.path.is_empty() {
+        } else {
             session.catalogue.entries.push(Entry {
                 button: ToolButton {
                     command: id.clone(),
@@ -170,8 +216,7 @@ pub fn row(ui: &Ui, icon: &str, label: &str, enabled: bool, group: bool, checked
 pub fn information(icon: &str, label: &str, separator: bool) {
     SESSION.with_borrow_mut(|session| {
         let Some(session) = session else { return };
-        let parent = format!("{PREFIX}{}", session.path.join("/"));
-        let parent = if session.path.is_empty() { String::new() } else { parent };
+        let parent = session.path.last().map(|key| key.id.clone()).unwrap_or_default();
         let count = session
             .catalogue
             .entries

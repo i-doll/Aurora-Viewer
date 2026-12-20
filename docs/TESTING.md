@@ -201,7 +201,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 
-`AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World > Avatar render settings
+`AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World › Display › Avatar render settings
 with one nearby Always entry and two distant Never / Always entries.
 Check live silhouette changes, filtering, Ctrl/Shift selection, changing full
 detail, removing exceptions and adding residents from the shared picker.
@@ -241,7 +241,7 @@ gift and teleport offer are restricted to `AURORA_DEMO_NOTIF=1`.
 `AURORA_DEMO_DIALOG` adds only the requested dialog;
 `AURORA_DEMO_INVENTORY=offer|offer-reject|offer-card…` adds only the received item.
 
-`AURORA_DEMO_PORTALS=1` opens World > Portals with our portal four metres
+`AURORA_DEMO_PORTALS=1` opens World › Travel and landmarks › Portals with our portal four metres
 ahead and its destination label. `near` opens it around our avatar: standing
 inside and moving across it before leaving the 1 m clearance must never
 teleport. `no-build` makes the plaza someone else's land without building:
@@ -4542,7 +4542,7 @@ To check with these scenarios:
   the new instance must restore the saved size. Verify after restarting too.
 - Demo inventory linked to the current outfit, to test detaching and
   the display in the inventory.
-- World › HUDs menu: show / hide, zoom out / zoom in and normal
+- World › Display › HUDs menu: show / hide, zoom out / zoom in and normal
   size.
 
 ## Avatars and animations
@@ -5121,7 +5121,7 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
   error before (frame 720) and after (780 and 900, expected below 0.001 rad,
   including later sequence changes). Capture at 740 and 800. On the grid, start
   a group dance, press Ctrl+S and check the local restart/alignment; repeat
-  from World › Resync animations and the corresponding toolbar button.
+  from World › Sound and animation › Resync animations and the corresponding toolbar button.
   HUD script permissions, seating and other viewers must remain unchanged.
   Ctrl+S in a notecard or script editor must save without restarting dances.
 - **`AURORA_DEMO_ANIM_LOOP=sync`**: enables Synchronized clock in the demo
@@ -5337,11 +5337,11 @@ tests do not establish that this report uses an invalid joint or index.
   vanishes; the window lists it as a permanent object (written to the demo
   account's `asset_blacklist.xml`), removed at frame 900, which brings it
   back. By hand: blacklist something, quit and relaunch the demo: it stays
-  away until removed in World › Asset blacklist. Screenshots with
+  away until removed in World › Display › Asset blacklist. Screenshots with
   `AURORA_FPS_LIMIT=60`, `AURORA_DEMO_CAMERA=close,830,330,40` (on the
   avatar) and `AURORA_CAPTURE_FRAMES=720,780,830,950`.
-- **`AURORA_DEMO_FRIENDS_ONLY`**: Show Friends Only (toolbar `RFO`, World
-  menu), switched on by the scenario at frame 700: Violet Wolf, who is not a
+- **`AURORA_DEMO_FRIENDS_ONLY`**: Show friends only (toolbar `RFO`, World
+  › Display), switched on by the scenario at frame 700: Violet Wolf, who is not a
   friend, vanishes with its hat, orb and name plate while our avatar stays;
   at frame 900 it is switched off and they all come back at once.
   `friend` makes the wolf a friend at frame 650: it stays when the mode
@@ -8432,7 +8432,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_LURE=<case>` | Teleport offers and requests received |
 | `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Maturity rating changed, the server's answer |
 | `AURORA_DEMO_TELEPORT_ACCESS=entry\|region\|lure[:accept]` | A teleport refused for its content rating, and its prompt |
-| `AURORA_DEMO_HOME=<outcome>[:set]` | World › Set Home to Here and the region's answer |
+| `AURORA_DEMO_HOME=<outcome>[:set]` | World › Land and region › Set home to here and the region's answer |
 | `AURORA_DEMO_USERINFO=hidden\|liaison\|opensim\|fail\|savefail` | Preferences › Privacy › Visibility, the account settings the grid keeps |
 | `AURORA_DEMO_SLURLS=1\|offer` | Place links with their region rating badges, one region looked up |
 | `AURORA_DEMO_APPLINKS=1\|actions\|preview\|<command>[:restore]` | URI examples, visible action markers, their previews or a minimize/reopen scenario |
@@ -8807,7 +8807,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   off; `classic`: the Legacy look for this run (the shared settings are not
   changed by any of them). An object's payment is
   `AURORA_DEMO_ACTIONS=pay`.
-- **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money tracker on twelve
+- **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money and sales › Money tracker on twelve
   made-up transactions of the last 75 minutes (tips through an object,
   gifts, a sale and a purchase, an upload fee, a group's joining fee).
   `aurora`: the Aurora look (totals, filter, newest first). `legacy`: the
@@ -8907,7 +8907,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 - **`AURORA_DEMO_BUY_CURRENCY=<mode>`**: gives a balance of L$ 479 and opens
   "Buy L$". The purchase service is simulated (made-up rate): no real L$,
   no request sent. `click` opens nothing: click the balance in the top
-  bar, or Me › Buy L$…. `empty`: empty amount, "approx. US$ 0.00", Buy
+  bar, or Me › Money and sales › Buy L$…. `empty`: empty amount, "approx. US$ 0.00", Buy
   greyed out. A number (`1000` by default): amount entered and estimated
   cost; when an amount is typed again, "Estimating…" stays for 2 s after
   the last keystroke. `confirm` and `password`: confirmation open, plain or
@@ -9869,7 +9869,7 @@ Viewer's upload window.
   'object returned' messages" on for the run: that line is not shown and
   the log has `object return message hidden`. Capture around frame 1000.
 - **`AURORA_DEMO_OMNIFILTER=1`**: the Omnifilter (Communicate ›
-  Omnifilter) on for this run with five rules of its own in the Default
+  Chat tools › Omnifilter) on for this run with five rules of its own in the Default
   set, kept in memory only (`omnifilter.xml` is not touched; the switch
   is saved in the demo's own profile only). The Rules Editor opens at frame 640; at 60
   frames a second, from frame 700: a resident "Shouty McShout" whose line
@@ -12303,7 +12303,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (the log shows `demo: the rating prompt accepted`); capture after about
   frame 1000 to see the arrival and its notice.
 - **`AURORA_DEMO_HOME=ok|refused|region|fail|udp|forbidden[:set]`**: the
-  demo region answers World › Set Home to Here (also the right click of the
+  demo region answers World › Land and region › Set home to here (also the right click of the
   home button). `ok` (the default): the capability keeps the place in whole
   metres, then "Home position set." (a notification and a nearby chat line;
   the log shows `home: set in region`). `refused`: not our land
@@ -13268,7 +13268,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   say "(copied)". "Clear selection" unticks every group.
 - **`AURORA_DEMO_WEARABLE_FAVORITES=1|evening|recent|custom|create|import|import-done`**: the
   Favorite Wearables window (the toolbar's Favorite wearables command, Me ›
-  Favorite wearables) opens at frame 300 on the outfit of the Appearance demo (seeded
+  Avatar tools › Favorite wearables) opens at frame 300 on the outfit of the Appearance demo (seeded
   unless `AURORA_DEMO_APPEARANCE` is set) and `#Aurora/#Wearable Favorites`
   with seven links (worn clothing and attachments in bold with their worn
   tag, a spare shirt, a spare attachment, the hair body part) and an
@@ -13462,13 +13462,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (`history:n=2385,unmapped,classic`), whose list looks up the region of
   every row at every frame.
 - **`AURORA_DEMO_LANDMARK=create|favorite|landmark`**: once the avatar
-  stands on its parcel, `create` opens World › Create landmark…: the
+  stands on its parcel, `create` opens World › Travel and landmarks › Create landmark…: the
   landmark is created at once, named after the parcel; OK renames it,
   gives it its notes and moves it to the chosen folder, Cancel deletes it.
   `favorite` / `landmark` make a landmark of the plaza in Favorites /
   Landmarks, as the star's menu does: the star at the right end of the
   location field turns amber (its tooltip names the folder and the
-  landmark), and a click on it edits that landmark. World › Create landmark…
+  landmark), and a click on it edits that landmark. World › Travel and landmarks › Create landmark…
   and the Places creation entries stay available: save several
   landmarks without moving, including from a Places folder, and check that
   each creates a separate inventory item. Without the variable the star is
@@ -13536,7 +13536,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   a page opens in the same window; a SLURL acts in the viewer; a link that
   asks for a new window (`target="_blank"`) does nothing.
 - **`AURORA_DEMO_AVATAR_WELCOME=<page>|sl`**: the Avatar Welcome Pack
-  (toolbar `avatar`, Me › Avatar Welcome Pack… after Experiences,
+  (toolbar `avatar`, Me › Avatar tools › Avatar Welcome Pack…,
   LLFloaterAvatarWelcomePack) stands for this page in demo and opens at
   start; `sl` gives the Second Life page's address
   (`https://lecs-viewer-web-components.s3.amazonaws.com/v3.0/agni/vawp/index.html`,
@@ -13579,7 +13579,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   this run, the guide's web page (below). When the window closes, the log
   says how many pictures it let go (`destination guide: window closed`).
 - **`AURORA_DEMO_DESTINATIONS=<page>|sl`**: the Destination Guide
-  (toolbar `destinations`, World › Destinations after Places,
+  (toolbar `destinations`, World › Travel and landmarks › Destinations,
   LLFloaterDestinations) stands for this page in demo and opens at start;
   `sl` gives the Second Life guide's address
   (`https://lecs-viewer-web-components.s3.amazonaws.com/v3.0/agni/guide.html`,
@@ -13602,7 +13602,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   moving the avatar. Clicking outside, minimizing or closing releases focus;
   clicking the page again restores it. Repeat text entry in Search's Web tab.
 - **`AURORA_DEMO_MARKETPLACE_LISTINGS=merchant|not-merchant|error|audit|menu-listing|menu-version|menu-item`**:
-  Me › Marketplace listings open at start, answered by an SLM server
+  Me › Money and sales › Marketplace listings open at start, answered by an SLM server
   simulated in the viewer (nothing is sent). `merchant` (any other
   value too) adds sample listings to the inventory: a listed hoodie with
   two versions, an unlisted poster sold from a stock folder of three
@@ -15759,7 +15759,7 @@ What the inventory must show with these scenarios:
   parcel's radio changes title every 6 seconds, one title too long for the
   window (it slides to show its end, waits, comes back), after five titles
   played during the loading, so the history is filled. At frame 600
-  World › Stream title opens: the window (`window`, the default), the
+  World › Sound and animation › Stream title opens: the window (`window`, the default), the
   window and its history (`history`: newest first, Ctrl / Shift to choose,
   Clear, Maximum entries, Copy), or the title alone over the
   world (`text`: drag it anywhere, right click for the history, the copy

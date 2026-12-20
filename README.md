@@ -308,7 +308,7 @@ are planned or in progress: they are not in the viewer yet.
   currency helper and money symbol. After a Hypergrid teleport the map,
   search and links follow the grid you are on, and a trip that would leave
   worn items behind asks first.
-- **Fly where you choose**: Me › Fly override (Ctrl+Alt+V) flies over land
+- **Fly where you choose**: Me › Movement › Fly override (Ctrl+Alt+V) flies over land
   that forbids it, after a word of caution on the risk of a ban.
 
 ### A photo mode like a real camera
@@ -408,7 +408,7 @@ are planned or in progress: they are not in the viewer yet.
 - **A particle editor**: Build › Edit particles shapes an effect on the
   selected prim, live, then puts the matching script into it or copies it,
   with no `llParticleSystem` written by hand.
-- **Animation explorer**: World › Animation explorer shows which object or
+- **Animation explorer**: World › Sound and animation › Animation explorer shows which object or
   resident plays an animation on you, previews it on a stand-in avatar, and
   stops it, revokes the object's permissions or blocks it for good.
 

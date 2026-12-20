@@ -43,4 +43,10 @@ impl<K: AsRef<str>> Named<'_, K> {
         let Self { ui, palette, key } = self;
         identified(ui, key, |ui| super::submenu(ui, palette, icon, label, enabled, body));
     }
+
+    /// Group existing siblings without changing their persistent command IDs.
+    pub fn group(self, icon: &str, label: &str, body: impl FnOnce(&mut Ui)) {
+        let Self { ui, palette, key } = self;
+        crate::ui::toolbar::commands::with_key(ui, key.as_ref(), true, |ui| super::submenu(ui, palette, icon, label, true, body));
+    }
 }

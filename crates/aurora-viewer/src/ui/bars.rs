@@ -138,11 +138,11 @@ pub enum BarAction {
     Logout,
     Quit,
     TeleportHome,
-    /// World › Set Home to Here, or the home buttons' right click
+    /// World › Land and region › Set home to here, or the home buttons' right click
     /// (World.SetHomeLocation).
     SetHome,
     ToggleFly,
-    /// Me › Fly override (Legacy Viewer FSAlwaysFly, Ctrl+Alt+V).
+    /// Me › Movement › Fly override (Legacy Viewer FSAlwaysFly, Ctrl+Alt+V).
     ToggleFlyOverride,
     /// The toolbar's Snapshot to disk (File.TakeSnapshotToDisk).
     PhotoToDisk,
@@ -172,9 +172,9 @@ pub enum BarAction {
     /// The toolbar's HUDs button: Show HUDs switched.
     ToggleHuds,
     ToggleMoveLock,
-    /// Me › Quickjump (Self.toggleIgnorePreJump, FSIgnoreFinishAnimation).
+    /// Me › Movement › Quickjump (Self.toggleIgnorePreJump, FSIgnoreFinishAnimation).
     ToggleQuickjump,
-    /// Toolbar `face_nearest_avatar`, Me › Face nearest avatar
+    /// Toolbar `face_nearest_avatar`, Me › Avatar tools › Face nearest avatar
     /// (Avatar.FaceNearest).
     FaceNearestAvatar,
     /// Advanced › Quiet photos (PlayModeUISndSnapshot).
@@ -251,18 +251,18 @@ pub enum BarAction {
     AuroraWeather,
     /// World › Teleport history (ToggleTeleportHistory, Alt+H).
     TeleportHistory,
-    /// The balance, or Me › Buy L$ (LLStatusBar::onClickBuyCurrency).
+    /// The balance, or Me › Money and sales › Buy L$ (LLStatusBar::onClickBuyCurrency).
     BuyCurrency,
     /// The balance shown or hidden (its right click, the account island's).
     ShowBalance(bool),
     /// "L$ received" and "L$ spent" under the balance, from its menu.
     BalanceRows(super::balance_gains::Shown),
-    /// Me › Double-click on the ground (Firestorm's "DoubleClick Teleport"
+    /// Me › Movement › Double-click on the ground (Firestorm's "DoubleClick Teleport"
     /// of its movement menu, Advanced.SetDoubleClickAction).
     SetDoubleClick(crate::autopilot::DoubleClick),
     /// World › SL Marketplace (FSLoadSLMarketplace).
     Marketplace,
-    /// Me › Marketplace listings (menu_viewer.xml "MarketplaceListings").
+    /// Me › Money and sales › Marketplace listings (menu_viewer.xml "MarketplaceListings").
     MarketplaceListings,
     /// World › Landmark this Place (World.CreateLandmark).
     CreateLandmark,
@@ -312,10 +312,10 @@ pub enum BarAction {
     WorldOverlays(crate::world::beacons::Overlays),
     ShowTransparency,
     /// Advanced › Rendering types: what is not drawn, and whether the
-    /// particles are hidden (their own switch, World › Show more).
+    /// particles are hidden (their own switch, World › Display › Overlays).
     RenderTypes(crate::scene::render_types::Hidden, bool),
     OwnedLand,
-    /// World › My Linden Home (LLWorldLindenHome).
+    /// World › Land and region › My Linden Home (LLWorldLindenHome).
     LindenHome,
 }
 
@@ -371,7 +371,7 @@ pub struct StatusInfo<'a> {
     pub slurl: String,
     /// Online status modes (away, do not disturb, autoresponse...).
     pub status: crate::world::status::StatusModes,
-    /// ShowBanLines mode (World › Ban lines).
+    /// ShowBanLines mode (World › Display › Ban lines).
     pub ban_lines: u8,
     /// The vehicle instruments' choices (wolf menu › Vehicles).
     pub vehicle_hud: crate::vehicle_hud::Prefs,
@@ -382,14 +382,14 @@ pub struct StatusInfo<'a> {
     /// The keys of World › Environment's shortcuts, by `Panels::time_of_day`
     /// (0 Use shared environment; the legacy midday has none).
     pub env_keys: [String; 6],
-    /// What a double click on the ground does (Me › Double-click on the ground).
+    /// What a double click on the ground does (Me › Movement › Double-click on the ground).
     pub double_click: crate::autopilot::DoubleClick,
-    /// Quickjump is on (Me › Quickjump).
+    /// Quickjump is on (Me › Movement › Quickjump).
     pub quickjump: bool,
-    /// Show Friends Only is on (World › Show Friends only).
+    /// Show Friends Only is on (World › Display › Show Friends only).
     pub friends_only: bool,
     pub show_name_tags: bool,
-    /// The fly override is on (Me › Fly override).
+    /// The fly override is on (Me › Movement › Fly override).
     pub fly_override: bool,
     /// Photos are taken without the shutter sound nor the snapshot
     /// animation (Advanced › Quiet photos).
@@ -402,12 +402,12 @@ pub struct StatusInfo<'a> {
     /// The grid has a Marketplace (World › SL Marketplace is shown only on
     /// the Second Life grids, GridCheck "secondlife").
     pub marketplace: bool,
-    /// The grid has an Avatar Welcome Pack (Me › Avatar Welcome Pack… is
+    /// The grid has an Avatar Welcome Pack (Me › Avatar tools › Avatar Welcome Pack… is
     /// shown only then, GridFeatureCheck avatar_picker).
     pub avatar_welcome: bool,
-    /// World › My Linden Home is shown (GridCheck "secondlife").
+    /// World › Land and region › My Linden Home is shown (GridCheck "secondlife").
     pub linden_home: bool,
-    /// The grid has a Destination Guide (World › Destinations is shown only
+    /// The grid has a Destination Guide (World › Travel and landmarks › Destinations is shown only
     /// then, GridFeatureCheck destination_guide).
     pub destinations: bool,
     /// The landmark lying on the agent's parcel (hasParcelLandmark): the
@@ -615,7 +615,7 @@ fn icon_button_greyable(
     (resp.on_hover_text(tip), clicked)
 }
 
-/// The right click of a home button: World › Set Home to Here, offered by
+/// The right click of a home button: World › Land and region › Set home to here, offered by
 /// the same rule; true when chosen.
 pub(super) fn home_menu(resp: &egui::Response, p: &Palette, can_set_home: bool) -> bool {
     let mut set = false;
@@ -1095,7 +1095,7 @@ fn customize_avatar_enabled(seated: bool, sit_locked: bool) -> bool {
     !(seated && sit_locked)
 }
 
-/// Me › Stand up and its toolbar button are enabled only while seated and
+/// Me › Movement › Stand up and its toolbar button are enabled only while seated and
 /// allowed to stand (`sit_locked` reads @unsit for a seated avatar):
 /// enable_standup_self (indra/newview/llviewermenu.cpp), Self.EnableStandUp
 /// in menu_viewer.xml, asks isSitting and RlvActions::canStand. The Legacy
@@ -1124,7 +1124,7 @@ fn window_entry(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &mu
     command_entry(ui, p, panels, action, id, Some(open));
 }
 
-/// World > VR view: the choices of the toolbar button's own menu.
+/// World › Camera and movement › VR view: the choices of the toolbar button's own menu.
 fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
     use crate::camera::VrView;
     let Some(command) = super::toolbar::command("vr_view").filter(|command| command.ready) else {
@@ -1151,6 +1151,9 @@ fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
 /// Viewer menus: the submenus of the wolf menu button of the navigation bar
 /// (without "Advanced" unless `advanced`). An entry carries the icon its
 /// function has in the bottom toolbar and in the world menus.
+/// Follow Firestorm's Movement and Photo and Video submenus (menu_viewer.xml).
+/// Group Aurora's extra tools by task to keep maps, search, land details
+/// and environment within easy reach.
 fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, action: &mut BarAction, advanced: bool) {
     if menu::command(ui, p, "toolbar-interface-edit")
         .item(super::toolbar::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"))
@@ -1159,148 +1162,143 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
     }
     menu::command(ui, p, "common-me").submenu("user-filled", aurora_i18n::tr!("common-me"), true, |ui| {
         let sit_locked = ui.ctx().data(|d| d.get_temp::<bool>(rlva_sit_locked_id())).unwrap_or(false);
+        if menu::command(ui, p, "ui-bars-profile").item("user-filled", aurora_i18n::tr!("ui-bars-profile")) {
+            *action = BarAction::MyProfile;
+        }
         let appearance = aurora_i18n::tr!("ui-bars-appearance");
         let can_customize = customize_avatar_enabled(st.seated, sit_locked);
         if menu::command(ui, p, "ui-bars-appearance").check("shirt-filled", appearance, panels.appearance, can_customize) {
             super::widgets::toggle_floater(ui.ctx(), "appearance", &mut panels.appearance);
         }
-        if menu::command(ui, p, "ui-bars-profile").item("user-filled", aurora_i18n::tr!("ui-bars-profile")) {
-            *action = BarAction::MyProfile;
-        }
         // menu_viewer.xml: Avatar > Picks
         command_entry(ui, p, panels, action, "picks", Some(st.toggles.picks));
-        // menu_viewer.xml: Marketplace listings, before Buy L$
-        if st.marketplace
-            && menu::command(ui, p, "marketplace-listings-menu").item("tag-filled", aurora_i18n::tr!("marketplace-listings-menu"))
-        {
-            *action = BarAction::MarketplaceListings;
-        }
-        // menu_viewer.xml: Avatar › Favorite Wearables, after Marketplace listings
-        menu::identified(ui, "toolbar-command-wearable-favorites", |ui| {
-            flip_window(
-                ui,
-                p,
-                "hanger-2-filled",
-                aurora_i18n::tr!("toolbar-command-wearable-favorites"),
-                super::appearance::wearable_favorites::WINDOW,
-                &mut panels.wearable_favorites,
-            )
-        });
-        if menu::command(ui, p, "currency-menu").toolbar_command("buy_currency") {
-            *action = BarAction::BuyCurrency;
-        }
-        // menu_viewer.xml: Avatar › Money Tracker
-        if menu::command(ui, p, "tracker").toolbar_command_check("money_tracker", panels.money_tracker) {
-            super::money_tracker::toggle(ui.ctx(), &mut panels.money_tracker);
-        }
-        // menu_viewer.xml: Pose Stand... (Floater.Show fs_posestand, enabled
-        // by fs_when_not_sitting): it opens the window, or brings it forward
-        // when open; the toolbar button is the one that toggles it
-        if menu::command(ui, p, "ui-bars-pose-stand").item_if("man-filled", aurora_i18n::tr!("ui-bars-pose-stand"), !st.seated) {
-            super::widgets::open_floater(ui.ctx(), super::pose_stand::WINDOW, &mut panels.pose_stand);
-            super::widgets::bring_floater_front(ui.ctx(), super::pose_stand::WINDOW);
-        }
-        // menu_viewer.xml: Me › Experiences (Picks, before it there, has
-        // no entry in this menu)
         if menu::command(ui, p, "ui-experiences-title").toolbar_command_check("experiences", panels.experiences) {
             super::widgets::toggle_floater(ui.ctx(), super::experiences::WINDOW, &mut panels.experiences);
         }
-        // menu_viewer.xml: Avatar Welcome Pack… (Floater.Toggle
-        // avatar_welcome_pack), after the attachments, which this menu does
-        // not hold; on a grid with the page
-        if st.avatar_welcome
-            && menu::command(ui, p, "ui-bars-avatar-welcome-pack").item("user-circle", aurora_i18n::tr!("ui-bars-avatar-welcome-pack"))
-        {
-            super::widgets::toggle_floater(ui.ctx(), super::avatar_welcome::WINDOW, &mut panels.avatar_welcome);
-        }
+        menu::command(ui, p, "money-sales").group("coin-filled", aurora_i18n::tr!("ui-bars-money-sales"), |ui| {
+            if menu::command(ui, p, "currency-menu").toolbar_command("buy_currency") {
+                *action = BarAction::BuyCurrency;
+            }
+            // menu_viewer.xml: Avatar › Money Tracker
+            if menu::command(ui, p, "tracker").toolbar_command_check("money_tracker", panels.money_tracker) {
+                super::money_tracker::toggle(ui.ctx(), &mut panels.money_tracker);
+            }
+            if st.marketplace
+                && menu::command(ui, p, "marketplace-listings-menu").item("tag-filled", aurora_i18n::tr!("marketplace-listings-menu"))
+            {
+                *action = BarAction::MarketplaceListings;
+            }
+        });
         menu::separator(ui, p);
         if menu::command(ui, p, "common-go-home").item_if("home-filled", aurora_i18n::tr!("common-go-home"), st.home_entry) {
             *action = BarAction::TeleportHome;
         }
-        menu::separator(ui, p);
-        // enable_sitdown_self / enable_standup_self: greyed when RLVa would
-        // refuse the one that applies (@sit standing, @unsit seated)
-        if menu::command(ui, p, "ui-bars-sit-on-ground").item_if(
-            "armchair",
-            aurora_i18n::tr!("ui-bars-sit-on-ground"),
-            st.seated || !sit_locked,
-        ) {
-            *action = BarAction::SitGround;
-        }
-        if menu::command(ui, p, "common-stand-up").toolbar_command_tip("stand_up", stand_up_enabled(st.seated, sit_locked), "") {
-            *action = BarAction::StandUp;
-        }
-        let fly = if st.flying {
-            aurora_i18n::tr!("ui-bars-stop-flying")
-        } else {
-            aurora_i18n::tr!("common-fly")
-        };
-        // enable_fly_land (indra/newview/llviewermenu.cpp): no takeoff under
-        // @fly or over a land without flight; landing is never refused
-        let grounded = ui.ctx().data(|d| d.get_temp::<bool>(fly_locked_id())).unwrap_or(false);
-        if menu::command(ui, p, "fly").item_if("plane-tilt-filled", fly, st.flying || !grounded) {
-            *action = BarAction::ToggleFly;
-        }
-        // menu_viewer.xml: Fly Override (FSAlwaysFly), beside the flight
-        if menu::command(ui, p, "fly_override").toolbar_command_check("fly_override", st.fly_override) {
-            *action = BarAction::ToggleFlyOverride;
-        }
-        // Firestorm keeps its double-click teleport beside its movement
-        let locked = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(egui::Id::unique("movelock_requested")))
-            .unwrap_or(false);
-        if menu::command(ui, p, "movelock-title").check("lock-filled", aurora_i18n::tr!("movelock-title"), locked, true) {
-            *action = BarAction::ToggleMoveLock;
-        }
-        if menu::command(ui, p, "movelock-options").toolbar_command("movelock_options") {
-            *action = BarAction::MoveLockOptions;
-        }
-        // menu_viewer.xml: Avatar › Movement › Quickjump, after Movelock
-        if menu::command(ui, p, "quickjump").toolbar_command_check("quickjump", st.quickjump) {
-            *action = BarAction::ToggleQuickjump;
-        }
-        // menu_viewer.xml: Avatar › Movement › Face nearest avatar and
-        // Avatar alignment (Avatar.FaceNearest, Avatar.AlignToggle), after
-        // Quickjump
-        if menu::command(ui, p, "toolbar-command-face-nearest").item("user-search", aurora_i18n::tr!("toolbar-command-face-nearest")) {
-            *action = BarAction::FaceNearestAvatar;
-        }
-        let align = aurora_i18n::tr!("toolbar-command-avatar-align");
-        if menu::command(ui, p, "toolbar-command-avatar-align").check("user-scan", align, panels.avatar_align, true) {
-            super::widgets::toggle_floater(
-                ui.ctx(),
-                super::avatar_align::window(panels.avatar_align_mini),
-                &mut panels.avatar_align,
-            );
-        }
-        if menu::command(ui, p, "movement-title").toolbar_command("movement_enhancer") {
-            *action = BarAction::MovementEnhancer;
-        }
-        command_entry(ui, p, panels, action, "movement", Some(st.toggles.swimming));
-        command_entry(ui, p, panels, action, "water_walk", Some(st.toggles.water_walk));
-        let ao_open = panels.ao;
-        command_entry(ui, p, panels, action, "ao", Some(ao_open));
-        window_entry(ui, p, panels, action, "ao_mini");
-        // Firestorm keeps its double-click teleport beside its movement
-        // entries (Avatar › Movement): the four choices of the preference
-        menu::command(ui, p, "ui-options-double-click-ground").submenu(
-            "hand-click",
-            aurora_i18n::tr!("ui-options-double-click-ground"),
-            true,
-            |ui| {
-                for choice in crate::autopilot::DoubleClick::ALL {
-                    if menu::command(ui, p, format!("double-click-{}", choice.icon())).check(
-                        choice.icon(),
-                        choice.label(),
-                        st.double_click == choice,
-                        true,
-                    ) {
-                        *action = BarAction::SetDoubleClick(choice);
+        menu::command(ui, p, "movement-options").group("walk", aurora_i18n::tr!("common-movement"), |ui| {
+            // enable_sitdown_self / enable_standup_self: greyed when RLVa would
+            // refuse the one that applies (@sit standing, @unsit seated)
+            if menu::command(ui, p, "ui-bars-sit-on-ground").item_if(
+                "armchair",
+                aurora_i18n::tr!("ui-bars-sit-on-ground"),
+                st.seated || !sit_locked,
+            ) {
+                *action = BarAction::SitGround;
+            }
+            if menu::command(ui, p, "common-stand-up").toolbar_command_tip("stand_up", stand_up_enabled(st.seated, sit_locked), "") {
+                *action = BarAction::StandUp;
+            }
+            let fly = if st.flying {
+                aurora_i18n::tr!("ui-bars-stop-flying")
+            } else {
+                aurora_i18n::tr!("common-fly")
+            };
+            // enable_fly_land (indra/newview/llviewermenu.cpp): no takeoff under
+            // @fly or over a land without flight; landing is never refused
+            let grounded = ui.ctx().data(|d| d.get_temp::<bool>(fly_locked_id())).unwrap_or(false);
+            if menu::command(ui, p, "fly").item_if("plane-tilt-filled", fly, st.flying || !grounded) {
+                *action = BarAction::ToggleFly;
+            }
+            // menu_viewer.xml: Fly Override (FSAlwaysFly), beside the flight
+            if menu::command(ui, p, "fly_override").toolbar_command_check("fly_override", st.fly_override) {
+                *action = BarAction::ToggleFlyOverride;
+            }
+            menu::separator(ui, p);
+            let locked = ui
+                .ctx()
+                .data(|d| d.get_temp::<bool>(egui::Id::unique("movelock_requested")))
+                .unwrap_or(false);
+            if menu::command(ui, p, "movelock-title").check("lock-filled", aurora_i18n::tr!("movelock-title"), locked, true) {
+                *action = BarAction::ToggleMoveLock;
+            }
+            if menu::command(ui, p, "movelock-options").toolbar_command("movelock_options") {
+                *action = BarAction::MoveLockOptions;
+            }
+            // menu_viewer.xml: Avatar › Movement › Quickjump, after Movelock
+            if menu::command(ui, p, "quickjump").toolbar_command_check("quickjump", st.quickjump) {
+                *action = BarAction::ToggleQuickjump;
+            }
+            if menu::command(ui, p, "movement-title").toolbar_command("movement_enhancer") {
+                *action = BarAction::MovementEnhancer;
+            }
+            command_entry(ui, p, panels, action, "movement", Some(st.toggles.swimming));
+            command_entry(ui, p, panels, action, "water_walk", Some(st.toggles.water_walk));
+            // Firestorm keeps its double-click teleport beside its movement
+            // entries (Avatar › Movement): the four choices of the preference
+            menu::command(ui, p, "ui-options-double-click-ground").submenu(
+                "hand-click",
+                aurora_i18n::tr!("ui-options-double-click-ground"),
+                true,
+                |ui| {
+                    for choice in crate::autopilot::DoubleClick::ALL {
+                        if menu::command(ui, p, format!("double-click-{}", choice.icon())).check(
+                            choice.icon(),
+                            choice.label(),
+                            st.double_click == choice,
+                            true,
+                        ) {
+                            *action = BarAction::SetDoubleClick(choice);
+                        }
                     }
-                }
-            },
-        );
+                },
+            );
+        });
+        menu::command(ui, p, "avatar-tools").group("user-filled", aurora_i18n::tr!("ui-bars-avatar-tools"), |ui| {
+            menu::identified(ui, "toolbar-command-wearable-favorites", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "hanger-2-filled",
+                    aurora_i18n::tr!("toolbar-command-wearable-favorites"),
+                    super::appearance::wearable_favorites::WINDOW,
+                    &mut panels.wearable_favorites,
+                )
+            });
+            // menu_viewer.xml: Pose Stand... (Floater.Show fs_posestand, enabled
+            // by fs_when_not_sitting): it opens the window, or brings it forward
+            // when open; the toolbar button is the one that toggles it
+            if menu::command(ui, p, "ui-bars-pose-stand").item_if("man-filled", aurora_i18n::tr!("ui-bars-pose-stand"), !st.seated) {
+                super::widgets::open_floater(ui.ctx(), super::pose_stand::WINDOW, &mut panels.pose_stand);
+                super::widgets::bring_floater_front(ui.ctx(), super::pose_stand::WINDOW);
+            }
+            if menu::command(ui, p, "toolbar-command-face-nearest").item("user-search", aurora_i18n::tr!("toolbar-command-face-nearest")) {
+                *action = BarAction::FaceNearestAvatar;
+            }
+            let align = aurora_i18n::tr!("toolbar-command-avatar-align");
+            if menu::command(ui, p, "toolbar-command-avatar-align").check("user-scan", align, panels.avatar_align, true) {
+                super::widgets::toggle_floater(
+                    ui.ctx(),
+                    super::avatar_align::window(panels.avatar_align_mini),
+                    &mut panels.avatar_align,
+                );
+            }
+            let ao_open = panels.ao;
+            command_entry(ui, p, panels, action, "ao", Some(ao_open));
+            window_entry(ui, p, panels, action, "ao_mini");
+            if st.avatar_welcome
+                && menu::command(ui, p, "ui-bars-avatar-welcome-pack").item("user-circle", aurora_i18n::tr!("ui-bars-avatar-welcome-pack"))
+            {
+                super::widgets::toggle_floater(ui.ctx(), super::avatar_welcome::WINDOW, &mut panels.avatar_welcome);
+            }
+        });
         health_menu(ui, p, &st.health);
         menu::separator(ui, p);
         if menu::command(ui, p, "ui-bars-preferences").item("settings-filled", aurora_i18n::tr!("ui-bars-preferences")) {
@@ -1333,23 +1331,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 &mut panels.chat,
             )
         });
-        command_entry(ui, p, panels, action, "defaultchatbar", Some(st.toggles.chat_bar));
-        // menu_viewer.xml: Omnifilter, after Conversations (Floater.Toggle)
-        menu::identified(ui, "toolbar-command-omnifilter", |ui| {
-            flip_window(
-                ui,
-                p,
-                "filter-filled",
-                aurora_i18n::tr!("toolbar-command-omnifilter"),
-                super::omnifilter::WINDOW,
-                &mut panels.omnifilter,
-            )
-        });
-        let gestures = crate::keybinds::chord_label("KeyG", true, false, false);
-        if menu::command(ui, p, "gesture-title").item_keys("hand-move", aurora_i18n::tr!("gesture-title"), &gestures) {
-            super::widgets::toggle_floater(ui.ctx(), "gestures", &mut panels.gestures);
-        }
-        // menu_viewer.xml: Conversation Log… after Gestures (Floater.Toggle
+        // menu_viewer.xml: Conversation Log… (Floater.Toggle
         // conversation, checked while it is open; always enabled, its
         // logging check is left out of the Legacy Viewer's menu)
         if menu::command(ui, p, "ui-bars-conversation-log").check(
@@ -1360,6 +1342,26 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         ) {
             super::widgets::toggle_floater(ui.ctx(), super::conversation_log::WINDOW, &mut panels.conversation_log);
         }
+        window_entry(ui, p, panels, action, "voice");
+        menu::command(ui, p, "chat-tools").group("message-filled", aurora_i18n::tr!("ui-bars-chat-tools"), |ui| {
+            command_entry(ui, p, panels, action, "defaultchatbar", Some(st.toggles.chat_bar));
+            // menu_viewer.xml: Omnifilter (Floater.Toggle)
+            menu::identified(ui, "toolbar-command-omnifilter", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "filter-filled",
+                    aurora_i18n::tr!("toolbar-command-omnifilter"),
+                    super::omnifilter::WINDOW,
+                    &mut panels.omnifilter,
+                )
+            });
+            let gestures = crate::keybinds::chord_label("KeyG", true, false, false);
+            if menu::command(ui, p, "gesture-title").item_keys("hand-move", aurora_i18n::tr!("gesture-title"), &gestures) {
+                super::widgets::toggle_floater(ui.ctx(), "gestures", &mut panels.gestures);
+            }
+        });
+        menu::separator(ui, p);
         // menu_viewer.xml: Contacts (Floater.Toggle imcontacts), the first
         // tab of Conversations or its torn-off window
         // (FSFloaterContacts::onOpen), shortcut="control|alt|shift|F"
@@ -1380,7 +1382,6 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         }
         command_entry(ui, p, panels, action, "contact_sets", None);
         window_entry(ui, p, panels, action, "group_titles");
-        window_entry(ui, p, panels, action, "voice");
         menu::separator(ui, p);
         // Firestorm "Online Status" menu
         menu::command(ui, p, "ui-bars-online-status").submenu("circle-filled", aurora_i18n::tr!("ui-bars-online-status"), true, |ui| {
@@ -1388,43 +1389,6 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         });
     });
     menu::command(ui, p, "common-world").submenu("world-filled", aurora_i18n::tr!("common-world"), true, |ui| {
-        if menu::command(ui, p, "toolbar-command-resync-animations").item_keys(
-            "refresh",
-            aurora_i18n::tr!("toolbar-command-resync-animations"),
-            &st.health.resync_keys,
-        ) {
-            *action = BarAction::ResyncAnimations;
-        }
-        menu::separator(ui, p);
-        menu::command(ui, p, "-HUDs-").submenu("device-desktop-filled", "HUDs", true, |ui| {
-            let mut visible = st.show_huds;
-            if menu::identified(ui, "ui-bars-show-huds", |ui| {
-                flip(ui, p, "eye-filled", aurora_i18n::tr!("ui-bars-show-huds"), &mut visible, true)
-            }) {
-                *action = BarAction::ShowHuds(visible);
-            }
-            for (zoom, icon, label) in [
-                (1.0, "restore", aurora_i18n::tr!("ui-bars-normal-size")),
-                (
-                    (st.hud_zoom / 1.2).max(0.1),
-                    "zoom-out-filled",
-                    aurora_i18n::tr!("ui-bars-zoom-out"),
-                ),
-                ((st.hud_zoom * 1.2).min(1.0), "zoom-in-filled", aurora_i18n::tr!("ui-bars-zoom-in")),
-            ] {
-                if menu::command(ui, p, format!("entry-{icon}")).item(icon, label) {
-                    *action = BarAction::HudZoom(zoom);
-                }
-            }
-        });
-        // menu_viewer.xml: Teleport history (Alt+H), Places
-        if menu::command(ui, p, "portal-title").item("door-enter", aurora_i18n::tr!("portal-title")) {
-            *action = BarAction::Portals;
-        }
-        let history = crate::keybinds::chord_label("KeyH", false, true, false);
-        if menu::command(ui, p, "common-teleport-history").item_keys("history", aurora_i18n::tr!("common-teleport-history"), &history) {
-            *action = BarAction::TeleportHistory;
-        }
         menu::identified(ui, "common-places", |ui| {
             flip_window(
                 ui,
@@ -1435,52 +1399,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 &mut panels.places,
             )
         });
-        // menu_viewer.xml: Destinations, after Places (Floater.Toggle), on a
-        // grid with a guide
-        if st.destinations
-            && menu::command(ui, p, "toolbar-command-destinations").item("map-2", aurora_i18n::tr!("toolbar-command-destinations"))
-        {
-            super::widgets::toggle_floater(ui.ctx(), super::destinations::WINDOW, &mut panels.destinations);
-        }
-        // menu_viewer.xml: Parcel Details (About Land), then Region Details
-        // (Region / Estate, Alt+R)
-        // (About Land's floater has an id per layout: `about_land_classic`)
-        if menu::command(ui, p, "common-about-land").check(
-            "info-circle-filled",
-            aurora_i18n::tr!("common-about-land"),
-            panels.about_land,
-            true,
-        ) {
-            let id = super::land::window_id(panels.about_land_classic);
-            super::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
-        }
-        let region = crate::keybinds::chord_label("KeyR", false, true, false);
-        if menu::command(ui, p, "region-title").item_keys("building-castle", aurora_i18n::tr!("region-title"), &region) {
-            let id = super::region::window_id(panels.region_estate_classic);
-            super::widgets::toggle_floater(ui.ctx(), id, &mut panels.region_estate);
-        }
-        // menu_viewer.xml: Set Home to Here, after Region Details
-        if menu::command(ui, p, "world-set-home-here").item_if("home-check", aurora_i18n::tr!("world-set-home-here"), st.can_set_home) {
-            *action = BarAction::SetHome;
-        }
-        // menu_viewer.xml: Search (Ctrl+F)
-        let search = crate::keybinds::chord_label("KeyF", true, false, false);
-        if menu::command(ui, p, "search-title").item_keys("search-filled", aurora_i18n::tr!("search-title"), &search) {
-            super::widgets::toggle_floater(ui.ctx(), super::search::WINDOW, &mut panels.search);
-        }
-        menu::identified(ui, "toolbar-command-area-search", |ui| {
-            flip_window(
-                ui,
-                p,
-                "zoom-scan-filled",
-                aurora_i18n::tr!("toolbar-command-area-search"),
-                super::area_search::WINDOW,
-                &mut panels.area_search,
-            )
-        });
-        // menu_viewer.xml: SL Marketplace, after Search
-        if st.marketplace && menu::command(ui, p, "marketplace-menu").item("building-store", aurora_i18n::tr!("marketplace-menu")) {
-            *action = BarAction::Marketplace;
+        let history = crate::keybinds::chord_label("KeyH", false, true, false);
+        if menu::command(ui, p, "common-teleport-history").item_keys("history", aurora_i18n::tr!("common-teleport-history"), &history) {
+            *action = BarAction::TeleportHistory;
         }
         menu::identified(ui, "common-mini-map", |ui| {
             flip(
@@ -1502,135 +1423,80 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 &mut panels.world_map,
             )
         });
-        menu::identified(ui, "toolbar-command-region-tracker", |ui| {
-            flip_window(
-                ui,
-                p,
-                "location-filled",
-                aurora_i18n::tr!("toolbar-command-region-tracker"),
-                super::region_tracker::WINDOW,
-                &mut panels.region_tracker,
-            )
-        });
-        let address = location_popup::is_open(ui.ctx());
-        command_entry(ui, p, panels, action, "location_bar", Some(address));
-        // menu_viewer.xml: Stream Title (its window keeps the history of
-        // the titles), then Landmark this Place, after the maps
-        menu::identified(ui, "ui-bars-stream-title", |ui| {
-            flip_window(
-                ui,
-                p,
-                "playlist-filled",
-                aurora_i18n::tr!("ui-bars-stream-title"),
-                super::stream_title::WINDOW,
-                &mut panels.stream_title,
-            )
-        });
-        if menu::command(ui, p, "landmark-create-here").item("bookmark-filled", aurora_i18n::tr!("landmark-create-here")) {
-            *action = BarAction::CreateLandmark;
-        }
-        if menu::command(ui, p, "owned-land-title").item("map", aurora_i18n::tr!("owned-land-title")) {
-            *action = BarAction::OwnedLand;
-        }
-        // menu_viewer.xml: My Linden Home after Show Owned Land, Second
-        // Life grids only
-        if st.linden_home && menu::command(ui, p, "linden-home-menu").item("home-2-filled", aurora_i18n::tr!("linden-home-menu")) {
-            *action = BarAction::LindenHome;
-        }
-        menu::command(ui, p, "world-show-more").submenu("dots-filled", aurora_i18n::tr!("world-show-more"), true, |ui| {
-            menu::identified(ui, "beacons-title", |ui| {
+        menu::command(ui, p, "travel-landmarks").group("map-pin-filled", aurora_i18n::tr!("ui-bars-travel-landmarks"), |ui| {
+            if st.destinations
+                && menu::command(ui, p, "toolbar-command-destinations").item("map-2", aurora_i18n::tr!("toolbar-command-destinations"))
+            {
+                super::widgets::toggle_floater(ui.ctx(), super::destinations::WINDOW, &mut panels.destinations);
+            }
+            if menu::command(ui, p, "portal-title").item("door-enter", aurora_i18n::tr!("portal-title")) {
+                *action = BarAction::Portals;
+            }
+            menu::identified(ui, "toolbar-command-region-tracker", |ui| {
                 flip_window(
                     ui,
                     p,
-                    "bulb-filled",
-                    aurora_i18n::tr!("beacons-title"),
-                    super::beacons::WINDOW,
-                    &mut panels.beacons,
+                    "location-filled",
+                    aurora_i18n::tr!("toolbar-command-region-tracker"),
+                    super::region_tracker::WINDOW,
+                    &mut panels.region_tracker,
                 )
             });
-            let mut overlays = st.world_overlays;
-            let before = overlays;
-            menu::identified(ui, "world-property-lines", |ui| {
-                flip(
-                    ui,
-                    p,
-                    "border-all",
-                    aurora_i18n::tr!("world-property-lines"),
-                    &mut overlays.property_lines,
-                    true,
-                )
-            });
-            menu::identified(ui, "world-land-owners", |ui| {
-                flip(ui, p, "map", aurora_i18n::tr!("world-land-owners"), &mut overlays.land_owners, true)
-            });
-            if overlays != before {
-                *action = BarAction::WorldOverlays(overlays);
-            }
-            if menu::command(ui, p, "common-show-transparency").check(
-                "layers-subtract",
-                aurora_i18n::tr!("common-show-transparency"),
-                st.show_transparency,
-                true,
-            ) {
-                *action = BarAction::ShowTransparency;
-            }
-            if menu::identified(ui, "world-hide-particles", |ui| {
-                flip(
-                    ui,
-                    p,
-                    "sparkles-filled",
-                    aurora_i18n::tr!("world-hide-particles"),
-                    &mut overlays.hide_particles,
-                    true,
-                )
-            }) {
-                *action = BarAction::WorldOverlays(overlays);
+            let address = location_popup::is_open(ui.ctx());
+            command_entry(ui, p, panels, action, "location_bar", Some(address));
+            menu::separator(ui, p);
+            if menu::command(ui, p, "landmark-create-here").item("bookmark-filled", aurora_i18n::tr!("landmark-create-here")) {
+                *action = BarAction::CreateLandmark;
             }
         });
-        menu::command(ui, p, "ui-bars-ban-lines").submenu("barrier-block-filled", aurora_i18n::tr!("ui-bars-ban-lines"), true, |ui| {
-            for (v, icon, label) in [
-                (0u8, "eye-off", aurora_i18n::tr!("ui-bars-hidden")),
-                (1, "alert-triangle-filled", aurora_i18n::tr!("ui-bars-on-collision")),
-                (2, "radar-filled", aurora_i18n::tr!("common-nearby")),
-            ] {
-                if menu::command(ui, p, format!("entry-{icon}")).check(icon, label, st.ban_lines == v, true) {
-                    *action = BarAction::BanLines(v);
-                }
-            }
+        menu::separator(ui, p);
+        // menu_viewer.xml: Search (Ctrl+F)
+        let search = crate::keybinds::chord_label("KeyF", true, false, false);
+        if menu::command(ui, p, "search-title").item_keys("search-filled", aurora_i18n::tr!("search-title"), &search) {
+            super::widgets::toggle_floater(ui.ctx(), super::search::WINDOW, &mut panels.search);
+        }
+        menu::identified(ui, "toolbar-command-area-search", |ui| {
+            flip_window(
+                ui,
+                p,
+                "zoom-scan-filled",
+                aurora_i18n::tr!("toolbar-command-area-search"),
+                super::area_search::WINDOW,
+                &mut panels.area_search,
+            )
         });
-        // menu_viewer.xml: Show Info › Show Tips (Ctrl+Shift+T), Show Land
-        // Tooltips, Show Tips On All Objects
-        menu::command(ui, p, "ui-options-hover-tips").submenu("pointer-filled", aurora_i18n::tr!("ui-options-hover-tips"), true, |ui| {
-            let mut tips = st.hover_tips;
-            let mut changed = menu::command(ui, p, "ui-bars-hover-tips-show").check(
-                "pointer-filled",
-                aurora_i18n::tr!("ui-bars-hover-tips-show"),
-                tips.enabled,
-                true,
-            );
-            if changed {
-                tips.enabled = !tips.enabled;
+        // menu_viewer.xml: SL Marketplace, after Search
+        if st.marketplace && menu::command(ui, p, "marketplace-menu").item("building-store", aurora_i18n::tr!("marketplace-menu")) {
+            *action = BarAction::Marketplace;
+        }
+        menu::separator(ui, p);
+        // (About Land's floater has an id per layout: `about_land_classic`)
+        if menu::command(ui, p, "common-about-land").check(
+            "info-circle-filled",
+            aurora_i18n::tr!("common-about-land"),
+            panels.about_land,
+            true,
+        ) {
+            let id = super::land::window_id(panels.about_land_classic);
+            super::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
+        }
+        menu::command(ui, p, "land-region").group("building-castle", aurora_i18n::tr!("ui-bars-land-region"), |ui| {
+            let region = crate::keybinds::chord_label("KeyR", false, true, false);
+            if menu::command(ui, p, "region-title").item_keys("building-castle", aurora_i18n::tr!("region-title"), &region) {
+                let id = super::region::window_id(panels.region_estate_classic);
+                super::widgets::toggle_floater(ui.ctx(), id, &mut panels.region_estate);
             }
-            if menu::command(ui, p, "ui-options-hover-tips-land").check(
-                "map-pin-filled",
-                aurora_i18n::tr!("ui-options-hover-tips-land"),
-                tips.land,
-                tips.enabled,
-            ) {
-                tips.land = !tips.land;
-                changed = true;
+            // menu_viewer.xml: Set Home to Here, after Region Details
+            if menu::command(ui, p, "world-set-home-here").item_if("home-check", aurora_i18n::tr!("world-set-home-here"), st.can_set_home) {
+                *action = BarAction::SetHome;
             }
-            if menu::command(ui, p, "ui-bars-hover-tips-all-objects").check(
-                "cube",
-                aurora_i18n::tr!("ui-bars-hover-tips-all-objects"),
-                tips.all_objects,
-                tips.enabled,
-            ) {
-                tips.all_objects = !tips.all_objects;
-                changed = true;
+            if menu::command(ui, p, "owned-land-title").item("map", aurora_i18n::tr!("owned-land-title")) {
+                *action = BarAction::OwnedLand;
             }
-            if changed {
-                *action = BarAction::HoverTips(tips);
+            // menu_viewer.xml: My Linden Home after Show Owned Land, Second
+            // Life grids only
+            if st.linden_home && menu::command(ui, p, "linden-home-menu").item("home-2-filled", aurora_i18n::tr!("linden-home-menu")) {
+                *action = BarAction::LindenHome;
             }
         });
         menu::command(ui, p, "common-environment").submenu("sunset-2-filled", aurora_i18n::tr!("common-environment"), true, |ui| {
@@ -1706,136 +1572,280 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 }
             }
         });
-        // menu_viewer.xml: World › Asset Blacklist, after the explorers
-        menu::identified(ui, "toolbar-command-sound-explorer", |ui| {
-            flip_window(
-                ui,
-                p,
-                "music",
-                aurora_i18n::tr!("toolbar-command-sound-explorer"),
-                super::sound_explorer::WINDOW,
-                &mut panels.sound_explorer,
-            )
-        });
-        menu::identified(ui, "ui-bars-animation-explorer", |ui| {
-            flip_window(
-                ui,
-                p,
-                "run",
-                aurora_i18n::tr!("ui-bars-animation-explorer"),
-                super::animation_explorer::WINDOW,
-                &mut panels.animation_explorer,
-            )
-        });
-        menu::identified(ui, "blacklist-title", |ui| {
-            flip_window(
-                ui,
-                p,
-                "eye-off",
-                aurora_i18n::tr!("blacklist-title"),
-                super::blacklist::WINDOW,
-                &mut panels.asset_blacklist,
-            )
-        });
-        menu::identified(ui, "avatar-render-title", |ui| {
-            flip_window(
-                ui,
-                p,
-                "adjustments-horizontal-filled",
-                aurora_i18n::tr!("avatar-render-title"),
-                super::avatar_render_settings::WINDOW,
-                &mut panels.avatar_render_settings,
-            )
-        });
-        // menu_viewer.xml: World › Show Friends only (TogglePerAccountControl
-        // FSRenderFriendsOnly), after Avatar Render Settings
-        if menu::command(ui, p, "toolbar-command-friends-only").check(
-            "user-check",
-            aurora_i18n::tr!("toolbar-command-friends-only"),
-            st.friends_only,
-            true,
-        ) {
-            *action = BarAction::ToggleFriendsOnly;
-        }
-        if menu::command(ui, p, "ui-bars-immersive-hide-tags").check(
-            "label-off",
-            aurora_i18n::tr!("ui-bars-immersive-hide-tags"),
-            !st.show_name_tags,
-            true,
-        ) {
-            *action = BarAction::ToggleNameTags;
-        }
         menu::separator(ui, p);
-        // The Legacy Viewer's View › Camera Controls and Movement Controls: checked
-        // while shown, a click toggles them as the toolbar buttons do
-        // (View.ToggleCameraFloater, Floater.Toggle "moveview"), compact
-        // windows included (#3904); here in the World menu
-        let camera = crate::keybinds::chord_label("KeyC", true, false, true);
-        if menu::command(ui, p, "controls-camera-title").check_keys(
-            "video-filled",
-            aurora_i18n::tr!("controls-camera-title"),
-            panels.camera_controls,
-            true,
-            &camera,
-        ) {
-            *action = BarAction::Controls {
-                movement: false,
-                toggle: true,
-            };
-        }
-        if menu::command(ui, p, "controls-movement-title").check(
-            "walk",
-            aurora_i18n::tr!("controls-movement-title"),
-            panels.movement_controls,
-            true,
-        ) {
-            *action = BarAction::Controls {
-                movement: true,
-                toggle: true,
-            };
-        }
-        if menu::command(ui, p, "common-mouselook-m").item("eye-filled", aurora_i18n::tr!("common-mouselook-m")) {
-            *action = BarAction::ToggleMouselook;
-        }
-        if menu::command(ui, p, "ui-bars-reset-camera-esc").item("camera-filled", aurora_i18n::tr!("ui-bars-reset-camera-esc")) {
-            *action = BarAction::ResetCamera;
-        }
-        vr_view_menu(ui, p, action);
-        let photo = crate::keybinds::chord_label("KeyS", true, false, true);
-        if menu::command(ui, p, "photo-title").item_keys("photo-filled", aurora_i18n::tr!("photo-title"), &photo) {
-            *action = BarAction::PhotoWindow;
-        }
-        command_entry(ui, p, panels, action, "snapshot_to_disk", None);
-        window_entry(ui, p, panels, action, "360capture");
-        // dimmed while the session has no photo, as its button
-        let empty = st.toggles.photo_roll_empty;
-        let tip = if empty { aurora_i18n::tr!("photo-reel-none") } else { "" };
-        if menu::command(ui, p, "photo_roll").toolbar_command_tip("photo_roll", !empty, tip) {
-            *action = BarAction::PhotoRoll;
-        }
-        // Phototools (menu_viewer.xml `phototools_item_call`, alt|P)
-        let phototools = crate::keybinds::chord_label("KeyP", false, true, false);
-        if menu::command(ui, p, "toolbar-command-phototools").item_keys(
-            "camera-cog",
-            aurora_i18n::tr!("toolbar-command-phototools"),
-            &phototools,
-        ) {
-            super::widgets::toggle_floater(ui.ctx(), super::phototools::WINDOW, &mut panels.phototools);
-        }
-        // the Director (camera tracks and films), Aurora's own, beside the
-        // photo: it was only on the toolbar
-        if menu::command(ui, p, "toolbar-command-director").item("movie", aurora_i18n::tr!("toolbar-command-director")) {
-            super::widgets::toggle_floater(ui.ctx(), super::director::WINDOW, &mut panels.director);
-        }
-        // Aurora's own: our avatar seen by a camera of its own
-        if menu::command(ui, p, "second-camera-title").check(
-            "device-cctv-filled",
-            aurora_i18n::tr!("second-camera-title"),
-            panels.second_camera,
-            true,
-        ) {
-            super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
-        }
+        menu::command(ui, p, "display").group("eye-filled", aurora_i18n::tr!("common-display"), |ui| {
+            menu::command(ui, p, "-HUDs-").submenu("device-desktop-filled", aurora_i18n::tr!("scene-menu-huds"), true, |ui| {
+                let mut visible = st.show_huds;
+                if menu::identified(ui, "ui-bars-show-huds", |ui| {
+                    flip(ui, p, "eye-filled", aurora_i18n::tr!("ui-bars-show-huds"), &mut visible, true)
+                }) {
+                    *action = BarAction::ShowHuds(visible);
+                }
+                for (zoom, icon, label) in [
+                    (1.0, "restore", aurora_i18n::tr!("ui-bars-normal-size")),
+                    (
+                        (st.hud_zoom / 1.2).max(0.1),
+                        "zoom-out-filled",
+                        aurora_i18n::tr!("ui-bars-zoom-out"),
+                    ),
+                    ((st.hud_zoom * 1.2).min(1.0), "zoom-in-filled", aurora_i18n::tr!("ui-bars-zoom-in")),
+                ] {
+                    if menu::command(ui, p, format!("entry-{icon}")).item(icon, label) {
+                        *action = BarAction::HudZoom(zoom);
+                    }
+                }
+            });
+            menu::command(ui, p, "world-show-more").submenu("stack-filled", aurora_i18n::tr!("ui-options-overlays"), true, |ui| {
+                menu::identified(ui, "beacons-title", |ui| {
+                    flip_window(
+                        ui,
+                        p,
+                        "bulb-filled",
+                        aurora_i18n::tr!("beacons-title"),
+                        super::beacons::WINDOW,
+                        &mut panels.beacons,
+                    )
+                });
+                let mut overlays = st.world_overlays;
+                let before = overlays;
+                menu::identified(ui, "world-property-lines", |ui| {
+                    flip(
+                        ui,
+                        p,
+                        "border-all",
+                        aurora_i18n::tr!("world-property-lines"),
+                        &mut overlays.property_lines,
+                        true,
+                    )
+                });
+                menu::identified(ui, "world-land-owners", |ui| {
+                    flip(ui, p, "map", aurora_i18n::tr!("world-land-owners"), &mut overlays.land_owners, true)
+                });
+                if overlays != before {
+                    *action = BarAction::WorldOverlays(overlays);
+                }
+                if menu::command(ui, p, "common-show-transparency").check(
+                    "layers-subtract",
+                    aurora_i18n::tr!("common-show-transparency"),
+                    st.show_transparency,
+                    true,
+                ) {
+                    *action = BarAction::ShowTransparency;
+                }
+                if menu::identified(ui, "world-hide-particles", |ui| {
+                    flip(
+                        ui,
+                        p,
+                        "sparkles-filled",
+                        aurora_i18n::tr!("world-hide-particles"),
+                        &mut overlays.hide_particles,
+                        true,
+                    )
+                }) {
+                    *action = BarAction::WorldOverlays(overlays);
+                }
+            });
+            menu::command(ui, p, "ui-bars-ban-lines").submenu("barrier-block-filled", aurora_i18n::tr!("ui-bars-ban-lines"), true, |ui| {
+                for (v, icon, label) in [
+                    (0u8, "eye-off", aurora_i18n::tr!("ui-bars-hidden")),
+                    (1, "alert-triangle-filled", aurora_i18n::tr!("ui-bars-on-collision")),
+                    (2, "radar-filled", aurora_i18n::tr!("common-nearby")),
+                ] {
+                    if menu::command(ui, p, format!("entry-{icon}")).check(icon, label, st.ban_lines == v, true) {
+                        *action = BarAction::BanLines(v);
+                    }
+                }
+            });
+            // menu_viewer.xml: Show Info › Show Tips (Ctrl+Shift+T), Show Land
+            // Tooltips, Show Tips On All Objects
+            menu::command(ui, p, "ui-options-hover-tips").submenu(
+                "pointer-filled",
+                aurora_i18n::tr!("ui-options-hover-tips"),
+                true,
+                |ui| {
+                    let mut tips = st.hover_tips;
+                    let mut changed = menu::command(ui, p, "ui-bars-hover-tips-show").check(
+                        "pointer-filled",
+                        aurora_i18n::tr!("ui-bars-hover-tips-show"),
+                        tips.enabled,
+                        true,
+                    );
+                    if changed {
+                        tips.enabled = !tips.enabled;
+                    }
+                    if menu::command(ui, p, "ui-options-hover-tips-land").check(
+                        "map-pin-filled",
+                        aurora_i18n::tr!("ui-options-hover-tips-land"),
+                        tips.land,
+                        tips.enabled,
+                    ) {
+                        tips.land = !tips.land;
+                        changed = true;
+                    }
+                    if menu::command(ui, p, "ui-bars-hover-tips-all-objects").check(
+                        "cube",
+                        aurora_i18n::tr!("ui-bars-hover-tips-all-objects"),
+                        tips.all_objects,
+                        tips.enabled,
+                    ) {
+                        tips.all_objects = !tips.all_objects;
+                        changed = true;
+                    }
+                    if changed {
+                        *action = BarAction::HoverTips(tips);
+                    }
+                },
+            );
+            menu::separator(ui, p);
+            menu::identified(ui, "avatar-render-title", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "adjustments-horizontal-filled",
+                    aurora_i18n::tr!("avatar-render-title"),
+                    super::avatar_render_settings::WINDOW,
+                    &mut panels.avatar_render_settings,
+                )
+            });
+            // menu_viewer.xml: World › Show Friends only (TogglePerAccountControl
+            // FSRenderFriendsOnly), after Avatar Render Settings
+            if menu::command(ui, p, "toolbar-command-friends-only").check(
+                "user-check",
+                aurora_i18n::tr!("toolbar-command-friends-only"),
+                st.friends_only,
+                true,
+            ) {
+                *action = BarAction::ToggleFriendsOnly;
+            }
+            if menu::command(ui, p, "ui-bars-immersive-hide-tags").check(
+                "label-off",
+                aurora_i18n::tr!("ui-bars-immersive-hide-tags"),
+                !st.show_name_tags,
+                true,
+            ) {
+                *action = BarAction::ToggleNameTags;
+            }
+            menu::identified(ui, "blacklist-title", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "eye-off",
+                    aurora_i18n::tr!("blacklist-title"),
+                    super::blacklist::WINDOW,
+                    &mut panels.asset_blacklist,
+                )
+            });
+        });
+        menu::command(ui, p, "camera-movement").group("video-filled", aurora_i18n::tr!("ui-bars-camera-movement"), |ui| {
+            let camera = crate::keybinds::chord_label("KeyC", true, false, true);
+            if menu::command(ui, p, "controls-camera-title").check_keys(
+                "video-filled",
+                aurora_i18n::tr!("controls-camera-title"),
+                panels.camera_controls,
+                true,
+                &camera,
+            ) {
+                *action = BarAction::Controls {
+                    movement: false,
+                    toggle: true,
+                };
+            }
+            if menu::command(ui, p, "controls-movement-title").check(
+                "walk",
+                aurora_i18n::tr!("controls-movement-title"),
+                panels.movement_controls,
+                true,
+            ) {
+                *action = BarAction::Controls {
+                    movement: true,
+                    toggle: true,
+                };
+            }
+            if menu::command(ui, p, "common-mouselook-m").item("eye-filled", aurora_i18n::tr!("common-mouselook-m")) {
+                *action = BarAction::ToggleMouselook;
+            }
+            if menu::command(ui, p, "ui-bars-reset-camera-esc").item("camera-filled", aurora_i18n::tr!("ui-bars-reset-camera-esc")) {
+                *action = BarAction::ResetCamera;
+            }
+            vr_view_menu(ui, p, action);
+        });
+        menu::command(ui, p, "photos-video").group("photo-filled", aurora_i18n::tr!("ui-bars-photos-video"), |ui| {
+            let photo = crate::keybinds::chord_label("KeyS", true, false, true);
+            if menu::command(ui, p, "photo-title").item_keys("photo-filled", aurora_i18n::tr!("photo-title"), &photo) {
+                *action = BarAction::PhotoWindow;
+            }
+            command_entry(ui, p, panels, action, "snapshot_to_disk", None);
+            window_entry(ui, p, panels, action, "360capture");
+            // dimmed while the session has no photo, as its button
+            let empty = st.toggles.photo_roll_empty;
+            let tip = if empty { aurora_i18n::tr!("photo-reel-none") } else { "" };
+            if menu::command(ui, p, "photo_roll").toolbar_command_tip("photo_roll", !empty, tip) {
+                *action = BarAction::PhotoRoll;
+            }
+            menu::separator(ui, p);
+            // Phototools (menu_viewer.xml `phototools_item_call`, alt|P)
+            let phototools = crate::keybinds::chord_label("KeyP", false, true, false);
+            if menu::command(ui, p, "toolbar-command-phototools").item_keys(
+                "camera-cog",
+                aurora_i18n::tr!("toolbar-command-phototools"),
+                &phototools,
+            ) {
+                super::widgets::toggle_floater(ui.ctx(), super::phototools::WINDOW, &mut panels.phototools);
+            }
+            // the Director (camera tracks and films), Aurora's own, beside the
+            // photo: it was only on the toolbar
+            if menu::command(ui, p, "toolbar-command-director").item("movie", aurora_i18n::tr!("toolbar-command-director")) {
+                super::widgets::toggle_floater(ui.ctx(), super::director::WINDOW, &mut panels.director);
+            }
+            // Aurora's own: our avatar seen by a camera of its own
+            if menu::command(ui, p, "second-camera-title").check(
+                "device-cctv-filled",
+                aurora_i18n::tr!("second-camera-title"),
+                panels.second_camera,
+                true,
+            ) {
+                super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
+            }
+        });
+        menu::command(ui, p, "sound-animation").group("music", aurora_i18n::tr!("ui-bars-sound-animation"), |ui| {
+            menu::identified(ui, "ui-bars-stream-title", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "playlist-filled",
+                    aurora_i18n::tr!("ui-bars-stream-title"),
+                    super::stream_title::WINDOW,
+                    &mut panels.stream_title,
+                )
+            });
+            menu::identified(ui, "toolbar-command-sound-explorer", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "music",
+                    aurora_i18n::tr!("toolbar-command-sound-explorer"),
+                    super::sound_explorer::WINDOW,
+                    &mut panels.sound_explorer,
+                )
+            });
+            menu::identified(ui, "ui-bars-animation-explorer", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "run",
+                    aurora_i18n::tr!("ui-bars-animation-explorer"),
+                    super::animation_explorer::WINDOW,
+                    &mut panels.animation_explorer,
+                )
+            });
+            if menu::command(ui, p, "toolbar-command-resync-animations").item_keys(
+                "refresh",
+                aurora_i18n::tr!("toolbar-command-resync-animations"),
+                &st.health.resync_keys,
+            ) {
+                *action = BarAction::ResyncAnimations;
+            }
+        });
     });
     if let Some(chosen) = super::vehicle_hud::submenu(ui, p, &st.vehicle_hud) {
         *action = BarAction::VehicleHud(chosen);
@@ -1865,29 +1875,6 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             });
             window_entry(ui, p, panels, action, "quickprefs");
             command_entry(ui, p, panels, action, "gaming_mode", Some(st.toggles.gaming_mode));
-            let toolbox = aurora_i18n::tr!("dev-toolbox-menu");
-            menu::identified(ui, "toolbox", |ui| {
-                flip_window(
-                    ui,
-                    p,
-                    "code-circle-filled",
-                    toolbox,
-                    crate::ui::dev_toolbox::WINDOW,
-                    &mut panels.dev_toolbox,
-                )
-            });
-            // Advanced.ShowDebugSettings
-            let debug_settings = aurora_i18n::tr!("toolbar-command-debug-settings");
-            menu::identified(ui, "debug-settings", |ui| {
-                flip_window(
-                    ui,
-                    p,
-                    "terminal-2",
-                    debug_settings,
-                    crate::ui::debug_settings::WINDOW,
-                    &mut panels.debug_settings,
-                )
-            });
             // Develop › Rendering Types (LLAdvancedToggleRenderType)
             menu::command(ui, p, "render-types-menu").submenu(RENDER_TYPE_ICONS[0], aurora_i18n::tr!("render-types-menu"), true, |ui| {
                 render_types_menu(ui, p, st, action);
@@ -1905,38 +1892,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                     *action = BarAction::ToggleUiFeature;
                 }
             });
-            // Develop › Consoles › Region Debug Console, for those the
-            // region gives the console to
-            if st.region_console {
-                let console = aurora_i18n::tr!("sim-console-menu");
-                menu::identified(ui, "console", |ui| {
-                    flip_window(
-                        ui,
-                        p,
-                        "terminal-2",
-                        console,
-                        crate::ui::sim_console::WINDOW,
-                        &mut panels.sim_console,
-                    )
-                });
-            }
-            // Advanced › Request Admin Status (Ctrl+Alt+G) / Leave Admin
-            // Status (Advanced.RequestAdminStatus / LeaveAdminStatus): asked
-            // of the region, which grants it or not
-            if st.god_level == 0 {
-                // the default chord (⌘⌥G on macOS), as the other menu rows
-                let keys = crate::keybinds::chord_label("KeyG", true, true, false);
-                if menu::command(ui, p, "god-mode-request").item_keys("crown-filled", aurora_i18n::tr!("god-mode-request"), &keys) {
-                    *action = BarAction::AdminStatus(true);
-                }
-            } else if menu::command(ui, p, "god-mode-leave").item("crown-filled", aurora_i18n::tr!("god-mode-leave")) {
-                *action = BarAction::AdminStatus(false);
-            }
-            // Advanced › Admin (menu_viewer.xml), while the region keeps
-            // our god level
-            if st.god_level > 0 {
-                admin_menu(ui, p, st.admin_objects, st.admin_requests, action);
-            }
+            menu::separator(ui, p);
             // Advanced › Quiet Snapshots (PlayModeUISndSnapshot)
             let quiet = aurora_i18n::tr!("photo-quiet-snapshots");
             if menu::command(ui, p, "quiet").check("camera-off", quiet, st.quiet_snapshots, true) {
@@ -1996,6 +1952,63 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             if menu::command(ui, p, "ui-bars-release-keys").item_if("keyboard-filled", release, st.release_keys) {
                 *action = BarAction::ReleaseKeys;
             }
+            menu::separator(ui, p);
+            let toolbox = aurora_i18n::tr!("dev-toolbox-menu");
+            menu::identified(ui, "toolbox", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "code-circle-filled",
+                    toolbox,
+                    crate::ui::dev_toolbox::WINDOW,
+                    &mut panels.dev_toolbox,
+                )
+            });
+            // Advanced.ShowDebugSettings
+            let debug_settings = aurora_i18n::tr!("toolbar-command-debug-settings");
+            menu::identified(ui, "debug-settings", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "terminal-2",
+                    debug_settings,
+                    crate::ui::debug_settings::WINDOW,
+                    &mut panels.debug_settings,
+                )
+            });
+            // Develop › Consoles › Region Debug Console, for those the
+            // region gives the console to
+            if st.region_console {
+                let console = aurora_i18n::tr!("sim-console-menu");
+                menu::identified(ui, "console", |ui| {
+                    flip_window(
+                        ui,
+                        p,
+                        "terminal-2",
+                        console,
+                        crate::ui::sim_console::WINDOW,
+                        &mut panels.sim_console,
+                    )
+                });
+            }
+            menu::separator(ui, p);
+            // Advanced › Request Admin Status (Ctrl+Alt+G) / Leave Admin
+            // Status (Advanced.RequestAdminStatus / LeaveAdminStatus): asked
+            // of the region, which grants it or not
+            if st.god_level == 0 {
+                // the default chord (⌘⌥G on macOS), as the other menu rows
+                let keys = crate::keybinds::chord_label("KeyG", true, true, false);
+                if menu::command(ui, p, "god-mode-request").item_keys("crown-filled", aurora_i18n::tr!("god-mode-request"), &keys) {
+                    *action = BarAction::AdminStatus(true);
+                }
+            } else if menu::command(ui, p, "god-mode-leave").item("crown-filled", aurora_i18n::tr!("god-mode-leave")) {
+                *action = BarAction::AdminStatus(false);
+            }
+            // Advanced › Admin (menu_viewer.xml), while the region keeps
+            // our god level
+            if st.god_level > 0 {
+                admin_menu(ui, p, st.admin_objects, st.admin_requests, action);
+            }
         });
     }
     menu::command(ui, p, "common-help").submenu("help-circle-filled", aurora_i18n::tr!("common-help"), true, |ui| {
@@ -2017,17 +2030,29 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         {
             request(ui.ctx(), CtxAction::OpenUrl(help.url.clone()));
         }
+        menu::command(ui, p, "control-tips").submenu("keyboard-filled", aurora_i18n::tr!("ui-bars-control-tips"), true, |ui| {
+            menu::info(ui, p, "walk", aurora_i18n::tr!("ui-bars-walk-arrow-keys-double-tap-to-run"));
+            menu::info(
+                ui,
+                p,
+                "plane-tilt-filled",
+                aurora_i18n::tr!("extra-jump-ascend-page-crouch-page-fly-home"),
+            );
+            menu::info(ui, p, "eye-filled", aurora_i18n::tr!("ui-bars-mouselook-m-chat-enter"));
+            menu::info(ui, p, "mouse-filled", aurora_i18n::tr!("ui-bars-right-click-drag-orbit-wheel-zoom"));
+            menu::info(
+                ui,
+                p,
+                "keyboard-filled",
+                aurora_i18n::tr!("ui-bars-editable-shortcuts-preferences-shortcuts"),
+            );
+        });
         menu::separator(ui, p);
         let grid_status = aurora_i18n::tr!("toolbar-command-grid-status");
         let tower = "building-broadcast-tower-filled";
         menu::identified(ui, "grid_status", |ui| {
             flip_window(ui, p, tower, grid_status, super::grid_status::WINDOW, &mut panels.grid_status)
         });
-        if crate::updater::checks_enabled()
-            && menu::command(ui, p, "update-check").item("download-filled", aurora_i18n::tr!("update-check"))
-        {
-            *action = BarAction::CheckUpdates;
-        }
         if menu::command(ui, p, "bug-title").item("bug-filled", aurora_i18n::tr!("bug-title")) {
             *action = BarAction::ReportBug;
         }
@@ -2039,34 +2064,23 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         menu::identified(ui, "bumps", |ui| {
             flip_window(ui, p, "bounce-right-filled", bumps, super::bumps::WINDOW, &mut panels.bumps)
         });
+        menu::separator(ui, p);
+        if crate::updater::checks_enabled()
+            && menu::command(ui, p, "update-check").item("download-filled", aurora_i18n::tr!("update-check"))
+        {
+            *action = BarAction::CheckUpdates;
+        }
         if st.release_notes
             && menu::command(ui, p, "help-server-release-notes").item("file-text-filled", aurora_i18n::tr!("help-server-release-notes"))
         {
             *action = BarAction::ServerReleaseNotes;
         }
-        menu::separator(ui, p);
         let about = aurora_i18n::tr!("ui-bars-about");
         menu::identified(ui, "about", |ui| {
             flip_window(ui, p, "info-circle-filled", about, super::about::WINDOW, &mut panels.about)
         });
         let version = aurora_i18n::tr!("common-aurora-viewer", value0 = aurora_version::version().to_string());
         menu::info(ui, p, "info-circle-filled", &version);
-        menu::separator(ui, p);
-        menu::info(ui, p, "walk", aurora_i18n::tr!("ui-bars-walk-arrow-keys-double-tap-to-run"));
-        menu::info(
-            ui,
-            p,
-            "plane-tilt-filled",
-            aurora_i18n::tr!("extra-jump-ascend-page-crouch-page-fly-home"),
-        );
-        menu::info(ui, p, "eye-filled", aurora_i18n::tr!("ui-bars-mouselook-m-chat-enter"));
-        menu::info(ui, p, "mouse-filled", aurora_i18n::tr!("ui-bars-right-click-drag-orbit-wheel-zoom"));
-        menu::info(
-            ui,
-            p,
-            "keyboard-filled",
-            aurora_i18n::tr!("ui-bars-editable-shortcuts-preferences-shortcuts"),
-        );
     });
 }
 
@@ -2134,69 +2148,61 @@ fn build_menu(
     save_to_contents: bool,
     options: crate::build::MenuOptions,
 ) {
-    if menu::command(ui, p, "avatar-studio-title").check(
-        "accessible-filled",
-        aurora_i18n::tr!("avatar-studio-title"),
-        panels.avatar_studio,
-        true,
-    ) {
-        *action = run_command(ui.ctx(), "avatar_studio", panels);
-    }
-    if menu::command(ui, p, "poser-title").item("wand", aurora_i18n::tr!("poser-title")) {
-        *action = BarAction::Poser;
-    }
-    if menu::command(ui, p, "ik-edit-title").toolbar_command_keys("ik_edit", ik_keys) {
-        *action = BarAction::IkEdit;
-    }
     let locked = ui.ctx().data(|d| d.get_temp::<bool>(rlva_build_locked_id())).unwrap_or(false);
     if menu::command(ui, p, "entry-box").item_if("box", aurora_i18n::tr!("ui-bars-build-ctrl-b"), !locked) {
         *action = BarAction::Build(0);
     }
-    // the shortcuts in the keys column, so that the toolbar buttons keep
-    // the short labels (menu_viewer.xml: Ctrl+1 to Ctrl+5); the menu
-    // keys stay those saved interfaces already name
-    for (mode, entry, id, label, key) in [
-        (
-            4,
-            "build_focus",
-            "build_focus",
-            aurora_i18n::tr!("toolbar-command-build-focus"),
-            "Digit1",
-        ),
-        (
-            5,
-            "build_grab",
-            "build_grab",
-            aurora_i18n::tr!("toolbar-command-build-grab"),
-            "Digit2",
-        ),
-        (
-            1,
-            "entry-pencil-filled",
-            "build_edit",
-            aurora_i18n::tr!("toolbar-command-build-edit"),
-            "Digit3",
-        ),
-        (
-            2,
-            "entry-circle-plus-filled",
-            "build_create",
-            aurora_i18n::tr!("toolbar-command-build-create"),
-            "Digit4",
-        ),
-        (
-            3,
-            "entry-mountain-filled",
-            "build_land",
-            aurora_i18n::tr!("toolbar-command-build-land"),
-            "Digit5",
-        ),
-    ] {
-        let keys = crate::keybinds::chord_label(key, true, false, false);
-        if menu::command(ui, p, entry).toolbar_command_keys_if(id, label, !locked, &keys) {
-            *action = BarAction::Build(mode);
+    menu::command(ui, p, "build-tools").group("box", aurora_i18n::tr!("ui-options-aurora-build"), |ui| {
+        // the shortcuts in the keys column, so that the toolbar buttons keep
+        // the short labels (menu_viewer.xml: Ctrl+1 to Ctrl+5); the menu
+        // keys stay those saved interfaces already name
+        for (mode, entry, id, label, key) in [
+            (
+                4,
+                "build_focus",
+                "build_focus",
+                aurora_i18n::tr!("toolbar-command-build-focus"),
+                "Digit1",
+            ),
+            (
+                5,
+                "build_grab",
+                "build_grab",
+                aurora_i18n::tr!("toolbar-command-build-grab"),
+                "Digit2",
+            ),
+            (
+                1,
+                "entry-pencil-filled",
+                "build_edit",
+                aurora_i18n::tr!("toolbar-command-build-edit"),
+                "Digit3",
+            ),
+            (
+                2,
+                "entry-circle-plus-filled",
+                "build_create",
+                aurora_i18n::tr!("toolbar-command-build-create"),
+                "Digit4",
+            ),
+            (
+                3,
+                "entry-mountain-filled",
+                "build_land",
+                aurora_i18n::tr!("toolbar-command-build-land"),
+                "Digit5",
+            ),
+        ] {
+            let keys = crate::keybinds::chord_label(key, true, false, false);
+            if menu::command(ui, p, entry).toolbar_command_keys_if(id, label, !locked, &keys) {
+                *action = BarAction::Build(mode);
+            }
         }
-    }
+    });
+    menu::command(ui, p, "build-options-menu").submenu("adjustments-filled", aurora_i18n::tr!("build-options-menu"), true, |ui| {
+        build_options_menu(ui, p, action, options);
+    });
+    menu::separator(ui, p);
     // menu_viewer.xml: Build › Object › Edit Particles, greyed out until an
     // object we own is selected (LLEnableEditParticleSource)
     if menu::command(ui, p, "ui-bars-edit-particles").toolbar_command_tip(
@@ -2224,9 +2230,21 @@ fn build_menu(
     ) {
         *action = BarAction::SaveToObjectContents;
     }
-    menu::command(ui, p, "build-options-menu").submenu("adjustments-filled", aurora_i18n::tr!("build-options-menu"), true, |ui| {
-        build_options_menu(ui, p, action, options);
-    });
+    menu::separator(ui, p);
+    if menu::command(ui, p, "avatar-studio-title").check(
+        "accessible-filled",
+        aurora_i18n::tr!("avatar-studio-title"),
+        panels.avatar_studio,
+        true,
+    ) {
+        *action = run_command(ui.ctx(), "avatar_studio", panels);
+    }
+    if menu::command(ui, p, "poser-title").item("wand", aurora_i18n::tr!("poser-title")) {
+        *action = BarAction::Poser;
+    }
+    if menu::command(ui, p, "ik-edit-title").toolbar_command_keys("ik_edit", ik_keys) {
+        *action = BarAction::IkEdit;
+    }
     menu::separator(ui, p);
     // Build › Import: the quick import bar's imports in its order, then the
     // advanced import, the local files and the import options (human
@@ -3287,7 +3305,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         // TogglePerAccountControl FSRenderFriendsOnly
         "RFO" => return BarAction::ToggleFriendsOnly,
         "name_tags" => return BarAction::ToggleNameTags,
-        // View › Show User Interface and World › HUDs › Show HUDs as buttons
+        // View › Show User Interface and World › Display › HUDs › Show HUDs as buttons
         "hide_interface" => return BarAction::ToggleInterface,
         "huds" => return BarAction::ToggleHuds,
         "preferences" => toggle(super::options::WINDOW, &mut panels.settings),
@@ -5018,7 +5036,7 @@ mod tests {
         }
     }
 
-    /// enable_standup_self (indra/newview/llviewermenu.cpp): Me › Stand up
+    /// enable_standup_self (indra/newview/llviewermenu.cpp): Me › Movement › Stand up
     /// is greyed while standing, and while seated with RLVa's @unsit.
     #[test]
     fn me_stand_up_is_enabled_only_while_seated_and_free_to_stand() {
@@ -5653,7 +5671,7 @@ mod tests {
         assert!(!panels.web_browser);
         assert!(super::super::toolbar::ready("RFO"));
         assert!(matches!(run_command(&ctx, "RFO", &mut panels), BarAction::ToggleFriendsOnly));
-        // World › Hide name tags' button
+        // World › Display › Hide name tags' button
         assert!(super::super::toolbar::ready("name_tags"));
         assert!(matches!(run_command(&ctx, "name_tags", &mut panels), BarAction::ToggleNameTags));
         // Show User Interface and Show HUDs' buttons
