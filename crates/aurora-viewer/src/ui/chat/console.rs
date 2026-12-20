@@ -292,8 +292,14 @@ fn card<'a>(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let (pic, _) = ui.allocate_exact_size(egui::vec2(PICTURE, PICTURE), egui::Sense::hover());
-        picture(ui, p, pics, wanted_pics, first, pic);
-        names.push((pic, first));
+        let relay = world.relayed_resident(first);
+        let color = name_color(first, world);
+        picture(ui, p, pics, wanted_pics, first, pic, relay);
+        if let Some(id) = relay {
+            links.push((pic, Link::Agent(id), color));
+        } else {
+            names.push((pic, first));
+        }
         ui.add_space(GAP);
         // (as wide as its text: a short line keeps a small card)
         ui.vertical(|ui| {
@@ -303,7 +309,6 @@ fn card<'a>(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let size = chat_size(ui.ctx(), 12.5);
                 let font = egui::FontId::new(size, crate::ui::fonts::semibold(ui.ctx()));
-                let color = name_color(first, world);
                 let room = text_w - thread::object_tag_space(ui, world, first);
                 let galley = ui.painter().layout(
                     super::overlay_name(world, first).into_owned(),
@@ -313,7 +318,7 @@ fn card<'a>(
                 );
                 let (r, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
                 emoji.paint_galley(ui.painter(), r.min, galley, size, p.ink, 1.0);
-                if let Some(id) = world.relayed_resident(first) {
+                if let Some(id) = relay {
                     links.push((r, Link::Agent(id), color));
                     let tag = thread::object_tag(ui, p, egui::Sense::hover());
                     names.push((tag.rect, first));
@@ -451,14 +456,19 @@ fn picture(
     wanted_pics: &mut HashSet<uuid::Uuid>,
     line: &ChatLine,
     rect: egui::Rect,
+    relay: Option<uuid::Uuid>,
 ) {
-    if is_object(line.kind) {
+    if is_object(line.kind) && relay.is_none() {
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
         let (glyph, tint) = super::object_row::object_glyph(line, p, crate::ui::colors::sender_color(line));
         thread::paint_icon(ui.painter(), glyph, rect.shrink(6.0), tint);
         return;
     }
-    let id = if line.anonymous() { uuid::Uuid::nil() } else { line.source };
+    let id = if line.anonymous() {
+        uuid::Uuid::nil()
+    } else {
+        relay.unwrap_or(line.source)
+    };
     if !id.is_nil() {
         wanted_pics.insert(id);
     }

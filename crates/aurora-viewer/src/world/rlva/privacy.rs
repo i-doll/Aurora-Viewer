@@ -474,8 +474,11 @@ impl World {
         }
         // a sender already hidden (`World::on_chat` decides it first) keeps
         // the stand-in of the name it came with, which another pass would
-        // take for the name
-        if line.speaker != Speaker::Hidden {
+        // take for the name. Keep a relay match already decided on receipt
+        // too, unless name privacy now requires filtering the object.
+        if line.speaker != Speaker::Hidden
+            && (!matches!(line.speaker, Speaker::Relayed(_) | Speaker::AwaitingRelayName(_)) || self.rlva.has("shownames"))
+        {
             let (speaker, from) = self.rlva_sender(scope, line.kind, line.source, std::mem::take(&mut line.from));
             line.speaker = speaker;
             line.from = from;

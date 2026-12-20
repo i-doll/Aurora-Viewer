@@ -29,17 +29,28 @@ where the creators' permission rule requires it.
 ## Relayed speech in nearby chat
 
 **Preferences > RLVa > Link relayed chat to nearby residents** is an Aurora
-option, off by default. With RLVa active, new object speech gets a profile
-link and resident chat colors when the object name matches exactly one known
-nearby resident. Aurora checks display names, usernames and legacy names at
-arrival, within say range for normal speech and whispers or shout range for
-shouts. The match includes yourself and is independent of object ownership.
+option, off by default. With RLVa active, new object speech uses a resident’s
+profile picture, profile link and chat colors when the object name matches
+exactly one known nearby resident. Aurora checks display names, usernames
+and legacy names at arrival. Normal speech, whispers, owner-only messages
+(`llOwnerSay`) and directed speech (`llRegionSayTo`) match residents within
+say range. Shouts use shout range. The match includes yourself and is
+independent of object ownership.
 
-Click **Object** to inspect or block the actual sender. Anyone can rename an
-object, so the profile link alone cannot establish who wrote the message.
-Ambiguous names, IMs, owner messages, directed chat and script errors keep
-their usual presentation. `@shownames` and `@shownearby` suppress matching
-and hide existing relay links while active. No profile match is saved to disk.
+If radar is still loading, a visible resident who just spoke or whispered
+in local chat can also match the next object line within five seconds.
+If their display name is still loading, Aurora checks that same resident
+when the name arrives, for up to 30 seconds or 64 recent lines. A name
+match is still required. The message text can differ.
+
+Click the name or picture to open the resident’s profile. Click **Object** to
+inspect or block the actual sender. Anyone can rename an object, so the name
+and picture cannot establish who wrote the message.
+Ambiguous names, IMs, RLVa command diagnostics and script errors keep
+their usual presentation. As with nearby chat name completion, `@shownearby`
+hides the nearby people list but allows chat names. While `@shownames` is
+active, Aurora skips new matches and hides existing relay links, pictures
+and contact colors. No profile match is saved to disk.
 
 ## Current command families
 
