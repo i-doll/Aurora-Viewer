@@ -931,8 +931,15 @@ pub(super) fn card(
                     ui.add_space(indent);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        let inventory_hidden = matches!(n.data, Data::Delivery { .. }) && super::bars::rlva_windows(ui.ctx()).inventory;
                         for (label, r, primary) in buttons {
-                            if button(ui, p, &label, primary).clicked() {
+                            let enabled = !(inventory_hidden && matches!(r, Response::Open));
+                            if ui
+                                .add_enabled_ui(enabled, |ui| button(ui, p, &label, primary))
+                                .inner
+                                .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"))
+                                .clicked()
+                            {
                                 out = Some(r);
                             }
                         }

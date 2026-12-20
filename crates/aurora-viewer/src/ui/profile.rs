@@ -1932,7 +1932,7 @@ fn overflow_menu(
         if menu::item(ui, p, "coin-filled", aurora_i18n::tr!("common-pay")) {
             crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::PayResident(id));
         }
-        if menu::item(ui, p, "share", aurora_i18n::tr!("common-share")) {
+        if menu::item_if(ui, p, "share", aurora_i18n::tr!("common-share"), !world.rlva.has("showinv")) {
             actions.push(ProfileAction::Share(id));
         }
         // LLAvatarActions::startCall (canCall: voice enabled)
@@ -2441,7 +2441,10 @@ fn pick_detail(
     ui.horizontal_wrapped(|ui| {
         let has_pos = pos != DVec3::ZERO;
         if ui
-            .add_enabled(has_pos, egui::Button::new(aurora_i18n::tr!("ui-profile-show-on-map")))
+            .add_enabled(
+                has_pos && super::context::can_show_on_map(world),
+                egui::Button::new(aurora_i18n::tr!("ui-profile-show-on-map")),
+            )
             .clicked()
         {
             actions.push(ProfileAction::ShowOnMap(pos));
@@ -2668,7 +2671,13 @@ fn classified_detail(
         if ui.button(aurora_i18n::tr!("common-teleport-2")).clicked() {
             actions.push(ProfileAction::Teleport(info.pos_global));
         }
-        if ui.button(aurora_i18n::tr!("common-map")).clicked() {
+        if ui
+            .add_enabled(
+                super::context::can_show_on_map(world),
+                egui::Button::new(aurora_i18n::tr!("common-map")),
+            )
+            .clicked()
+        {
             actions.push(ProfileAction::ShowOnMap(info.pos_global));
         }
         if c.own {
