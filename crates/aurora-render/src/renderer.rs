@@ -26790,6 +26790,11 @@ impl Backend {
             }
             _ => false,
         };
+        // frame generation's frames draw the world's labels apart, with
+        // their alpha, and without their glass (dlss_fg.rs `Labels`)
+        let labels_apart = fg_frame && self.fg.is_some();
+        #[cfg(windows)]
+        let labels_apart = labels_apart || (fg_hudless && self.fg_hudless.as_ref().is_some_and(|h| h.labels().is_some()));
         // ---- egui: its meshes, and what it painted for the world (name
         // tags, floating texts), which the HUD attachments cover
         let mut extra_cmds = Vec::new();
@@ -26816,7 +26821,7 @@ impl Backend {
             let (labels, rest) = ui.primitives.split_at_mut(labels_end);
             // the labels show the scene alone, blurred where they are; the
             // windows show it with its labels and the HUD attachments
-            let label_glass = crate::ui_glass::bounds(labels, scale, size).filter(|_| glass_supported);
+            let label_glass = crate::ui_glass::bounds(labels, scale, size).filter(|_| glass_supported && !labels_apart);
             window_glass = glass_supported && crate::ui_glass::requested(rest);
             if label_glass.is_some() || window_glass {
                 if !self
@@ -27025,12 +27030,19 @@ impl Backend {
             let jobs = crate::ui_frame::paint_jobs(primitives, meshes_uploaded);
             self.egui.render(&mut pass, &jobs, &sd);
         };
+        let fg_labels = self.fg.as_ref().filter(|_| labels_apart && fg_frame).map(|fg| fg.labels());
+        #[cfg(windows)]
+        let fg_labels = fg_labels.or_else(|| self.fg_hudless.as_ref().filter(|_| labels_apart).and_then(|h| h.labels()));
+        if let Some(labels) = fg_labels {
+            labels.clear(&mut encoder);
+        }
+        let labels_view = fg_labels.map_or(&surface_view, |labels| labels.view());
         if !self.label_depth.enabled() {
             // AURORA_LABEL_OCCLUSION=0: over the scene, by egui-wgpu
             if labels_end > 0
                 && let Some(ui) = &mut ui
             {
-                draw_ui(&mut encoder, &surface_view, &ui.primitives[..labels_end]);
+                draw_ui(&mut encoder, labels_view, &ui.primitives[..labels_end]);
                 // egui starts its mesh-buffer iterators at zero on each
                 // render. Empty clips advance them without drawing the
                 // labels a second time with the rest of the interface.
@@ -27039,20 +27051,18 @@ impl Backend {
                 }
             }
         } else if labels_end > 0 && ui.is_some() && self.label_depth.any() {
-            self.label_depth.render(&mut encoder, &surface_view, &self.egui);
-            // frame generation: the window's image with the world labels,
-            // before the HUD attachments and the windows, to draw them on
-            // the generated frame where it has them (fg_labels.rs). Not
-            // under a modal's blur: its whole frame is interface
-            if self.ui_blur.is_none() && crate::fg_labels::enabled() {
-                if let FrameTarget::Offscreen(window) = &surface_tex
-                    && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some())
-                {
-                    self.fg_labels.capture(&self.device, &mut encoder, window, index, self.lost.get());
-                }
-                if fg_frame && let Some(fg) = &mut self.fg {
-                    fg.copy_labelled(&self.device, &mut encoder, &surface_view, self.lost.get());
-                }
+            self.label_depth.render(&mut encoder, labels_view, &self.egui);
+        }
+        if let Some(labels) = fg_labels {
+            labels.over(&mut encoder, &surface_view);
+            if let Some(fg) = self.fg.as_ref().filter(|_| fg_frame) {
+                fg.copy_labeled(&self.device, &mut encoder, &surface_view);
+            }
+            #[cfg(windows)]
+            if let (FrameTarget::Surface(t), Some(interface)) = (&surface_tex, &self.fg_hudless)
+                && fg_hudless
+            {
+                interface.copy_labeled(&mut encoder, &t.texture);
             }
         }
         if !f.rlva_overlays.is_empty() {
