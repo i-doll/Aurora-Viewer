@@ -1076,8 +1076,6 @@ pub struct App {
     /// Rain prototype: the rain's sound (scene/rain_sound.rs).
     rain_sound: crate::scene::rain_sound::RainSound,
     rain_sound_dt: Instant,
-    /// Rain prototype: when it last rained (the ground dries for a while).
-    rain_last: Option<Instant>,
     /// The weather settings as last saved (saved again when changed).
     weather_saved: crate::weather::WeatherSettings,
     /// The Sea panel's settings as last saved.
@@ -2694,7 +2692,6 @@ impl App {
             wind_sound: Default::default(),
             rain_sound: Default::default(),
             rain_sound_dt: Instant::now(),
-            rain_last: None,
             weather_saved: Default::default(),
             sea_saved: Default::default(),
             weather_wind: Default::default(),
@@ -14240,15 +14237,6 @@ impl App {
             snow_prints_epoch: self.scene.snow_trails.epoch,
             snow_fallen: self.scene.snow_trails.fallen,
             rain_look: aurora_render::RainLook {
-                // (made at the first frame with the weather on: its three
-                // images were decoded at start and kept in video memory with
-                // the weather off, where nothing of the snow is drawn)
-                snow_detail: if self.weather_now.enabled {
-                    self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0)
-                } else {
-                    0
-                },
-                snow_rough: self.scene.snow_detail.rough().unwrap_or(0),
                 // (made at the first frame with enhanced water on, decoded
                 // on a worker: with it off nothing draws the foam)
                 water_foam: if self.settings.water_effects.enabled {
@@ -14337,6 +14325,19 @@ impl App {
                     .unwrap_or(0),
             ),
         };
+        let ground = crate::weather::GroundWeather::new(
+            self.weather_now.enabled,
+            fp.rain,
+            &fp.rain_look,
+            gfx.renderer.wet_ground(),
+            gfx.renderer.snow_lying(),
+        );
+        // Sand uses the snow shader too. Rain, fog and wind need none of
+        // the three PNGs or their mip chains.
+        if ground.snow_detail {
+            fp.rain_look.snow_detail = self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0);
+            fp.rain_look.snow_rough = self.scene.snow_detail.rough().unwrap_or(0);
+        }
         // the Director's fades and titles, drawn into the picture
         fp.rlva_overlays.extend(self.director_finish_overlays((w, h)));
         if let Some(view) = studio_view {
@@ -15370,18 +15371,10 @@ impl App {
         // capture is waited for, its pixels are read in the tail below.
         // (nothing of the scene while the 3D drawing is paused behind,
         // texture_budget::Background, busy_pause.rs)
-        // rain prototype: while it rains, and while the ground dries after
-        // (the renderer's wetness memory: about 8 minutes), the terrain
-        // heights and the G-buffer stay
-        // (rain or snow: snow lies and melts for longer, about 15 minutes)
-        if self.weather_now.fall() > 0.0 {
-            self.rain_last = Some(Instant::now());
-        }
-        let raining = self.rain_last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1500));
         // (the terrain under the weather: not while the 3D drawing is paused,
         // which draws none of it, `FrameParams::scene_paused`)
         if !fp.scene_paused {
-            self.scene.update_rain_ground(&self.world, fp.camera_pos, raining);
+            self.scene.update_rain_ground(&self.world, fp.camera_pos, ground.surfaces);
             self.scene
                 .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
         }
@@ -15398,7 +15391,7 @@ impl App {
         // and rain there would compile a pipeline set the closing renderer
         // has to wait for)
         if !self.exit_prompt.quitting() {
-            gfx.renderer.set_rain_surfaces(raining);
+            gfx.renderer.set_rain_surfaces(ground.surfaces);
         }
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
@@ -17697,7 +17690,7 @@ impl App {
         self.frame_profile.settings(|| {
             format!(
                 "{width}x{height} vsync={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
-                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} {:?}",
+                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} weather_surfaces={} {:?}",
                 s.vsync,
                 if s.fps_cap { s.fps_limit } else { 0 },
                 s.draw_distance,
@@ -17708,6 +17701,13 @@ impl App {
                 s.reflection_probes,
                 s.mirrors,
                 s.pbr_enabled,
+                // Saved settings alone never include the weather's G-buffer
+                // request. A pending pipeline has no applied settings yet.
+                match self.last_render.settings {
+                    Some(settings) if settings.rain_surfaces => "on",
+                    Some(_) => "off",
+                    None => "pending",
+                },
                 s.render_settings(),
             )
         });

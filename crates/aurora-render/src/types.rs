@@ -3196,6 +3196,8 @@ pub struct RenderStats {
     /// Aurora Weather: snow lies on the ground (local or the region's), as
     /// the footprints' map and the snow cover read it.
     pub snow_lying: bool,
+    /// Rain still wets the ground or leaves puddles, including frozen ones.
+    pub wet_ground: bool,
     /// DLSS drew this frame (a skipped frame: the last one that reached
     /// the upscale), and in which mode; None when FSR or another
     /// anti-aliasing did (the setting alone cannot tell: FSR stands in

@@ -321,6 +321,28 @@ pub fn clean_on_switch_off(was_on: bool, now: &WeatherSettings) -> bool {
     was_on && !now.enabled
 }
 
+/// The render thread owns drying, freezing and melting. Account for this
+/// frame's inputs immediately, before its results can reach the viewer.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GroundWeather {
+    pub surfaces: bool,
+    pub snow_detail: bool,
+}
+
+impl GroundWeather {
+    pub fn new(enabled: bool, fall: f32, look: &aurora_render::RainLook, wet: bool, snow: bool) -> Self {
+        if !enabled {
+            return Self::default();
+        }
+        let snow_detail = look.snow_settles
+            && (look.fill || look.snow_lying > 0.0 || look.sand > 0.0 || (fall > 0.0 && look.snow > 0.0) || (snow && !look.clean));
+        Self {
+            surfaces: fall > 0.0 || snow_detail || (wet && !look.clean),
+            snow_detail,
+        }
+    }
+}
+
 impl WeatherSettings {
     /// The weather drawn: these settings with what their switches turn off
     /// taken out (`App::update_weather_now`, the window's summary). Off is
@@ -922,6 +944,44 @@ fn env_rain() -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ground_weather_follows_the_renderer_until_cleanup() {
+        let mut look = aurora_render::RainLook {
+            snow_settles: true,
+            ..Default::default()
+        };
+        let dry = GroundWeather::default();
+        let rain = GroundWeather {
+            surfaces: true,
+            snow_detail: false,
+        };
+        let snow = GroundWeather {
+            surfaces: true,
+            snow_detail: true,
+        };
+        assert_eq!(GroundWeather::new(true, 0.0, &look, false, false), dry);
+        assert_eq!(GroundWeather::new(true, 1.0, &look, false, false), rain);
+        assert_eq!(GroundWeather::new(true, 0.0, &look, true, false), rain);
+        assert_eq!(GroundWeather::new(true, 0.0, &look, false, true), snow);
+        assert_eq!(GroundWeather::new(false, 0.0, &look, true, true), dry);
+        look.clean = true;
+        assert_eq!(GroundWeather::new(true, 0.0, &look, true, true), dry);
+        assert_eq!(GroundWeather::new(true, 1.0, &look, true, true), rain);
+        look.fill = true;
+        assert_eq!(GroundWeather::new(true, 0.0, &look, false, false), snow);
+        look.fill = false;
+        look.sand = 0.5;
+        assert_eq!(GroundWeather::new(true, 0.0, &look, false, false), snow);
+        look.sand = 0.0;
+        look.snow_lying = 1.0;
+        assert_eq!(GroundWeather::new(true, 0.0, &look, false, false), snow);
+        look.snow_lying = 0.0;
+        look.snow = 1.0;
+        assert_eq!(GroundWeather::new(true, 1.0, &look, false, false), snow);
+        look.snow_settles = false;
+        assert_eq!(GroundWeather::new(true, 0.0, &look, false, true), dry);
+    }
 
     #[test]
     fn what_falls_fades_as_the_camera_leaves_my_avatar_s_weather() {

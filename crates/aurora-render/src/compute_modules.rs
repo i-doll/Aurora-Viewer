@@ -799,12 +799,6 @@ mod tests {
             "`next_light` (common.wgsl), as there",
         ),
         (
-            "shaders/env.wgsl",
-            "while (j > 0 && zs[j - 1] > gn.z)",
-            1,
-            "an insertion sort's step: `j` goes down by one at each pass, to 0 at most",
-        ),
-        (
             "shaders/object.wgsl",
             "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
             2,

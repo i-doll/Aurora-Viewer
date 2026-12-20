@@ -19647,9 +19647,19 @@ thread.
 The weather's cost, feature by feature: `scripts/weather-profile.py` runs
 the release viewer in demo mode once per scene (no weather, light and heavy
 rain at each quality, a held strike, snow falling, lying and deep, a night
-with and without the northern lights), 20 s each with `AURORA_PROFILE=1`,
-and prints a Markdown table of the medians: frame, GPU, `g_weather` and its
-parts, against the scene without weather. `--scenes` picks some,
+with and without the northern lights, fog, leaves, windblown leaves, dust
+storm and broken clouds), 20 s each with `AURORA_PROFILE=1`. The table reports median
+frame and GPU times, weather passes and clouds separately. Use
+`--scenes base,rain-heavy,snow-deep,weather-off,falling-off --seconds 32`
+with `AURORA_SSR=0` to isolate the weather's G-buffer request.
+The last two scenes lay the same trail, then turn off the main switch
+or only precipitation at frame 360. Check `weather_surfaces` on the
+`perf settings` lines after the switch. It should settle at `off` for the
+first and stay `on` while snow melts for the second. The script skips
+six summaries after startup, a switch or pipeline compilation, excludes missing
+GPU timings and rejects a run with a renderer failure, a panic or no usable
+samples. The trail and
+cloud cameras differ from the base, so their delta is omitted.
 `--parse-only` reads the last runs' logs again.
 
 - `fps`, `frame` (average time of a frame, in ms), `p95`, `max` and `slow`:

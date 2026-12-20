@@ -1661,7 +1661,12 @@ impl Renderer {
         self.settings = s;
     }
 
-    /// Rain prototype: keep the G-buffer while it rains (pipelines and
+    /// The last completed frame still had rainwater on the ground.
+    pub fn wet_ground(&self) -> bool {
+        self.last_stats.wet_ground
+    }
+
+    /// Keep the G-buffer while weather affects the ground (pipelines and
     /// targets follow with a later frame, as with any setting).
     pub fn set_rain_surfaces(&mut self, on: bool) {
         self.settings.rain_surfaces = on;

@@ -269,14 +269,13 @@ pub const RAIN_GROUND_SIZE: u32 = 256;
 /// Rain prototype: cells a side of the wetness memory (`fs_rain_wet_update`).
 pub const RAIN_WET_SIZE: u32 = 512;
 
-/// The wetness memory's two textures (`wet_textures`): the one drawn each
-/// frame and its view, the copy the next frame and the wet ground read and
-/// its view.
+/// The wetness memory's two textures (`wet_textures`): each frame reads
+/// the previous map and writes the other, then swaps their roles.
 pub(crate) type WetTextures = (wgpu::Texture, wgpu::TextureView, wgpu::Texture, wgpu::TextureView);
 
 /// The wetness memory's two textures `size` texels a side.
 pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
-    let wet = |label, usage| {
+    let wet = |label| {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
@@ -289,16 +288,13 @@ pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
             dimension: wgpu::TextureDimension::D2,
             // x the height reached, y how wet, z how deep the snow lies
             format: wgpu::TextureFormat::Rgba32Float,
-            usage,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         })
     };
-    let target = wet(
-        "rain wetness (drawn)",
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-    );
+    let target = wet("rain wetness A");
     let target_view = target.create_view(&Default::default());
-    let read = wet("rain wetness", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+    let read = wet("rain wetness B");
     let read_view = read.create_view(&Default::default());
     (target, target_view, read, read_view)
 }
@@ -307,12 +303,12 @@ pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
 /// its base map, its grid points' reading of it and the ground under them,
 /// its triangles judged, its points' pillows and banks.
 pub(crate) struct SnowBaseTextures {
-    pub base: WetTextures,
-    pub points: WetTextures,
-    pub ground: WetTextures,
-    pub cells: WetTextures,
-    pub pillow: WetTextures,
-    pub bank: WetTextures,
+    pub base: wgpu::TextureView,
+    pub points: wgpu::TextureView,
+    pub ground: wgpu::TextureView,
+    pub cells: wgpu::TextureView,
+    pub pillow: wgpu::TextureView,
+    pub bank: wgpu::TextureView,
 }
 
 impl SnowBaseTextures {
@@ -324,7 +320,7 @@ impl SnowBaseTextures {
             (1, 1, 1, 1, 1)
         };
         Self {
-            base: wet_textures(device, base),
+            base: points_textures(device, base, base),
             points: points_textures(device, wide, tall),
             ground: points_textures(device, wide, tall),
             cells: points_textures(device, cells_wide, cells_tall),
@@ -334,12 +330,11 @@ impl SnowBaseTextures {
     }
 }
 
-/// Deep snow's grid points' two textures, `wide` by `tall` (`fs_snow_points`):
-/// the one drawn each frame and the copy the deep snow's vertices read.
-pub(crate) fn points_textures(device: &wgpu::Device, wide: u32, tall: u32) -> WetTextures {
-    let points = |label, usage| {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
+/// Each map has one writer pass. Later passes sample that same image.
+fn points_textures(device: &wgpu::Device, wide: u32, tall: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("deep snow grid"),
             size: wgpu::Extent3d {
                 width: wide,
                 height: tall,
@@ -349,21 +344,10 @@ pub(crate) fn points_textures(device: &wgpu::Device, wide: u32, tall: u32) -> We
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba32Float,
-            usage,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         })
-    };
-    let target = points(
-        "deep snow points (drawn)",
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-    );
-    let target_view = target.create_view(&Default::default());
-    let read = points(
-        "deep snow points",
-        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-    );
-    let read_view = read.create_view(&Default::default());
-    (target, target_view, read, read_view)
+        .create_view(&Default::default())
 }
 
 /// The footprints' map's two textures `size` texels a side: the one drawn
@@ -804,7 +788,7 @@ pub(crate) struct WaterGpu {
     /// Where the uploaded rain ground is: origin x, y, extent (0: none).
     pub rain_area: [f32; 3],
     /// Rain prototype: the wetness memory, drawn into `rain_wet_target`
-    /// each frame and copied into `rain_wet` (frame group binding 27),
+    /// each frame and exchanged with `rain_wet` (frame group binding 27),
     /// which the next update and the wet ground read.
     pub rain_wet_target: wgpu::Texture,
     pub rain_wet_target_view: wgpu::TextureView,
@@ -819,48 +803,9 @@ pub(crate) struct WaterGpu {
     pub snow_trail_target_view: wgpu::TextureView,
     pub snow_trail: wgpu::Texture,
     pub snow_trail_view: wgpu::TextureView,
-    /// What deep snow lies on round my avatar (`fs_snow_base`): drawn into
-    /// `snow_base_target` and copied into `snow_base` (frame binding 39).
-    pub snow_base_target: wgpu::Texture,
-    pub snow_base_target_view: wgpu::TextureView,
-    pub snow_base: wgpu::Texture,
-    pub snow_base_view: wgpu::TextureView,
-    /// Texels a side of the footprints' map and of deep snow's base map:
-    /// `SNOW_TRAIL_SIZE` and `SNOW_BASE_SIZE` while they are drawn, 1
-    /// otherwise.
+    pub(crate) snow_maps: SnowBaseTextures,
     pub snow_trail_size: u32,
     pub snow_base_size: u32,
-    /// Deep snow's grid points (`fs_snow_points`): drawn into
-    /// `snow_points_target` and copied into `snow_points` (frame binding
-    /// 40); made and dropped with the base map.
-    pub snow_points_target: wgpu::Texture,
-    pub snow_points_target_view: wgpu::TextureView,
-    pub snow_points: wgpu::Texture,
-    pub snow_points_view: wgpu::TextureView,
-    /// The same points' ground (`fs_snow_points`' second output): drawn
-    /// into `snow_ground_target`, copied into `snow_ground` (frame binding
-    /// 41).
-    pub snow_ground_target: wgpu::Texture,
-    pub snow_ground_target_view: wgpu::TextureView,
-    pub snow_ground: wgpu::Texture,
-    pub snow_ground_view: wgpu::TextureView,
-    /// Deep snow's grid triangles judged this frame (`fs_snow_cells`):
-    /// drawn into `snow_cells_target`, copied into `snow_cells` (frame
-    /// binding 42).
-    pub snow_cells_target: wgpu::Texture,
-    pub snow_cells_target_view: wgpu::TextureView,
-    pub snow_cells: wgpu::Texture,
-    pub snow_cells_view: wgpu::TextureView,
-    /// Deep snow's grid points' shape (`fs_snow_point_shape`): pillows and
-    /// banks, drawn into the targets and copied (frame bindings 43, 44).
-    pub snow_pillow_target: wgpu::Texture,
-    pub snow_pillow_target_view: wgpu::TextureView,
-    pub snow_pillow: wgpu::Texture,
-    pub snow_pillow_view: wgpu::TextureView,
-    pub snow_bank_target: wgpu::Texture,
-    pub snow_bank_target_view: wgpu::TextureView,
-    pub snow_bank: wgpu::Texture,
-    pub snow_bank_view: wgpu::TextureView,
     ground_snapshot: Option<std::sync::Arc<[[f32; 2]]>>,
     sea_snapshot: Option<std::sync::Arc<[[f32; 8]]>>,
     sea_prev_snapshot: Option<std::sync::Arc<[[f32; 8]]>>,
@@ -1112,47 +1057,8 @@ impl WaterGpu {
         self.snow_trail_size = size;
     }
 
-    /// Deep snow's base map at `size` texels a side (`wet_textures`), and its
-    /// grid points' textures (`points_textures`) with it.
     pub(crate) fn install_base(&mut self, made: SnowBaseTextures, size: u32) {
-        let SnowBaseTextures {
-            base: made,
-            points,
-            ground,
-            cells,
-            pillow,
-            bank,
-        } = made;
-        let (target, target_view, read, read_view) = pillow;
-        self.snow_pillow_target = target;
-        self.snow_pillow_target_view = target_view;
-        self.snow_pillow = read;
-        self.snow_pillow_view = read_view;
-        let (target, target_view, read, read_view) = bank;
-        self.snow_bank_target = target;
-        self.snow_bank_target_view = target_view;
-        self.snow_bank = read;
-        self.snow_bank_view = read_view;
-        let (target, target_view, read, read_view) = cells;
-        self.snow_cells_target = target;
-        self.snow_cells_target_view = target_view;
-        self.snow_cells = read;
-        self.snow_cells_view = read_view;
-        let (target, target_view, read, read_view) = ground;
-        self.snow_ground_target = target;
-        self.snow_ground_target_view = target_view;
-        self.snow_ground = read;
-        self.snow_ground_view = read_view;
-        let (target, target_view, read, read_view) = points;
-        self.snow_points_target = target;
-        self.snow_points_target_view = target_view;
-        self.snow_points = read;
-        self.snow_points_view = read_view;
-        let (target, target_view, read, read_view) = made;
-        self.snow_base_target = target;
-        self.snow_base_target_view = target_view;
-        self.snow_base = read;
-        self.snow_base_view = read_view;
+        self.snow_maps = made;
         self.snow_base_size = size;
     }
 
@@ -1256,15 +1162,10 @@ impl WaterGpu {
         let rain_ground_view = rain_ground.create_view(&Default::default());
         let (rain_wet_target, rain_wet_target_view, rain_wet, rain_wet_view) = wet_textures(device, RAIN_WET_SIZE);
         // (one texel a side until snow lies: `Renderer` makes them their
-        // size while they are drawn: 32 MB the footprints' map, about 90 MB
+        // size while they are drawn: 32 MB the footprints' map, about 45 MB
         // deep snow's, `SnowBaseTextures`)
         let (snow_trail_target, snow_trail_target_view, snow_trail, snow_trail_view) = trail_textures(device, 1);
-        let (snow_base_target, snow_base_target_view, snow_base, snow_base_view) = wet_textures(device, 1);
-        let (snow_points_target, snow_points_target_view, snow_points, snow_points_view) = points_textures(device, 1, 1);
-        let (snow_ground_target, snow_ground_target_view, snow_ground, snow_ground_view) = points_textures(device, 1, 1);
-        let (snow_cells_target, snow_cells_target_view, snow_cells, snow_cells_view) = points_textures(device, 1, 1);
-        let (snow_pillow_target, snow_pillow_target_view, snow_pillow, snow_pillow_view) = points_textures(device, 1, 1);
-        let (snow_bank_target, snow_bank_target_view, snow_bank, snow_bank_view) = points_textures(device, 1, 1);
+        let snow_maps = SnowBaseTextures::new(device, false);
         let caustics = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("refracted water light"),
             size: wgpu::Extent3d {
@@ -1314,32 +1215,9 @@ impl WaterGpu {
             snow_trail_target_view,
             snow_trail,
             snow_trail_view,
-            snow_base_target,
-            snow_base_target_view,
-            snow_base,
-            snow_base_view,
+            snow_maps,
             snow_trail_size: 1,
             snow_base_size: 1,
-            snow_points_target,
-            snow_points_target_view,
-            snow_points,
-            snow_points_view,
-            snow_ground_target,
-            snow_ground_target_view,
-            snow_ground,
-            snow_ground_view,
-            snow_cells_target,
-            snow_cells_target_view,
-            snow_cells,
-            snow_cells_view,
-            snow_pillow_target,
-            snow_pillow_target_view,
-            snow_pillow,
-            snow_pillow_view,
-            snow_bank_target,
-            snow_bank_target_view,
-            snow_bank,
-            snow_bank_view,
             ground_snapshot: None,
             sea_snapshot: None,
             sea_prev_snapshot: None,
@@ -1385,32 +1263,9 @@ impl WaterGpu {
             snow_trail_target_view,
             snow_trail,
             snow_trail_view,
-            snow_base_target,
-            snow_base_target_view,
-            snow_base,
-            snow_base_view,
+            snow_maps,
             snow_trail_size,
             snow_base_size,
-            snow_points_target,
-            snow_points_target_view,
-            snow_points,
-            snow_points_view,
-            snow_ground_target,
-            snow_ground_target_view,
-            snow_ground,
-            snow_ground_view,
-            snow_cells_target,
-            snow_cells_target_view,
-            snow_cells,
-            snow_cells_view,
-            snow_pillow_target,
-            snow_pillow_target_view,
-            snow_pillow,
-            snow_pillow_view,
-            snow_bank_target,
-            snow_bank_target_view,
-            snow_bank,
-            snow_bank_view,
             // sized by the resolution or the sea, or the water's own state:
             // made again
             view: _,
@@ -1452,17 +1307,7 @@ impl WaterGpu {
             (snow_trail_target, snow_trail_target_view, snow_trail, snow_trail_view),
             snow_trail_size,
         );
-        self.install_base(
-            SnowBaseTextures {
-                base: (snow_base_target, snow_base_target_view, snow_base, snow_base_view),
-                points: (snow_points_target, snow_points_target_view, snow_points, snow_points_view),
-                ground: (snow_ground_target, snow_ground_target_view, snow_ground, snow_ground_view),
-                cells: (snow_cells_target, snow_cells_target_view, snow_cells, snow_cells_view),
-                pillow: (snow_pillow_target, snow_pillow_target_view, snow_pillow, snow_pillow_view),
-                bank: (snow_bank_target, snow_bank_target_view, snow_bank, snow_bank_view),
-            },
-            snow_base_size,
-        );
+        self.install_base(snow_maps, snow_base_size);
     }
 
     /// Returns whether the sampled view changed (the frame groups then rebind it).
@@ -2137,8 +1982,8 @@ mod tests {
         assert_eq!(gpu.snow_trail.width(), SNOW_TRAIL_SIZE);
         assert_eq!(gpu.snow_trail_target.width(), SNOW_TRAIL_SIZE);
         assert_eq!(gpu.snow_base_size, SNOW_BASE_SIZE);
-        assert_eq!(gpu.snow_base.width(), SNOW_BASE_SIZE);
-        assert_eq!(gpu.snow_points.width(), SNOW_POINTS_WIDE);
+        assert_eq!(gpu.snow_maps.base.texture().width(), SNOW_BASE_SIZE);
+        assert_eq!(gpu.snow_maps.points.texture().width(), SNOW_POINTS_WIDE);
         assert_eq!(gpu.rain_wet_size, wet);
         assert_eq!(gpu.rain_wet.width(), wet);
     }
