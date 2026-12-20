@@ -4536,11 +4536,11 @@ fn rain_wet_surface(clip: vec2<f32>, uv: vec2<f32>, world: vec3<f32>, n: vec3<f3
     let heavy = frame.rain_wet.w;
     let far = frame.rain_look.y;
     let raining = rain_liquid();
-    let area = rain_area_shape(uv, world);
-    let smooth_area = area.w < 100.0;
-    // per triangle facings (no G-buffer): only smooth, near-level ground,
-    // judged over the area, not the triangle
-    let up = select(smoothstep(0.5, 0.85, build_level), smoothstep(0.95, 0.985, area.z) * select(0.0, 1.0, smooth_area), level_only);
+    // Only the depth-only path needs the area for the film. A build
+    // with a G-buffer needs it later only where water can pool.
+    var area = vec4<f32>(0.0);
+    if (level_only) { area = rain_area_shape(uv, world); }
+    let up = select(smoothstep(0.5, 0.85, build_level), smoothstep(0.95, 0.985, area.z) * select(0.0, 1.0, area.w < 100.0), level_only);
     let reach = up * open * (1.0 - smoothstep(far * 0.75, far, dist));
     if (reach < 0.01) { return vec4<f32>(0.0); }
 
@@ -4575,53 +4575,58 @@ fn rain_wet_surface(clip: vec2<f32>, uv: vec2<f32>, world: vec3<f32>, n: vec3<f3
         inside = shape + clamp(ts.x * 5.0, -0.3, 0.3) - pool_level;
         puddle = smoothstep(0.0, 0.05, inside) * flat_ground;
         puddle *= smoothstep(0.15, 0.4, open);
-    } else {
+    } else if (build_level > 0.985) {
+        if (!level_only) { area = rain_area_shape(uv, world); }
         // on a build (a floor, a road, a roof): the screen's rules
         let pool_level = mix(0.78, 0.53, sqrt(heavy));
         let dip = clamp(-area.w * 4.0, 0.0, 0.15);
-        let flat_area = smoothstep(0.95, 0.98, area.z) * select(0.0, 1.0, smooth_area) * (1.0 - smoothstep(0.0, 0.02, area.w))
+        let flat_area = smoothstep(0.95, 0.98, area.z) * select(0.0, 1.0, area.w < 100.0) * (1.0 - smoothstep(0.0, 0.02, area.w))
             * smoothstep(0.985, 0.996, build_level);
         inside = shape + dip - pool_level;
         puddle = smoothstep(0.0, 0.05, inside) * flat_area;
         puddle *= smoothstep(0.15, 0.4, open);
     }
 
-    // damp: how wet each spot is. The cracks hold water first (pixels
-    // darker than their surroundings: the gaps between cobbles, the grain
-    // of wood), then patches, then all of it as the rain gets heavier.
-    let px = frame.screen.zw * 3.0;
-    var around = 0.0;
-    around += dot(textureSampleLevel(scene_tex, lin_clamp, uv + vec2<f32>(px.x, px.y), 0.0).rgb, lum);
-    around += dot(textureSampleLevel(scene_tex, lin_clamp, uv + vec2<f32>(-px.x, px.y), 0.0).rgb, lum);
-    around += dot(textureSampleLevel(scene_tex, lin_clamp, uv + vec2<f32>(px.x, -px.y), 0.0).rgb, lum);
-    around += dot(textureSampleLevel(scene_tex, lin_clamp, uv + vec2<f32>(-px.x, -px.y), 0.0).rgb, lum);
-    around *= 0.25;
-    let luma = dot(base, lum);
-    let crack = smoothstep(0.05, 0.3, (around - luma) / max(around, 1e-3));
-    let patches = water_fx_noise(world.xy * 0.35 + vec2<f32>(17.0, 3.0));
-    let soaked = clamp(heavy * 2.2 + crack * 0.6 + (patches - 0.5) * 0.5 - 0.15, 0.0, 1.0);
+    // Both liquid and frozen puddles replace the film at full coverage.
+    var color = vec3<f32>(0.0);
+    if (puddle < 1.0) {
+        // damp: how wet each spot is. The cracks hold water first (pixels
+        // darker than their surroundings: the gaps between cobbles, the grain
+        // of wood), then patches, then all of it as the rain gets heavier.
+        let px = frame.screen.zw * 3.0;
+        var around = 0.0;
+        around += dot(textureSampleLevel(scene_tex, lin_clamp, uv + vec2<f32>(px.x, px.y), 0.0).rgb, lum);
+        around += dot(textureSampleLevel(scene_tex, lin_clamp, uv + vec2<f32>(-px.x, px.y), 0.0).rgb, lum);
+        around += dot(textureSampleLevel(scene_tex, lin_clamp, uv + vec2<f32>(px.x, -px.y), 0.0).rgb, lum);
+        around += dot(textureSampleLevel(scene_tex, lin_clamp, uv + vec2<f32>(-px.x, -px.y), 0.0).rgb, lum);
+        around *= 0.25;
+        let luma = dot(base, lum);
+        let crack = smoothstep(0.05, 0.3, (around - luma) / max(around, 1e-3));
+        let patches = water_fx_noise(world.xy * 0.35 + vec2<f32>(17.0, 3.0));
+        let soaked = clamp(heavy * 2.2 + crack * 0.6 + (patches - 0.5) * 0.5 - 0.15, 0.0, 1.0);
 
-    // wet things are darker and their colours deeper (the water film stops
-    // the light scattering off the surface's roughness), porous ones most
-    let darker = base * mix(1.0, mix(0.82, 0.5, porosity), soaked);
-    // tinted rain stains what it soaks (white rain, the tint's default,
-    // leaves it as it was)
-    let stain = mix(vec3<f32>(1.0), rain_tint().rgb, soaked * min(0.35 * rain_tint().a + 0.5 * liquid_thickness(), 1.0));
-    let deeper = max(mix(vec3<f32>(dot(darker, lum)), darker, 1.0 + 0.3 * soaked), vec3<f32>(0.0)) * stain;
-    // a film of water: a sheen of the sky and the lamps, faint on porous
-    // ground; nothing is added where the sky would only lighten it into a
-    // haze. The film evens out the surface's small bumps: its facing is
-    // halfway to level, so the bevels of normal maps do not each catch a
-    // highlight (bright outlines around every stone and leaf).
-    let film = soaked * mix(0.35, 0.1, porosity) * mix(1.0, 0.3, liquid_thickness());
-    let nf = normalize(mix(n, vec3<f32>(0.0, 0.0, 1.0), 0.5));
-    let rd = reflect(-view, nf);
-    let fresnel_d = 0.02037 + 0.97963 * pow(1.0 - max(dot(nf, view), 0.0), 5.0);
-    let sky = sky_color(vec3<f32>(rd.xy, abs(rd.z)));
-    let sheen = max(sky * fresnel_d - deeper * 0.5, vec3<f32>(0.0)) * film;
-    let glint_across = mix(0.05, 0.12, porosity);
-    let glints = rain_wet_lamps(world, clip, nf, view, glint_across, glint_across * 4.0) * film * 0.15;
-    var color = deeper + sheen + glints;
+        // wet things are darker and their colours deeper (the water film stops
+        // the light scattering off the surface's roughness), porous ones most
+        let darker = base * mix(1.0, mix(0.82, 0.5, porosity), soaked);
+        // tinted rain stains what it soaks (white rain, the tint's default,
+        // leaves it as it was)
+        let stain = mix(vec3<f32>(1.0), rain_tint().rgb, soaked * min(0.35 * rain_tint().a + 0.5 * liquid_thickness(), 1.0));
+        let deeper = max(mix(vec3<f32>(dot(darker, lum)), darker, 1.0 + 0.3 * soaked), vec3<f32>(0.0)) * stain;
+        // a film of water: a sheen of the sky and the lamps, faint on porous
+        // ground; nothing is added where the sky would only lighten it into a
+        // haze. The film evens out the surface's small bumps: its facing is
+        // halfway to level, so the bevels of normal maps do not each catch a
+        // highlight (bright outlines around every stone and leaf).
+        let film = soaked * mix(0.35, 0.1, porosity) * mix(1.0, 0.3, liquid_thickness());
+        let nf = normalize(mix(n, vec3<f32>(0.0, 0.0, 1.0), 0.5));
+        let rd = reflect(-view, nf);
+        let fresnel_d = 0.02037 + 0.97963 * pow(1.0 - max(dot(nf, view), 0.0), 5.0);
+        let sky = sky_color(vec3<f32>(rd.xy, abs(rd.z)));
+        let sheen = max(sky * fresnel_d - deeper * 0.5, vec3<f32>(0.0)) * film;
+        let glint_across = mix(0.05, 0.12, porosity);
+        let glints = rain_wet_lamps(world, clip, nf, view, glint_across, glint_across * 4.0) * film * 0.15;
+        color = deeper + sheen + glints;
+    }
 
     if (puddle > 0.01 && puddles_frozen()) {
         // ice: a milky, frosted sheet rather than a mirror. Frost grows
@@ -5600,7 +5605,12 @@ fn with_snow(wet: vec4<f32>, snow: vec4<f32>) -> vec4<f32> {
 
 // Whether the wet pass's pixel is deep snow's (`deep_snow_over`): none
 // while no snow can lie.
-fn rain_deep_snow(world: vec3<f32>) -> f32 {
+fn rain_deep_snow(world: vec3<f32>, pixel: vec2<f32>) -> f32 {
+    // The prepass already drew solid snow here. Unmarked pixels still
+    // need the thin-cover and footprint tests in deep_snow_over.
+    if ((u32(frame.snow_cover.z + 0.5) & 16u) != 0u && textureLoad(snow_mask, vec2<i32>(pixel), 0).r > 0.5) {
+        return 1.0;
+    }
     if (!snow_about()) { return 0.0; }
     return deep_snow_over(world);
 }
@@ -5616,7 +5626,7 @@ fn fs_rain_wet(in: RainWetOut) -> @location(0) vec4<f32> {
     if (world.z < frame.params.y) { discard; }
     if (rain_debug > 1.5 && rain_debug < 2.5) { return snow_debug_color(world, rain_depth_normal(uv, world)); }
     if (rain_debug > 0.5 && rain_debug < 1.5) { return rain_debug_color(world); }
-    let deep = rain_deep_snow(world);
+    let deep = rain_deep_snow(world, in.clip.xy);
     if (deep > 0.5) { discard; }
     // (the snow is asked for at one place: `snow_cover` holds the fog's test,
     // the sea's waves, and each call of it was that code again)
@@ -5715,7 +5725,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
         return snow_debug_color(world, dn);
     }
     if (rain_debug > 0.5 && rain_debug < 1.5) { return rain_debug_color(world); }
-    let deep = rain_deep_snow(world);
+    let deep = rain_deep_snow(world, in.clip.xy);
     if (deep > 0.5) { discard; }
     // (the snow is asked for at one place, as in fs_rain_wet: by the
     // depth's smooth facing, or the G-buffer's `snow_n`)
@@ -7303,9 +7313,28 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
         vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u),
         vec2<u32>(0u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u));
     let quad = vertex / 6u;
-    let level = min(quad / (n * n), levels - 1u);
-    let local = quad % (n * n);
-    let cell_ij = vec2<u32>(local % n, local / n);
+    let square = n * n;
+    let ring = square * 3u / 4u;
+    let level = select(0u, 1u + (quad - square) / ring, quad >= square);
+    let q = snow_square(level, n, levels);
+    var cell_ij = vec2<u32>(quad % n, quad / n);
+    if (level > 0u) {
+        // Row-major traversal around the finer square. Its snapped centre
+        // can be one coarse cell ahead on either axis (snow_cell_skipped).
+        let hole = vec2<u32>(floor(q.me / q.s) - q.origin) - vec2<u32>(n / 4u);
+        let local = quad - square - (level - 1u) * ring;
+        let start = hole.y * n;
+        if (local < start) {
+            cell_ij = vec2<u32>(local % n, local / n);
+        } else if (local < start + square / 4u) {
+            let middle = local - start;
+            let x = middle % (n / 2u);
+            cell_ij = vec2<u32>(select(x, x + n / 2u, x >= hole.x), hole.y + middle / (n / 2u));
+        } else {
+            let tail = local + square / 4u;
+            cell_ij = vec2<u32>(tail % n, tail / n);
+        }
+    }
     // Nested squares around my avatar (not the camera: orbiting leaves
     // them still), each `n` cells a side, each level's cells twice its
     // finer one's. Each is centred on me snapped to twice its own cell, so
@@ -7314,7 +7343,6 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     // slides over the ground (one warped grid moved its coarse cells a fine
     // cell at a time, and they changed shape: the snow's outline popped)
     let cam = frame.camera_pos.xyz;
-    let q = snow_square(level, n, levels);
     let me = q.me;
     var out: SnowMeshOut;
     out.valid = 0.0;

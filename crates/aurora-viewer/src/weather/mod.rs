@@ -337,7 +337,8 @@ impl GroundWeather {
         let snow_detail = look.snow_settles
             && (look.fill || look.snow_lying > 0.0 || look.sand > 0.0 || (fall > 0.0 && look.snow > 0.0) || (snow && !look.clean));
         Self {
-            surfaces: fall > 0.0 || snow_detail || (wet && !look.clean),
+            // Blowing sand uses surface normals even when drifts are disabled.
+            surfaces: fall > 0.0 || look.sand > 0.0 || snow_detail || (wet && !look.clean),
             snow_detail,
         }
     }
@@ -981,6 +982,9 @@ mod tests {
         assert_eq!(GroundWeather::new(true, 1.0, &look, false, false), snow);
         look.snow_settles = false;
         assert_eq!(GroundWeather::new(true, 0.0, &look, false, true), dry);
+        look.sand = 0.5;
+        assert_eq!(GroundWeather::new(true, 0.0, &look, false, false), rain);
+        assert_eq!(GroundWeather::new(false, 0.0, &look, false, false), dry);
     }
 
     #[test]

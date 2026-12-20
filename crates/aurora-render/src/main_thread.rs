@@ -317,6 +317,29 @@ impl AvatarWeather {
     }
 }
 
+/// A threaded draw can return statistics from before the latest ground
+/// reset. Keep the requested state until that packet is acknowledged.
+#[derive(Default)]
+struct GroundReset(Option<(u64, bool)>);
+
+impl GroundReset {
+    fn submit(&mut self, index: u64, clean: bool, fill: bool) {
+        if clean || fill {
+            self.0 = Some((index, fill));
+        }
+    }
+
+    fn complete(&mut self, index: u64) {
+        if self.0.is_some_and(|(sent, _)| index >= sent) {
+            self.0 = None;
+        }
+    }
+
+    fn ground(&self, wet: bool, snow: bool) -> (bool, bool) {
+        self.0.map_or((wet, snow), |(_, fill)| (false, fill))
+    }
+}
+
 /// Handles of the scene's buffers (reference counted: no GPU work).
 fn scene_gpu(
     records: &RecordStore,
@@ -473,6 +496,7 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    ground_reset: GroundReset,
     fresh: bool,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
@@ -1174,6 +1198,7 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            ground_reset: GroundReset::default(),
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
@@ -1663,7 +1688,7 @@ impl Renderer {
 
     /// The last completed frame still had rainwater on the ground.
     pub fn wet_ground(&self) -> bool {
-        self.last_stats.wet_ground
+        self.ground_reset.ground(self.last_stats.wet_ground, self.last_stats.snow_lying).0
     }
 
     /// Keep the G-buffer while weather affects the ground (pipelines and
@@ -1707,7 +1732,7 @@ impl Renderer {
     /// finished. The app's footprints and snow work wait for it, or for snow
     /// falling.
     pub fn snow_lying(&self) -> bool {
-        self.last_stats.snow_lying
+        self.ground_reset.ground(self.last_stats.wet_ground, self.last_stats.snow_lying).1
     }
 
     /// The last frame the backend finished was drawn with the settings last
@@ -1925,6 +1950,7 @@ impl Renderer {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
+        self.ground_reset.complete(r.index);
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -2334,6 +2360,7 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        self.ground_reset.submit(index, params.rain_look.clean, params.rain_look.fill);
         let packet = FramePacket {
             output,
             index,
@@ -3339,6 +3366,23 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ground_reset_waits_for_its_own_frame() {
+        let mut reset = GroundReset::default();
+        reset.submit(5, false, true);
+        reset.complete(4);
+        assert_eq!(reset.ground(false, false), (false, true));
+        reset.submit(6, true, false);
+        reset.complete(5);
+        assert_eq!(reset.ground(true, true), (false, false));
+        reset.complete(6);
+        assert_eq!(reset.ground(true, false), (true, false));
+        reset.submit(7, true, true);
+        assert_eq!(reset.ground(true, false), (false, true));
+        reset.complete(7);
+        assert_eq!(reset.ground(false, false), (false, false));
+    }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked
     /// minimised, so frames stop asking for a swapchain image; restored, it

@@ -19655,7 +19655,7 @@ with `AURORA_SSR=0` to isolate the weather's G-buffer request.
 The last two scenes lay the same trail, then turn off the main switch
 or only precipitation at frame 360. Check `weather_surfaces` on the
 `perf settings` lines after the switch. It should settle at `off` for the
-first and stay `on` while snow melts for the second. The script skips
+first and stay `on` while snow melts for the second. A transition needs a fresh\nsettings line after the switch, even if the surface state stays the same. The script skips
 six summaries after startup, a switch or pipeline compilation, excludes missing
 GPU timings and rejects a run with a renderer failure, a panic or no usable
 samples. The trail and

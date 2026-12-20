@@ -4555,11 +4555,11 @@ impl DeepSnowMesh {
         [self.reach, (self.cells * 16 + self.levels) as f32]
     }
 
-    /// The vertices of its draw: six a cell, every square whole (the
-    /// cells another square covers, or past the reach, are dropped in the
-    /// vertex stage).
+    /// The finest square and the surrounding rings. Each finer square
+    /// occupies a quarter of the next one (vs_snow_mesh).
     fn vertices(&self) -> u32 {
-        self.levels * self.cells * self.cells * 6
+        let square = self.cells * self.cells;
+        (square + (self.levels - 1) * (square * 3 / 4)) * 6
     }
 }
 
@@ -8853,7 +8853,7 @@ impl Backend {
         });
         let snow_mesh = pipe(PipeDesc {
             vb: Vb::None,
-            cull: None,
+            cull: Some(wgpu::Face::Back),
             blend: Some(suppress),
             write_mask: wgpu::ColorWrites::ALL,
             depth_write: true,
@@ -8868,7 +8868,7 @@ impl Backend {
         let snow_depth = [
             pipe(PipeDesc {
                 vb: Vb::None,
-                cull: None,
+                cull: Some(wgpu::Face::Back),
                 samples: 1,
                 format: Some(SNOW_MASK_FORMAT),
                 write_mask: wgpu::ColorWrites::ALL,
@@ -8878,7 +8878,7 @@ impl Backend {
             }),
             pipe(PipeDesc {
                 vb: Vb::None,
-                cull: None,
+                cull: Some(wgpu::Face::Back),
                 samples: 1,
                 format: Some(crate::gtao::NORMAL_FORMAT),
                 gbuf: Some(SNOW_MASK_FORMAT),
@@ -16259,6 +16259,27 @@ impl Backend {
             main.features[3] = 1;
         }
         paths |= paths_used(&main);
+        let base_made = self.water_effects.snow_base_size == crate::water_effects::SNOW_BASE_SIZE;
+        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
+            && f.rain_look.deep_snow
+            && !f.cutout
+            && base_made
+            && self.rain_shelter(f);
+        // deep snow's surface is drawn this frame (its grid's points are made)
+        let snow_drawn = points_on;
+        // and in the single-sample depth prepass, after the opaque faces
+        // (env.wgsl `fs_snow_depth`): what every pass that reads that
+        // depth then takes for the surface there. Not where its mark could
+        // not be made (`Targets::snow_mask`), nor with AURORA_SNOW_DEPTH=0
+        let snow_in_prepass = snow_drawn && self.targets.snow_mask.is_some() && {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            SnowDepth::from_env().applied(START.get_or_init(Instant::now).elapsed().as_secs())
+        };
+        // Only the single-sample colour pass uses exactly the marked pixels.
+        // The mask texture can still be allocated on frames that skip it.
+        if snow_in_prepass && self.targets.color_msaa.is_none() {
+            main.snow_cover[2] += 16.0;
+        }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
         // the pipelines compiled for these switches, once they are made:
         // scene pass A and the active blend method draw with them, and they
@@ -17913,7 +17934,6 @@ impl Backend {
         let base_due = self
             .snow_base_drawn
             .is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);
-        let base_made = self.water_effects.snow_base_size == crate::water_effects::SNOW_BASE_SIZE;
         if base_due && base_made && rain_wet && f.rain_look.deep_snow && self.rain_shelter(f) {
             self.snow_base_drawn = Some((base_now.0, base_now.1, Instant::now()));
             let reach = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach).reach;
@@ -17943,11 +17963,6 @@ impl Backend {
             }
         }
         // deep snow's grid points, for its draw below (`fs_snow_points`)
-        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
-            && f.rain_look.deep_snow
-            && !f.cutout
-            && base_made
-            && self.rain_shelter(f);
         if points_on {
             // (only the texels of the levels drawn: the textures are made for
             // 8 levels of 192 cells, and deep snow draws 3 at the default
@@ -18053,16 +18068,6 @@ impl Backend {
             }
         }
         mark(&mut encoder, MARK_WEATHER_MEMORY_END);
-        // deep snow's surface is drawn this frame (its grid's points are made)
-        let snow_drawn = points_on;
-        // and in the single-sample depth prepass, after the opaque faces
-        // (env.wgsl `fs_snow_depth`): what every pass that reads that
-        // depth then takes for the surface there. Not where its mark could
-        // not be made (`Targets::snow_mask`), nor with AURORA_SNOW_DEPTH=0
-        let snow_in_prepass = snow_drawn && self.targets.snow_mask.is_some() && {
-            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-            SnowDepth::from_env().applied(START.get_or_init(Instant::now).elapsed().as_secs())
-        };
         let (pre_opaque, pre_opaque_2s) = if draw_lists.portal_clipping {
             (&self.pipelines.pre_portal, &self.pipelines.pre_portal_2s)
         } else {
@@ -23514,7 +23519,7 @@ mod tests {
         // 4 cm cells, the third 31 m)
         let high = DeepSnowMesh::new(2, 15.0);
         assert_eq!((high.cells, high.levels, high.reach), (192, 3, 15.0));
-        assert_eq!(high.vertices(), 192 * 192 * 3 * 6);
+        assert_eq!(high.vertices(), (192 * 192 * 3 - 2 * 96 * 96) * 6);
         // 40 m: five (the fourth ends at 31 m)
         let far = DeepSnowMesh::new(2, 40.0);
         assert_eq!((far.cells, far.levels), (192, 5));
@@ -23538,6 +23543,39 @@ mod tests {
                     m.levels == 1 || m.cells as f32 * 0.5 * s - 2.0 * s < m.reach * SNOW_MESH_EDGE_END,
                     "{q} {reach}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn snow_ring_covers_each_cell_outside_the_snapped_inner_square_once() {
+        for quality in 0..3 {
+            let mesh = DeepSnowMesh::new(quality, 40.0);
+            let n = mesh.cells;
+            let square = n * n;
+            let ring = square * 3 / 4;
+            assert_eq!(mesh.vertices() / 6, square + (mesh.levels - 1) * ring);
+            for dx in 0..2 {
+                for dy in 0..2 {
+                    let x0 = n / 4 + dx;
+                    let y0 = n / 4 + dy;
+                    let start = y0 * n;
+                    // Mirror vs_snow_mesh and compare to a full square
+                    // filtered by the finer square's actual footprint.
+                    let cells = (0..ring).map(|i| {
+                        if i < start {
+                            i
+                        } else if i < start + square / 4 {
+                            let x = (i - start) % (n / 2);
+                            let y = y0 + (i - start) / (n / 2);
+                            y * n + x + if x >= x0 { n / 2 } else { 0 }
+                        } else {
+                            i + square / 4
+                        }
+                    });
+                    let expected = (0..square).filter(|i| !(x0..x0 + n / 2).contains(&(i % n)) || !(y0..y0 + n / 2).contains(&(i / n)));
+                    assert!(cells.eq(expected));
+                }
             }
         }
     }

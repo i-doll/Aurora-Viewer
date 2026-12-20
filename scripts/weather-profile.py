@@ -155,6 +155,11 @@ def read(path: Path, scene: str = "") -> dict:
         for line in log:
             if any(error in line for error in ("wgpu error:", "renderer initialisation failed", "panicked at")):
                 raise ValueError(f"{path}: renderer failed during profiling")
+            if marker and marker in line:
+                ready = True
+                surfaces = None
+                lines.clear()
+                continue
             if "perf settings:" in line and (match := re.search(r"weather_surfaces=(on|off|pending)", line)):
                 surfaces = match[1]
             if "compiling the scene's pipelines" in line or "compiling the pipelines for" in line:
@@ -163,15 +168,13 @@ def read(path: Path, scene: str = "") -> dict:
             elif "pipelines for " in line and "ready in " in line:
                 compiling = False
                 lines.clear()
-            elif not ready:
-                ready = marker in line
-            elif not compiling and "perf summary:" in line:
+            elif ready and not compiling and "perf summary:" in line:
                 lines.append(line)
     if not ready:
         raise ValueError(f"missing transition: {marker}")
     if compiling:
         raise ValueError("pipelines did not finish compiling")
-    if marker and surfaces is not None:
+    if marker:
         expected = "off" if scene == "weather-off" else "on"
         if surfaces != expected:
             raise ValueError(f"weather surfaces {surfaces}, expected {expected}")
