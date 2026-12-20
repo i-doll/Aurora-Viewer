@@ -37,11 +37,13 @@ import sys
 import time
 from pathlib import Path
 
+TRAIL = {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1"}
+TRANSITIONS = {"weather-off": "main switch off at frame", "falling-off": "Falling card off at frame"}
 NIGHT = {"AURORA_DEMO_NIGHT_SKY": "real:0,20"}
 
 # name: (what it measures, variables)
 SCENES = {
-    "base": ("no weather", {}),
+    "base": ("clear", {}),
     "rain-light": ("light rain", {"AURORA_RAIN": "0.25"}),
     "rain-heavy": ("heavy rain", {"AURORA_RAIN": "1"}),
     "rain-heavy-low": ("heavy rain, Low", {"AURORA_RAIN": "1", "AURORA_WEATHER_QUALITY": "low"}),
@@ -51,6 +53,13 @@ SCENES = {
     "snow-lying": ("snow lying", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1"}),
     "snow-deep": ("deep snow", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1", "AURORA_SNOW_DEEP": "1"}),
     "snow-lying-low": ("snow lying, Low", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1", "AURORA_WEATHER_QUALITY": "low"}),
+    "weather-off": ("after main switch off", {**TRAIL, "AURORA_DEMO_WEATHER_OFF": "360"}),
+    "falling-off": ("snow melting", {**TRAIL, "AURORA_DEMO_FALLING_OFF": "360"}),
+    "fog": ("fog", {"AURORA_FOG": "0.5"}),
+    "leaves": ("falling leaves", {"AURORA_DEBRIS": "leaves"}),
+    "wind": ("windblown leaves", {"AURORA_DEBRIS": "leaves,stream", "AURORA_WEATHER_PRESET": "autumn", "AURORA_FOG": "off"}),
+    "sand": ("dust storm", {"AURORA_WEATHER_PRESET": "dust-storm"}),
+    "clouds": ("broken clouds", {"AURORA_DEMO_CLOUDS": "broken"}),
     "night": ("night, no aurora", dict(NIGHT)),
     "aurora": ("northern lights", {**NIGHT, "AURORA_NORTHERN_LIGHTS": "0.9,0,1"}),
 }
@@ -59,7 +68,7 @@ SCENES = {
 NEUTRAL = {"AURORA_RAIN": "0", "AURORA_SNOW_DEEP": "0", "AURORA_WEATHER_QUALITY": "high"}
 
 # the columns, from each summary line
-KEYS = ["fps", "frame", "gpu", "g_weather", "g_shelter", "g_weather_memory", "g_wet_ground", "g_drops", "g_terrain_sky"]
+KEYS = ["fps", "frame", "gpu", "g_weather", "g_shelter", "g_weather_memory", "g_wet_ground", "g_drops", "g_fog", "g_debris", "g_deep_snow", "g_clouds", "g_terrain_sky"]
 # the first summaries: loading, shaders, the snow memory filling
 WARMUP = 6
 NUMBER = re.compile(r"(\w+)=(-?\d+(?:\.\d+)?)")
@@ -111,7 +120,8 @@ def run(exe: Path, scene: str, seconds: float, logs: Path, size: str, preset: st
     env = dict(os.environ)
     # nothing left over from the shell's own tests
     for k in list(env):
-        if k.startswith(("AURORA_RAIN", "AURORA_SNOW", "AURORA_THUNDER", "AURORA_NORTHERN", "AURORA_WEATHER", "AURORA_DEMO_NIGHT")):
+        if k.startswith(("AURORA_RAIN", "AURORA_SNOW", "AURORA_THUNDER", "AURORA_NORTHERN", "AURORA_WEATHER",
+                         "AURORA_FOG", "AURORA_DEBRIS", "AURORA_DEMO_")):
             del env[k]
     env.update({"AURORA_DEMO": "1", "AURORA_PROFILE": "1", "AURORA_LOG_NAME": log_name(scene)})
     env.update({"AURORA_WINDOW_SIZE": size, "AURORA_GRAPHICS_PRESET": preset})
@@ -120,7 +130,7 @@ def run(exe: Path, scene: str, seconds: float, logs: Path, size: str, preset: st
     # this run's numbers only
     (logs / f"{log_name(scene)}.log").unlink(missing_ok=True)
     print(f"  {scene}: {seconds:.0f} s", flush=True)
-    proc = subprocess.Popen([str(exe), "--title", f"Profile {scene}"], env=env)
+    proc = subprocess.Popen([str(exe), "--title", f"Test weather-{scene} [AUTOMATION - DO NOT TOUCH]"], env=env)
     try:
         time.sleep(seconds)
     finally:
@@ -133,16 +143,47 @@ def run(exe: Path, scene: str, seconds: float, logs: Path, size: str, preset: st
     time.sleep(1.5)
 
 
-def read(path: Path) -> dict:
+def read(path: Path, scene: str = "") -> dict:
     """The median of each key over the scene's summaries, warm-up left out."""
     values = {k: [] for k in KEYS}
-    lines = [l for l in path.read_text(encoding="utf-8", errors="replace").splitlines() if "perf summary:" in l]
+    marker = TRANSITIONS.get(scene)
+    ready = marker is None
+    compiling = False
+    surfaces = None
+    lines = []
+    with path.open(encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if any(error in line for error in ("wgpu error:", "renderer initialisation failed", "panicked at")):
+                raise ValueError(f"{path}: renderer failed during profiling")
+            if "perf settings:" in line and (match := re.search(r"weather_surfaces=(on|off|pending)", line)):
+                surfaces = match[1]
+            if "compiling the scene's pipelines" in line or "compiling the pipelines for" in line:
+                compiling = True
+                lines.clear()
+            elif "pipelines for " in line and "ready in " in line:
+                compiling = False
+                lines.clear()
+            elif not ready:
+                ready = marker in line
+            elif not compiling and "perf summary:" in line:
+                lines.append(line)
+    if not ready:
+        raise ValueError(f"missing transition: {marker}")
+    if compiling:
+        raise ValueError("pipelines did not finish compiling")
+    if marker and surfaces is not None:
+        expected = "off" if scene == "weather-off" else "on"
+        if surfaces != expected:
+            raise ValueError(f"weather surfaces {surfaces}, expected {expected}")
+    # Discard summaries that straddle the switch and pipeline changes.
     for line in lines[WARMUP:]:
         found = dict(NUMBER.findall(line.split("perf summary:", 1)[1]))
+        if float(found.get("gpu", 0)) <= 0:
+            continue
         for k in KEYS:
             if k in found:
                 values[k].append(float(found[k]))
-    return {k: statistics.median(v) if v else None for k, v in values.items()} | {"samples": max(0, len(lines) - WARMUP)}
+    return {k: statistics.median(v) if v else None for k, v in values.items()} | {"samples": len(values["gpu"])}
 
 
 def table(results: dict) -> str:
@@ -151,16 +192,21 @@ def table(results: dict) -> str:
 
     base = results.get("base", {}).get("gpu")
     night = results.get("night", {}).get("gpu")
-    head = "| Scene | fps | frame ms | GPU ms | vs base | weather | shelter | memory | wet ground | drops | samples |"
-    out = [head, "|---" * 11 + "|"]
+    head = "| Scene | fps | frame ms | GPU ms | vs base | weather | shelter | memory | wet ground | drops | fog | debris | deep snow | clouds | samples |"
+    out = [head, "|---" * 15 + "|"]
     for scene, r in results.items():
+        # The footprints and clouds demos move the camera away from the base.
         ref = night if scene == "aurora" else base
+        if scene in TRANSITIONS or scene == "clouds":
+            ref = None
         delta = None if r.get("gpu") is None or ref is None else r["gpu"] - ref
         what = SCENES[scene][0]
         out.append(
             f"| {what} | {cell(r['fps'], 0)} | {cell(r['frame'])} | {cell(r['gpu'])} | "
             f"{'–' if delta is None else f'{delta:+.2f}'} | {cell(r['g_weather'], 3)} | {cell(r['g_shelter'], 3)} | "
-            f"{cell(r['g_weather_memory'], 3)} | {cell(r['g_wet_ground'], 3)} | {cell(r['g_drops'], 3)} | {r['samples']} |"
+            f"{cell(r['g_weather_memory'], 3)} | {cell(r['g_wet_ground'], 3)} | {cell(r['g_drops'], 3)} | "
+            f"{cell(r['g_fog'], 3)} | {cell(r['g_debris'], 3)} | {cell(r['g_deep_snow'], 3)} | "
+            f"{cell(r['g_clouds'], 3)} | {r['samples']} |"
         )
     out.append("")
     out.append("Medians over each scene's seconds (the first ones left out). \"vs base\": GPU time against the scene")
@@ -202,14 +248,22 @@ def main() -> int:
         if not path.exists():
             print(f"no log for {s}: {path}", file=sys.stderr)
             continue
-        results[s] = read(path)
+        try:
+            result = read(path, s)
+        except ValueError as error:
+            print(f"{s}: {error}", file=sys.stderr)
+            continue
+        if not result["samples"]:
+            print(f"{s}: no GPU samples after warm-up, try a longer run", file=sys.stderr)
+            continue
+        results[s] = result
     if not results:
         return 1
     print()
     print(f"Window {args.size}, preset {args.preset}.")
     print()
     print(table(results))
-    return 0
+    return int(len(results) != len(set(scenes)))
 
 
 if __name__ == "__main__":
