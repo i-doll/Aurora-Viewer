@@ -242,6 +242,7 @@ mod rt_lights_debug;
 mod rt_noise;
 mod rt_retirement;
 mod rt_shadows;
+pub mod sbs;
 pub mod second_view;
 mod selection;
 mod setup_work;

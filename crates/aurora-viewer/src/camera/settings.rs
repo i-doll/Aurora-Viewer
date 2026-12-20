@@ -145,6 +145,44 @@ mod first_person_tests {
     }
 
     #[test]
+    fn sbs_settings_round_trip_default_off_and_sanitized() {
+        let defaults: CameraSettings = serde_json::from_str("{}").expect("defaults");
+        assert_eq!(
+            defaults.sbs,
+            SbsSettings {
+                enabled: false,
+                separation_mm: 64.0,
+                convergence_m: 3.0
+            }
+        );
+        let saved = CameraSettings {
+            sbs: SbsSettings {
+                enabled: true,
+                separation_mm: 70.0,
+                convergence_m: 5.0,
+            },
+            ..defaults
+        };
+        let document = serde_json::to_value(&saved).expect("saved document");
+        assert_eq!(document["sbs_3d"], serde_json::json!(true));
+        assert_eq!(document["sbs_separation_mm"], serde_json::json!(70.0));
+        assert_eq!(document["sbs_convergence_m"], serde_json::json!(5.0));
+        let loaded: CameraSettings = serde_json::from_str(&serde_json::to_string(&saved).expect("save")).expect("load");
+        assert_eq!(loaded.sbs, saved.sbs);
+        assert_eq!(loaded.sbs.params().separation_m, 0.07);
+        let wild = CameraSettings {
+            sbs: SbsSettings {
+                enabled: true,
+                separation_mm: 500.0,
+                convergence_m: f32::NAN,
+            },
+            ..loaded
+        }
+        .sanitized();
+        assert_eq!((wild.sbs.separation_mm, wild.sbs.convergence_m), (100.0, 3.0));
+    }
+
+    #[test]
     fn first_person_options_default_off_and_keep_a_saved_choice() {
         let migrated: CameraSettings = serde_json::from_str("{}").unwrap();
         assert!(!migrated.show_avatar_in_mouselook);
@@ -546,6 +584,8 @@ pub struct CameraSettings {
     /// Kept flat in the saved file for compatibility with earlier VR builds.
     #[serde(flatten)]
     pub vr: VrSettings,
+    #[serde(flatten)]
+    pub sbs: SbsSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -571,6 +611,37 @@ impl Default for VrSettings {
             resolution_custom: false,
             gamma: 1.0,
             vibrancy: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SbsSettings {
+    #[serde(rename = "sbs_3d")]
+    pub enabled: bool,
+    #[serde(rename = "sbs_separation_mm")]
+    pub separation_mm: f32,
+    #[serde(rename = "sbs_convergence_m")]
+    pub convergence_m: f32,
+}
+
+impl Default for SbsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            separation_mm: 64.0,
+            convergence_m: 3.0,
+        }
+    }
+}
+
+impl SbsSettings {
+    /// The stereo parameters, whether or not the mode is on.
+    pub(crate) fn params(&self) -> aurora_render::sbs::SbsParams {
+        aurora_render::sbs::SbsParams {
+            separation_m: self.separation_mm / 1000.0,
+            convergence_m: self.convergence_m,
         }
     }
 }
@@ -640,6 +711,7 @@ impl Default for CameraSettings {
             show_interface_in_mouselook: false,
             vr_at_start: false,
             vr: VrSettings::default(),
+            sbs: SbsSettings::default(),
         }
     }
 }
