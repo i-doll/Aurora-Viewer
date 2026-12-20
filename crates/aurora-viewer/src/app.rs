@@ -11308,6 +11308,12 @@ impl App {
         self.world.map.overlays.retain(|h, _| regions.contains_key(h));
     }
 
+    /// The side-by-side glasses' mode is on: its eye renderers are sent
+    /// egui's textures again from its CPU copy (egui_shadow.rs).
+    fn sbs_on(&self) -> bool {
+        self.settings.camera.sbs.enabled
+    }
+
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         if self.demo_shirts.is_some()
             && let Some(g) = &mut self.gfx
@@ -15121,12 +15127,16 @@ impl App {
         let mut textures = self.outside.take_textures();
         textures.append(std::mem::take(&mut full.textures_delta));
         let textures_changed = !textures.set.is_empty();
-        if gpu_recovery::shadow_kept() {
+        if gpu_recovery::shadow_kept() || self.sbs_on() {
             self.egui_shadow.note(&textures);
         }
+        if gfx.renderer.take_sbs_ui_replay() {
+            self.egui_replay = true;
+        }
         if std::mem::take(&mut self.egui_replay) {
-            log::info!("GPU recovery: egui's textures sent again ({} KB)", self.egui_shadow.bytes() >> 10);
+            log::info!("egui's textures sent again ({} KB)", self.egui_shadow.bytes() >> 10);
             textures = self.egui_shadow.replay(textures);
+            gfx.renderer.mark_ui_full_set();
         }
         self.studio_fade(&ctx, &mut full.shapes);
         let egui_frame = self

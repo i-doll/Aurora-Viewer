@@ -16831,7 +16831,8 @@ What the inventory must show with these scenarios:
   and the floating texts are no longer compared with the scene's depth
   (`aurora-render/src/label_depth.rs`): egui-wgpu draws them over the scene,
   as before, and they show through walls. The image only differs where the
-  scene is in front of a label. Scene: `AURORA_DEMO_TAGS=wall`; cost:
+  scene is in front of a label. In the side-by-side glasses mode the labels
+  then stay at the screen's depth in both eyes. Scene: `AURORA_DEMO_TAGS=wall`; cost:
   `r_egui`, `gpu=` and `draws=` of `perf summary` in a crowd
   (`AURORA_DEMO_CROWD=40`, `AURORA_DEMO_POS="129,134"`).
 - **`AURORA_MAP_PRIMS=shapes`**: the outlines of the objects of the

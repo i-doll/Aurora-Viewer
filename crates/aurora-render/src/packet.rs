@@ -130,6 +130,10 @@ pub(crate) struct FramePacket {
     pub params: FrameParams,
     pub lists: DrawLists,
     pub ui: Option<EguiFrame>,
+    /// `ui`'s texture changes hold every texture of the interface whole (the
+    /// main thread sent them all again): renderers made without any can
+    /// draw the interface from this frame on.
+    pub ui_full_set: bool,
     /// The windows of the interface outside the viewer's (outside.rs):
     /// opened, closed, and those to draw after this frame.
     pub outside: crate::outside::Packet,
@@ -220,6 +224,9 @@ pub(crate) struct FrameResult {
     /// (no staging buffer for them, write_staging.rs): their textures are
     /// to be sent again.
     pub lost_textures: Vec<u32>,
+    /// The side-by-side mode's eye renderers miss interface textures: the
+    /// main thread is to send them all again (`FramePacket::ui_full_set`).
+    pub sbs_wants_ui_replay: bool,
     pub spent: Spent,
 }
 

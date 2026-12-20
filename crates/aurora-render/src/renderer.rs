@@ -3111,6 +3111,10 @@ pub(crate) struct Backend {
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     xr_polled: std::time::Instant,
     sbs_world: Option<Box<SbsWorld>>,
+    /// An eye renderer of the side-by-side mode: its shift of the world's
+    /// labels, and the centre camera's view-projection they were placed
+    /// with. None for any other renderer.
+    sbs_eye: Option<(crate::label_depth::EyeShift, Mat4)>,
     /// The eye renderers could not be made: not tried again until the mode
     /// is turned off and on.
     sbs_failed: bool,
@@ -3787,8 +3791,33 @@ struct SbsWorld {
     layout: crate::sbs::EyeLayout,
     params: crate::sbs::SbsParams,
     compositor: crate::sbs_present::Compositor,
-    #[expect(dead_code, reason = "read once the interface is drawn in each eye")]
-    ui_ready: bool,
+    ui: SbsEyeUi,
+}
+
+/// Whether the eye renderers hold every texture of the interface: made
+/// without any, they draw no interface until the main thread sends them all
+/// again (`FramePacket::ui_full_set`), asked for once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SbsEyeUi {
+    ready: bool,
+    asked: bool,
+}
+
+impl SbsEyeUi {
+    /// A frame the eyes draw: whether they get its interface, and whether
+    /// to ask the main thread for every texture.
+    fn frame(&mut self, full_set: bool) -> (bool, bool) {
+        self.ready |= full_set;
+        let ask = !self.ready && !self.asked;
+        self.asked |= ask;
+        (self.ready, ask)
+    }
+
+    /// A frame drawn without the eyes changed the interface's textures:
+    /// theirs are behind until every texture comes again.
+    fn missed(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// An eye's packet drawn from `eye` into `output`, `size` pixels.
@@ -3829,6 +3858,7 @@ fn split_eye_packet(packet: &FramePacket) -> FramePacket {
         params,
         lists,
         ui: None,
+        ui_full_set: false,
         outside: Default::default(),
         surface: packet.surface,
         settings: packet.settings,
@@ -3847,6 +3877,15 @@ fn split_eye_packet(packet: &FramePacket) -> FramePacket {
         input_at: None,
         rt: None,
     }
+}
+
+/// `delta` without the writes into a texture the renderer `holds` does not:
+/// egui-wgpu panics at one. An eye renderer gets every texture whole with the
+/// full set it waits for, so this drops only what it can never draw.
+fn keep_held_writes(delta: &mut egui::TexturesDelta, holds: impl Fn(&egui::TextureId) -> bool) {
+    delta
+        .set
+        .retain(|id, changes| changes.first().is_none_or(egui::epaint::ImageDelta::is_whole) || holds(id));
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -7819,6 +7858,7 @@ impl Backend {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             xr_polled: std::time::Instant::now(),
             sbs_world: None,
+            sbs_eye: None,
             sbs_failed: false,
             snapshot_window: None,
             target_bytes: None,
@@ -14032,6 +14072,7 @@ impl Backend {
             films,
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
+            sbs_wants_ui_replay: false,
             spent,
         }
     }
@@ -14416,7 +14457,7 @@ impl Backend {
             layout,
             params,
             compositor: crate::sbs_present::Compositor::new(&self.device, &self.config),
-            ui_ready: false,
+            ui: SbsEyeUi::default(),
         })
     }
 
@@ -14456,6 +14497,11 @@ impl Backend {
             None => self.shift_weather(shift),
         }
         let Some(layout) = self.sbs_window(&packet) else {
+            if let Some(world) = world.as_mut()
+                && packet.ui.as_ref().is_some_and(|ui| !ui.textures_delta.is_empty())
+            {
+                world.ui.missed();
+            }
             self.sbs_world = world;
             return Err(Box::new(packet));
         };
@@ -14466,7 +14512,6 @@ impl Backend {
                         Ok(eyes) => {
                             world.eyes = eyes;
                             world.layout = layout;
-                            world.ui_ready = false;
                         }
                         Err(e) => {
                             log::warn!("side by side: eye pictures of {}x{} refused: {e}", layout.eye[0], layout.eye[1]);
@@ -14492,7 +14537,9 @@ impl Backend {
             },
         };
         world.params = params;
-        if let Some(mut ui) = packet.ui.take() {
+        // the window's atlas stays current for the frames it draws itself
+        let mut ui = packet.ui.take();
+        if let Some(ui) = &ui {
             self.ui_textures.apply(
                 &mut self.egui,
                 &self.device,
@@ -14501,15 +14548,36 @@ impl Backend {
                 Instant::now(),
                 self.lost.get(),
             );
+        }
+        let (eyes_draw_ui, ask) = world.ui.frame(packet.ui_full_set);
+        if !eyes_draw_ui && let Some(ui) = &mut ui {
             ui.textures_delta.clear();
         }
         let [width, height] = layout.eye;
         let mut proj = packet.params.proj;
         proj.x_axis.x = proj.y_axis.y.abs() * height as f32 / width as f32;
+        let centre = proj * packet.params.view;
+        let focal_px = crate::sbs::focal_px(proj, width as f32);
+        let near = packet.params.near;
         let views = crate::sbs::eye_views(packet.params.view, proj, world.params);
         let mut other = split_eye_packet(&packet);
         aim_eye_packet(&mut packet, views[0], world.eyes[0].clone(), layout.eye);
         aim_eye_packet(&mut other, views[1], world.eyes[1].clone(), layout.eye);
+        let eye_ui = ui.filter(|_| eyes_draw_ui);
+        other.ui = eye_ui.as_ref().map(crate::ui_frame::EguiFrame::duplicate);
+        packet.ui = eye_ui;
+        for (eye, (backend, p)) in world.backends.iter_mut().zip([&mut packet, &mut other]).enumerate() {
+            if let Some(ui) = &mut p.ui {
+                keep_held_writes(&mut ui.textures_delta, |id| backend.ui_textures.holds(&backend.egui, id));
+            }
+            let shift = crate::label_depth::EyeShift {
+                eye,
+                params,
+                focal_px,
+                near,
+            };
+            backend.sbs_eye = Some((shift, centre));
+        }
         for p in [&mut packet, &mut other] {
             p.hover = None;
             p.picks.clear();
@@ -14534,6 +14602,7 @@ impl Backend {
             )
         };
         first.stats.presented = outcome == crate::sbs_present::PresentOutcome::Presented;
+        first.sbs_wants_ui_replay = ask;
         if outcome == crate::sbs_present::PresentOutcome::Reconfigure {
             self.configure_window();
         }
@@ -14908,6 +14977,7 @@ impl Backend {
                 // (what was refused before stays remembered: the water's
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
+                fresh.sbs_eye = self.sbs_eye;
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -14987,6 +15057,7 @@ impl Backend {
             mut params,
             lists: mut draw_lists,
             ui: mut egui_frame,
+            ui_full_set: _,
             // (taken by `render` before the frame)
             outside: _,
             surface,
@@ -22204,6 +22275,8 @@ impl Backend {
                     labels,
                     &crate::label_depth::LabelView {
                         view_proj: unjittered_vp,
+                        centre_view_proj: self.sbs_eye.map_or(unjittered_vp, |(_, centre)| centre),
+                        eye_shift: self.sbs_eye.map(|(shift, _)| shift),
                         pixels_per_point: scale,
                         size,
                         jitter: depth_jitter,
@@ -25841,5 +25914,44 @@ mod tests {
         assert!(!frame_is_slow(SLOW_FRAME_MS), "at the threshold, not past it");
         assert!(frame_is_slow(SLOW_FRAME_MS + 0.1));
         assert!(frame_is_slow(39.5 + 20.0), "the crash report's frame time plus margin");
+    }
+
+    #[test]
+    fn eyes_ask_for_a_replay_when_rebuilt() {
+        let mut ui = SbsEyeUi::default();
+        assert_eq!(ui.frame(false), (false, true), "made: no interface, every texture asked for");
+        assert_eq!(ui.frame(false), (false, false), "asked once, while the full set is on its way");
+        assert_eq!(ui.frame(true), (true, false), "the full set: the interface in both eyes");
+        assert_eq!(
+            ui.frame(false),
+            (true, false),
+            "a resize keeps the eye renderers and their textures"
+        );
+        ui.missed();
+        assert_eq!(ui.frame(false), (false, true), "textures changed on a frame without the eyes");
+        let mut made_on_a_full_set = SbsEyeUi::default();
+        assert_eq!(made_on_a_full_set.frame(true), (true, false));
+    }
+
+    #[test]
+    fn eyes_drop_only_writes_into_textures_they_do_not_hold() {
+        use egui::epaint::ImageDelta;
+        use egui::{Color32, ColorImage, TextureId, TextureOptions};
+        let image = || ColorImage::filled([2, 2], Color32::RED);
+        let (held, whole, missing) = (TextureId::Managed(0), TextureId::Managed(1), TextureId::Managed(2));
+        let mut delta = egui::TexturesDelta::default();
+        delta.push(held, ImageDelta::partial([0, 0], image(), TextureOptions::LINEAR));
+        delta.push(whole, ImageDelta::full(image(), TextureOptions::LINEAR));
+        delta.push(whole, ImageDelta::partial([1, 1], image(), TextureOptions::LINEAR));
+        delta.push(missing, ImageDelta::partial([0, 0], image(), TextureOptions::LINEAR));
+        keep_held_writes(&mut delta, |id| *id == held);
+        assert!(delta.set.contains_key(&held));
+        assert_eq!(
+            delta.set.get(&whole).map(|changes| changes.len()),
+            Some(2),
+            "made whole, then written"
+        );
+        assert!(!delta.set.contains_key(&missing));
+        delta.clear();
     }
 }

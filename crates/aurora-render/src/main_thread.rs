@@ -541,6 +541,12 @@ pub struct Renderer {
     /// they leave with the next one (a lost font atlas update would leave
     /// glyphs missing for the rest of the session).
     held_textures: HeldTextures,
+    /// The interface's next texture changes hold every texture whole
+    /// (`mark_ui_full_set`), until a frame with an interface carries them.
+    ui_full_set: bool,
+    /// The side-by-side mode's eye renderers asked for every interface
+    /// texture again, until the caller takes it (`take_sbs_ui_replay`).
+    sbs_ui_replay: bool,
     /// The instance the device comes from: the surfaces of the interface's
     /// windows outside the viewer's are made from it (outside.rs).
     instance: wgpu::Instance,
@@ -1217,6 +1223,8 @@ impl Renderer {
             failed: false,
             stalled: false,
             held_textures: HeldTextures::default(),
+            ui_full_set: false,
+            sbs_ui_replay: false,
             instance,
             outside: Default::default(),
             outside_events: Vec::new(),
@@ -1895,6 +1903,7 @@ impl Renderer {
 
     /// Take in what a frame gave back.
     fn apply(&mut self, mut r: FrameResult) {
+        self.sbs_ui_replay |= r.sbs_wants_ui_replay;
         self.hover_latest = r.hover;
         if let Some(h) = r.histogram.take() {
             self.histogram = Some(h);
@@ -2083,6 +2092,20 @@ impl Renderer {
     pub fn close_outside(&mut self, key: u64) {
         self.outside.frames.retain(|(k, _)| *k != key);
         self.outside.changes.push(crate::outside::Change::Close(key));
+    }
+
+    /// The interface handed with the next frame holds every texture whole
+    /// (egui's textures sent again): renderers made without them, the
+    /// side-by-side mode's eyes, draw the interface from that frame on.
+    pub fn mark_ui_full_set(&mut self) {
+        self.ui_full_set = true;
+    }
+
+    /// Whether the side-by-side mode's eye renderers asked for every
+    /// interface texture again since the last call: the caller sends them
+    /// with a frame and [`Self::mark_ui_full_set`].
+    pub fn take_sbs_ui_replay(&mut self) -> bool {
+        std::mem::take(&mut self.sbs_ui_replay)
     }
 
     /// What the window outside `key` shows from now on: drawn after the
@@ -2369,6 +2392,8 @@ impl Renderer {
             scene: self.scene_gpu(),
             params,
             lists: spent.lists,
+            // (a frame without an interface leaves the full set held for the next)
+            ui_full_set: ui.is_some() && std::mem::take(&mut self.ui_full_set),
             ui,
             outside: std::mem::take(&mut self.outside),
             surface: SurfaceState {
