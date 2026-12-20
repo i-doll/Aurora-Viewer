@@ -333,7 +333,7 @@ impl App {
         if hidden || !self.focused || !ctx.input(|i| i.pointer.has_pointer()) {
             return None;
         }
-        let cursor = output.cursor_image.clone().or_else(|| self.cursors.pointer())?;
+        let cursor = output.cursor_image.clone().or_else(|| self.cursors.drawn_pointer())?;
         let (image, image_id) = self.sbs_picture.image(&cursor);
         Some(aurora_render::sbs::SbsPointer {
             pos: [self.cursor_pos.0, self.cursor_pos.1],
