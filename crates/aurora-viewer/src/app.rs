@@ -771,6 +771,8 @@ pub struct App {
     sbs_toggle: Option<bool>,
     /// The cursor's picture as the mode draws it into both eyes.
     sbs_picture: sbs_mode::PointerPicture,
+    /// The half of the window a drag maps the cursor through.
+    sbs_seam: sbs_mode::CursorSeam,
     /// In the mode, how the left eye moves the name tags of the last frame.
     sbs_tag_shift: Option<sbs_mode::LeftEyeShift>,
     vr_world_since: Option<Instant>,
@@ -2716,6 +2718,7 @@ impl App {
             sbs_saved,
             sbs_toggle: None,
             sbs_picture: Default::default(),
+            sbs_seam: Default::default(),
             sbs_tag_shift: None,
             vr_world_since: None,
             input: MoveInput::default(),
@@ -14812,7 +14815,7 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = self.pointer_cam(
+            self.set_build_cams(
                 render_eye,
                 studio_view.map_or(self.camera.target, |v| v.target),
                 view,
@@ -14842,7 +14845,7 @@ impl App {
                 };
             let panned = self.camera.pan_edit(pan, &mut self.world.agent, &self.settings.camera);
             if panned {
-                self.build.cam = self.pointer_cam(
+                self.set_build_cams(
                     self.camera.position,
                     self.camera.target,
                     self.camera.view(),
@@ -15031,7 +15034,7 @@ impl App {
                     cull.planes = [glam::Vec4::W; 6];
                 }
                 self.scene.fov_y = self.camera.fov_y;
-                self.build.cam = self.pointer_cam(
+                self.set_build_cams(
                     self.camera.position,
                     self.camera.target,
                     view,
@@ -22268,9 +22271,7 @@ impl App {
         self.options_ui.joystick = self.joystick.snapshot.clone();
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
-        // (the view angle there is the user's own, under the Director's lens
-        // or the photo mode's too)
-        let lens = self.settings.lend_own_fov();
+        self.options_ui.sbs_wanted = self.sbs.wanted();
         let before_camera = self.settings.camera.clone();
         let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
@@ -22284,6 +22285,9 @@ impl App {
         self.settings.take_back_lens(lens);
         if res.toggle_flycam {
             self.toggle_flycam_from_input(false);
+        }
+        if res.toggle_sbs {
+            self.toggle_sbs();
         }
         // the panels hold the time of day shown and write it back to the
         // settings later in the frame: a choice made here (or by a reset)
@@ -23345,7 +23349,7 @@ impl App {
                         water_walk: self.toolbar_ui.water_walk_active,
                         chat_bar: self.chat_ui.bar_shown(),
                         gaming_mode: self.gaming_mode.on,
-                        sbs_3d: self.sbs.active(),
+                        sbs_3d: self.sbs.wanted(),
                         photo_roll_empty: self.snapshots.reel.reel.is_empty(),
                     },
                     double_click: self.double_click_action(),
@@ -25950,7 +25954,7 @@ impl App {
                 self.toolbar_ui.photo_roll_empty = self.snapshots.reel.reel.is_empty();
                 self.toolbar_ui.photo_roll_active = self.snapshots.reel.quick.is_open();
                 self.toolbar_ui.gaming_mode_active = self.gaming_mode.on;
-                self.toolbar_ui.sbs_active = self.sbs.active();
+                self.toolbar_ui.sbs_active = self.sbs.wanted();
                 self.toolbar_ui.shown = ui::toolbar::Shown {
                     profile: self.profile_ui.mine_shown(self.world.agent_id),
                     build: self.build.lit(None),

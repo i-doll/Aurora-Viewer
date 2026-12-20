@@ -81,8 +81,14 @@ pub fn eye_layout(window: [u32; 2]) -> Option<EyeLayout> {
 /// Crossing the seam jumps from one edge of the eye to the other, which only
 /// happens on leaving one eye's picture for the other's.
 pub fn remap_cursor_x(x: f64, layout: EyeLayout) -> f64 {
-    let right = f64::from(layout.right_x);
-    if x >= right { x - right } else { x }
+    remap_cursor_x_through(x, layout, x >= f64::from(layout.right_x))
+}
+
+/// A window x mapped through one half, the `right` one or the left, wherever
+/// it is: a drag goes on past the seam, beyond that eye's picture, instead of
+/// jumping by an eye's width.
+pub fn remap_cursor_x_through(x: f64, layout: EyeLayout, right: bool) -> f64 {
+    if right { x - f64::from(layout.right_x) } else { x }
 }
 
 /// The pointer drawn into both eyes' pictures in place of the system
@@ -253,16 +259,31 @@ mod tests {
         assert_eq!(remap_cursor_x(1919.0, odd), 1919.0);
     }
 
-    /// The seam is a jump from the left eye's right edge to its left edge:
-    /// the pointer only crosses it by leaving one eye's picture for the
-    /// other's, and stays continuous on either side of it.
+    /// Without a drag, the seam is a jump from the left eye's right edge to
+    /// its left edge: the pointer only crosses it by leaving one eye's
+    /// picture for the other's, and stays continuous on either side of it.
     #[test]
-    fn drag_across_the_seam_stays_continuous() {
+    fn a_free_pointer_jumps_at_the_seam() {
         let layout = eye_layout([3840, 1080]).expect("two eyes");
         assert_eq!(remap_cursor_x(1919.5, layout), 1919.5);
         assert_eq!(remap_cursor_x(1920.5, layout), 0.5);
         let steps: Vec<f64> = (0..8).map(|i| remap_cursor_x(1920.5 + f64::from(i) * 10.0, layout)).collect();
         assert!(steps.windows(2).all(|w| (w[1] - w[0] - 10.0).abs() < 1e-9));
+    }
+
+    /// Through the half a drag began in, the pointer moves on past the seam
+    /// by the mouse's own steps, either way.
+    #[test]
+    fn drag_across_the_seam_stays_continuous() {
+        let layout = eye_layout([3840, 1080]).expect("two eyes");
+        for right in [false, true] {
+            let steps: Vec<f64> = (0..8)
+                .map(|i| remap_cursor_x_through(1890.5 + f64::from(i) * 10.0, layout, right))
+                .collect();
+            assert!(steps.windows(2).all(|w| (w[1] - w[0] - 10.0).abs() < 1e-9), "{steps:?}");
+        }
+        assert_eq!(remap_cursor_x_through(1930.0, layout, false), 1930.0, "past the left eye's edge");
+        assert_eq!(remap_cursor_x_through(1910.0, layout, true), -10.0, "past the right eye's edge");
     }
 
     #[test]

@@ -132,6 +132,27 @@ pub(crate) fn pointer_camera(eye: Vec3, view: Mat4, proj: Mat4, sbs: Option<auro
     }
 }
 
+/// The build tools' camera, through the eye the pointer works in
+/// (`pointer_camera`), and in the mode the centre camera their world guides
+/// are projected with: marked as world lines, each eye moves them to its own
+/// view, so the left eye shows them on its handles.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_cams(
+    eye: Vec3,
+    target: Vec3,
+    view: Mat4,
+    proj: Mat4,
+    fov_y: f32,
+    viewport: [f32; 2],
+    ppp: f32,
+    sbs: Option<aurora_render::sbs::SbsParams>,
+) -> (crate::build::geom::Cam, Option<crate::build::geom::Cam>) {
+    let (pointer_eye, pointer_view, pointer_proj) = pointer_camera(eye, view, proj, sbs);
+    let cam = crate::build::geom::Cam::for_world(pointer_eye, target, pointer_view, pointer_proj, fov_y, viewport, ppp);
+    let guides = sbs.map(|_| crate::build::geom::Cam::for_world(eye, target, view, proj, fov_y, viewport, ppp));
+    (cam, guides)
+}
+
 /// How far the left eye moves what the interface laid out for the centre
 /// camera at a distance: the shift `aurora_render::label_depth` gives a
 /// name tag in that eye's picture.
@@ -169,6 +190,52 @@ pub(crate) fn left_eye_rect(rect: egui::Rect, at: Vec3, shift: Option<&LeftEyeSh
     }
     let px = aurora_render::sbs::eye_shift_px(0, distance, s.near, s.params, s.focal_px);
     rect.translate(egui::vec2(px / pixels_per_point.max(0.1), 0.0))
+}
+
+/// The half of the window the cursor is mapped through: the one it is in,
+/// and while a mouse button is held the one the press began in, so that a
+/// drag goes on past the middle.
+#[derive(Default)]
+pub(crate) struct CursorSeam {
+    /// The cursor's last x in the window.
+    x: f64,
+    held: Vec<winit::event::MouseButton>,
+    /// The right half while a press began there.
+    right: Option<bool>,
+}
+
+impl CursorSeam {
+    /// The window x `x` in the left eye's picture.
+    pub(crate) fn moved(&mut self, x: f64, layout: aurora_render::sbs::EyeLayout) -> f64 {
+        self.x = x;
+        match self.right {
+            Some(right) => aurora_render::sbs::remap_cursor_x_through(x, layout, right),
+            None => aurora_render::sbs::remap_cursor_x(x, layout),
+        }
+    }
+
+    pub(crate) fn button(&mut self, button: winit::event::MouseButton, pressed: bool, layout: aurora_render::sbs::EyeLayout) {
+        if pressed {
+            if self.held.is_empty() {
+                self.right = Some(self.x >= f64::from(layout.right_x));
+            }
+            if !self.held.contains(&button) {
+                self.held.push(button);
+            }
+        } else {
+            self.held.retain(|b| *b != button);
+            if self.held.is_empty() {
+                self.right = None;
+            }
+        }
+    }
+
+    /// The buttons let go without their release reaching the window (it lost
+    /// the focus).
+    pub(crate) fn let_go(&mut self) {
+        self.held.clear();
+        self.right = None;
+    }
 }
 
 /// The cursor's picture as the eyes draw it, converted once per picture.
@@ -213,24 +280,18 @@ impl App {
         Some(eye_size([size.width, size.height], self.sbs.active()))
     }
 
-    /// The build tools' camera, through the eye the pointer works in
-    /// (`pointer_camera`).
-    pub(super) fn pointer_cam(
-        &self,
-        eye: Vec3,
-        target: Vec3,
-        view: Mat4,
-        proj: Mat4,
-        fov_y: f32,
-        viewport: [f32; 2],
-    ) -> crate::build::geom::Cam {
-        let (eye, view, proj) = pointer_camera(eye, view, proj, self.sbs_params());
-        crate::build::geom::Cam::for_world(eye, target, view, proj, fov_y, viewport, self.egui_ctx.pixels_per_point())
+    /// The build tools' cameras for this view (`build_cams`).
+    pub(super) fn set_build_cams(&mut self, eye: Vec3, target: Vec3, view: Mat4, proj: Mat4, fov_y: f32, viewport: [f32; 2]) {
+        let ppp = self.egui_ctx.pixels_per_point();
+        let (cam, guides) = build_cams(eye, target, view, proj, fov_y, viewport, ppp, self.sbs_params());
+        self.build.cam = cam;
+        self.build.guide_cam = guides;
     }
 
     /// A cursor move in the right eye's half of the window, mapped onto the
-    /// left eye's picture: the pointer works the same in either half.
-    pub(super) fn sbs_cursor_event(&self, event: WindowEvent, from_outside: bool) -> WindowEvent {
+    /// left eye's picture: the pointer works the same in either half, and a
+    /// drag stays in the half it began in (`CursorSeam`).
+    pub(super) fn sbs_cursor_event(&mut self, event: WindowEvent, from_outside: bool) -> WindowEvent {
         let layout = match &self.gfx {
             Some(g) if self.sbs.active() => {
                 let size = g.window.inner_size();
@@ -238,12 +299,27 @@ impl App {
             }
             _ => None,
         };
-        match (event, layout) {
-            (WindowEvent::CursorMoved { device_id, mut position }, Some(layout)) if !from_outside => {
-                position.x = aurora_render::sbs::remap_cursor_x(position.x, layout);
+        let Some(layout) = layout else {
+            self.sbs_seam.let_go();
+            return event;
+        };
+        if from_outside {
+            return event;
+        }
+        match event {
+            WindowEvent::CursorMoved { device_id, mut position } => {
+                position.x = self.sbs_seam.moved(position.x, layout);
                 WindowEvent::CursorMoved { device_id, position }
             }
-            (event, _) => event,
+            WindowEvent::MouseInput { button, state, .. } => {
+                self.sbs_seam.button(button, state.is_pressed(), layout);
+                event
+            }
+            WindowEvent::Focused(false) => {
+                self.sbs_seam.let_go();
+                event
+            }
+            event => event,
         }
     }
 
@@ -399,7 +475,9 @@ mod tests {
         assert_eq!(eye_size([3840, 1080], mode.active()), [3840, 1080]);
         // nothing to leave a second time
         assert!(!mode.failed());
-        // asked again (the toolbar, Preferences): it tries again
+        // the switches show it off, so pressing one asks for it again
+        // (`toggle_sbs`), the saved switch still on: it tries again
+        assert!(!mode.wanted());
         assert_eq!(mode.request(true, VrState::Off), SbsRequest::Apply);
         assert!(mode.active());
         // waiting for VR View to stop: given up as well
@@ -433,6 +511,73 @@ mod tests {
         let (left, left_view, _) = pointer_camera(eye, view, proj, Some(params));
         assert!((left.distance(eye) - 0.032).abs() < 1e-4);
         assert!(left_view.inverse().w_axis.truncate().distance(left) < 1e-4);
+    }
+
+    /// A build guide is projected once and moved by each eye's shift, as a
+    /// world label: in the left eye it lands where the handles, drawn
+    /// through the left eye's camera, are.
+    #[test]
+    fn build_guides_line_up_with_their_handles_in_the_left_eye() {
+        let (size, ppp) = ([1920.0, 1080.0], 1.25);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, size[0] / size[1], 0.1);
+        let eye = Vec3::new(10.0, 20.0, 30.0);
+        let target = Vec3::new(13.0, 20.0, 30.0);
+        let view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Z);
+        let (cam, guides) = build_cams(eye, target, view, proj, 1.0, size, ppp, None);
+        assert!(guides.is_none(), "one camera outside the mode");
+        assert_eq!(
+            cam.view_proj,
+            crate::build::geom::Cam::for_world(eye, target, view, proj, 1.0, size, ppp).view_proj
+        );
+        let params = aurora_render::sbs::SbsParams {
+            separation_m: 0.064,
+            convergence_m: 3.0,
+        };
+        let (handles, guides) = build_cams(eye, target, view, proj, 1.0, size, ppp, Some(params));
+        let guides = guides.expect("the centre camera in the mode");
+        let focal = aurora_render::sbs::focal_px(proj, size[0]);
+        for point in [Vec3::new(11.0, 20.3, 30.1), Vec3::new(40.0, 18.0, 29.0)] {
+            let distance = (view.transform_point3(point)).z.abs();
+            let shift = aurora_render::sbs::eye_shift_px(0, distance, 0.1, params, focal) / ppp;
+            let guide = guides.project(point).expect("in front");
+            let handle = handles.project(point).expect("in front");
+            assert!(
+                (guide.x + shift - handle.x).abs() < 0.05,
+                "{point}: {} vs {}",
+                guide.x + shift,
+                handle.x
+            );
+            assert!((guide.y - handle.y).abs() < 0.05);
+            // projected with the left eye's camera, it would count twice
+            assert!(shift.abs() > 1.0, "{point}: a shift of {shift}");
+        }
+    }
+
+    #[test]
+    fn a_drag_stays_in_the_half_it_began_in() {
+        use winit::event::MouseButton;
+        let layout = aurora_render::sbs::eye_layout([3840, 1080]).expect("two eyes");
+        let mut seam = CursorSeam::default();
+        // free: the right half maps onto the left
+        assert_eq!(seam.moved(1900.0, layout), 1900.0);
+        assert_eq!(seam.moved(1940.0, layout), 20.0);
+        // pressed in the left half, dragged past the middle: no jump
+        seam.moved(1900.0, layout);
+        seam.button(MouseButton::Left, true, layout);
+        assert_eq!(seam.moved(1940.0, layout), 1940.0);
+        // a second button pressed and let go meanwhile changes nothing
+        seam.button(MouseButton::Right, true, layout);
+        seam.button(MouseButton::Right, false, layout);
+        assert_eq!(seam.moved(1960.0, layout), 1960.0);
+        // let go: back to the half it is in
+        seam.button(MouseButton::Left, false, layout);
+        assert_eq!(seam.moved(1960.0, layout), 40.0);
+        // pressed in the right half, dragged into the left one
+        seam.button(MouseButton::Left, true, layout);
+        assert_eq!(seam.moved(1900.0, layout), -20.0);
+        // the window lost the focus with the button down
+        seam.let_go();
+        assert_eq!(seam.moved(1900.0, layout), 1900.0);
     }
 
     #[test]
