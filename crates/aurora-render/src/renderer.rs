@@ -4739,6 +4739,13 @@ enum SbsRoute {
     Window,
 }
 
+/// A frame of the side-by-side mode with this `capture` and `output` is
+/// drawn by the eyes, which trace no shadows: the main thread gathers no
+/// faces for it.
+pub(crate) fn sbs_eyes_draw(capture: Option<Capture>, output: bool) -> bool {
+    sbs_route(capture, output) != SbsRoute::Window
+}
+
 fn sbs_route(capture: Option<Capture>, output: bool) -> SbsRoute {
     if output {
         return SbsRoute::Window;
@@ -4769,6 +4776,7 @@ fn merge_window_products(eye0: &mut FrameResult, window: FrameResult) {
         mut shore_maps,
         mut films,
         mut lost_textures,
+        rt,
         ..
     } = window;
     eye0.captured = captured.or(eye0.captured.take());
@@ -4779,6 +4787,9 @@ fn merge_window_products(eye0: &mut FrameResult, window: FrameResult) {
     eye0.shore_maps.append(&mut shore_maps);
     eye0.films.append(&mut films);
     eye0.lost_textures.append(&mut lost_textures);
+    // (the eyes trace nothing: the window's ray tracer waits for the frames
+    // after the mode, followed meanwhile by the main thread)
+    eye0.rt = rt;
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -7277,6 +7288,13 @@ const QUICK_ROUNDS: u32 = 4;
 
 /// Frames without a film frame after which the shutter's sum is let go.
 const SHUTTER_KEPT_FRAMES: u32 = 600;
+
+/// The frames counted without a film frame after one that `carried` one or
+/// not, and whether the shutter's sum is let go.
+fn shutter_idle_after(idle: u32, carried: bool) -> (u32, bool) {
+    let idle = if carried { 0 } else { idle.saturating_add(1) };
+    (idle, idle > SHUTTER_KEPT_FRAMES)
+}
 
 /// The shutter's sum for `size` is made, checked: false while refused or
 /// waiting (the frame is its last sub-frame alone).
@@ -16755,6 +16773,16 @@ impl Backend {
         cmds
     }
 
+    /// A frame that `carried` a film frame or a shutter's sub-frame keeps
+    /// the shutter's sum; `SHUTTER_KEPT_FRAMES` frames without one let it go.
+    fn shutter_frame(&mut self, carried: bool) {
+        let (idle, release) = shutter_idle_after(self.shutter_idle, carried);
+        self.shutter_idle = idle;
+        if release && let Some(accum) = &mut self.shutter {
+            accum.release();
+        }
+    }
+
     /// What a frame gives back: its statistics, the readbacks that have
     /// arrived, the packet's buffers.
     fn result(&mut self, index: u64, mut stats: RenderStats, captured: Option<(u32, u32, Vec<u8>)>, spent: Spent) -> FrameResult {
@@ -16771,16 +16799,7 @@ impl Backend {
         let snapshot = self.end_snapshot() && !cube_face && !film && !sub_frame && !more;
         // the shutter's sum goes some frames after the last render's
         // (the window's own frames come between a render's sub-frames)
-        self.shutter_idle = if film || sub_frame {
-            0
-        } else {
-            self.shutter_idle.saturating_add(1)
-        };
-        if self.shutter_idle > SHUTTER_KEPT_FRAMES
-            && let Some(accum) = &mut self.shutter
-        {
-            accum.release();
-        }
+        self.shutter_frame(film || sub_frame);
         if self.film_reads.busy() {
             self.lost.poll(&self.device);
         }
@@ -17630,6 +17649,15 @@ impl Backend {
                 }
                 world
             }
+            // (two whole renderers: made, as the second camera's, once a
+            // frame comes back under SLOW_FRAME_MS, #6856)
+            None if self.frame_slow() => {
+                log::debug!(
+                    "side by side: eye renderers not made yet, the last frame took {:.0} ms",
+                    self.last_frame_ms
+                );
+                return Err(Box::new(packet));
+            }
             None => match self.new_sbs_world(&packet.scene, layout, params) {
                 Ok(world) => {
                     log::info!("side by side: eye renderers made, {}x{} each", layout.eye[0], layout.eye[1]);
@@ -17682,6 +17710,9 @@ impl Backend {
         let wanted = packet.capture.take();
         let cutout = packet.params.cutout;
         let views = crate::sbs::eye_views(packet.params.view, proj, world.params);
+        // (both eyes draw the shadow maps: `split_eye_packet` gives the
+        // right one no faces)
+        packet.rt = None;
         let mut other = split_eye_packet(&packet);
         aim_eye_packet(&mut packet, views[0], world.eyes[0].clone(), layout.eye);
         aim_eye_packet(&mut other, views[1], world.eyes[1].clone(), layout.eye);
@@ -17736,7 +17767,8 @@ impl Backend {
                 },
             )
         };
-        films.end_frame();
+        let sub_frame = matches!(wanted, Some(Capture::Film(_, None, Some(shutter))) if !shutter.last());
+        let film = films.end_frame() || sub_frame;
         films.map();
         self.film_reads = films;
         let captured = grab.and_then(|grab| self.read_capture(grab, cutout));
@@ -17746,7 +17778,7 @@ impl Backend {
         self.give_up_picks();
         first.picks.append(&mut self.depth_pick.take_click_answers());
         first.drawn.append(&mut self.drawn_pick.take_answers());
-        let window = self.sbs_window_products(first.index, captured);
+        let window = self.sbs_window_products(first.index, captured, film);
         merge_window_products(&mut first, window);
         first.stats.presented = outcome == crate::sbs_present::PresentOutcome::Presented;
         first.sbs_wants_ui_replay = ask;
@@ -17761,7 +17793,11 @@ impl Backend {
     /// its screen grab, and what it drew before that is read back since
     /// (an offline film's frames, the thumbnails and shore maps of a photo
     /// frame).
-    fn sbs_window_products(&mut self, index: u64, captured: Option<(u32, u32, Vec<u8>)>) -> FrameResult {
+    /// Its shutter's sum is kept while the frame carried a live `film`
+    /// frame or a sub-frame of one, as `result` keeps it, and the ray tracer
+    /// it keeps is reported.
+    fn sbs_window_products(&mut self, index: u64, captured: Option<(u32, u32, Vec<u8>)>, film: bool) -> FrameResult {
+        self.shutter_frame(film);
         if self.film_reads.busy() {
             self.lost.poll(&self.device);
         }
@@ -17772,6 +17808,7 @@ impl Backend {
         result.shore_maps = self.water_shore.take();
         result.films = self.film_reads.answers();
         result.lost_textures = std::mem::take(&mut self.lost_textures);
+        result.rt = self.rt.as_ref().map_or(0, |rt| rt.made);
         result
     }
 
@@ -32533,6 +32570,11 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         );
         assert_eq!(sbs_route(None, false), SbsRoute::Eyes);
         assert_eq!(sbs_route(None, true), SbsRoute::Window, "a caller's texture");
+        // what the eyes draw gathers no faces to trace; a photo does
+        assert!(sbs_eyes_draw(None, false));
+        assert!(sbs_eyes_draw(Some(Capture::Film(7, None, None)), false));
+        assert!(!sbs_eyes_draw(Some(Capture::Snapshot(photo)), false));
+        assert!(!sbs_eyes_draw(None, true));
     }
 
     #[test]
@@ -32553,6 +32595,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         window.stats.presented = false;
         window.captured = Some((2, 1, vec![0; 8]));
         window.snapshot = true;
+        window.rt = 3;
         window.films.push(crate::film_readback::FilmFrame { tag: 7, pixels: None });
         window.thumbnails.push(crate::Thumbnail {
             tag: 2,
@@ -32568,10 +32611,32 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(eye.hover, Some(Vec3::X), "the interaction stays the left eye's");
         assert_eq!(eye.picks, [(1, Some(Vec3::Y))]);
         assert!(eye.stats.presented, "presented is the compositor's");
+        assert_eq!(eye.rt, 3, "the window's ray tracer, kept through the mode");
     }
 
     #[test]
-    fn second_view_job_is_taken_before_eye_outputs() {
+    fn the_shutter_sum_is_let_go_after_frames_without_a_film_frame() {
+        assert_eq!(shutter_idle_after(0, false), (1, false));
+        assert_eq!(shutter_idle_after(SHUTTER_KEPT_FRAMES - 1, false), (SHUTTER_KEPT_FRAMES, false));
+        assert_eq!(shutter_idle_after(SHUTTER_KEPT_FRAMES, false), (SHUTTER_KEPT_FRAMES + 1, true));
+        assert_eq!(
+            shutter_idle_after(SHUTTER_KEPT_FRAMES + 5, true),
+            (0, false),
+            "a film frame keeps it"
+        );
+        assert_eq!(shutter_idle_after(u32::MAX, false), (u32::MAX, true));
+        // a film frame, then as many frames without one as it keeps
+        let (mut idle, _) = shutter_idle_after(0, true);
+        for _ in 0..SHUTTER_KEPT_FRAMES {
+            let released;
+            (idle, released) = shutter_idle_after(idle, false);
+            assert!(!released);
+        }
+        assert!(shutter_idle_after(idle, false).1, "let go the frame after");
+    }
+
+    #[test]
+    fn second_view_is_drawn_only_by_a_frame_without_an_output() {
         // a frame the eyes draw, before `aim_eye_packet` gives it an eye's
         // texture: the window's second camera is drawn
         assert!(draws_second_view(false, None));

@@ -3779,6 +3779,12 @@ fn texture_page_limit(limits: &wgpu::Limits, descriptors_in_all_pools: Option<u3
     }
 }
 
+/// A frame the side-by-side mode's eyes draw (`sbs` on), not one it hands
+/// to the window's renderer (a photo, a frame drawn into a texture).
+fn sbs_draws_eyes(sbs: bool, capture: Option<crate::packet::Capture>, output: bool) -> bool {
+    sbs && crate::renderer::sbs_eyes_draw(capture, output)
+}
+
 /// What the app lays out and points in for a window `surface` large: one
 /// eye's picture in the side-by-side glasses mode (`sbs`).
 fn view_size(surface: (u32, u32), sbs: bool) -> (u32, u32) {
@@ -3946,6 +3952,19 @@ mod tests {
         assert!(cut_for(&mut pending, false));
         assert!(!pending);
         assert!(!cut_for(&mut pending, false));
+    }
+
+    /// The side-by-side mode's eyes trace no shadows: their frames gather
+    /// no faces, a photo the window's renderer draws does, and nothing
+    /// changes without the mode.
+    #[test]
+    fn eye_frames_gather_no_faces_to_trace() {
+        use crate::packet::Capture;
+        assert!(sbs_draws_eyes(true, None, false));
+        assert!(sbs_draws_eyes(true, Some(Capture::Full), false), "a screen grab shows the eyes");
+        assert!(!sbs_draws_eyes(true, None, true), "drawn into a texture");
+        assert!(!sbs_draws_eyes(false, None, false));
+        assert!(!sbs_draws_eyes(false, Some(Capture::Full), false));
     }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked
