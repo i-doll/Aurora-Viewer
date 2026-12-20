@@ -326,8 +326,7 @@ impl World {
     /// A teleport to a global position (LLAgent::teleportViaLocation), local
     /// or not; unknown where we stand, it counts as a distant one. The
     /// windows now grey as the Legacy ones do (rlva_can_teleport_location),
-    /// so only the tests still ask it.
-    #[cfg(test)]
+    /// while the local MCP checks the concrete destination.
     pub fn rlva_can_teleport_global(&self, global: glam::DVec3) -> bool {
         if !self.rlva.enabled() {
             return true;

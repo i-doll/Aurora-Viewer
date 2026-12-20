@@ -3817,3 +3817,20 @@ fn a_close_outside_while_the_interface_is_hidden_saves_once() {
     assert!(!watch.closed(&ctx, panel, true), "saved already");
     assert!(!watch.closed(&ctx, panel, false));
 }
+
+#[test]
+fn mcp_is_an_independent_opt_in() {
+    let mut s = Settings::default();
+    assert!(!s.mcp.purge_enabled && !s.mcp.enabled && !s.mcp.money_enabled && !s.mcp.upload_enabled && !s.mcp.bridge_chat);
+    assert_eq!(s.mcp.port, 33777);
+    s.mcp.enabled = true;
+    s.mcp.purge_enabled = true;
+    s.mcp.money_enabled = true;
+    s.mcp.money_max_amount = 5;
+    s.mcp.port = 33999;
+    s.rlva_enabled = true;
+    assert!(counts(&mut s, "MCP").hits(Page::Mcp) > 0);
+    reset_page_settings(Page::Mcp, &mut s);
+    assert_eq!(s.mcp, crate::settings::McpSettings::default());
+    assert!(s.rlva_enabled);
+}

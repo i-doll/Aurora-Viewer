@@ -782,6 +782,8 @@ the AV project on It's a Plan; tasks archived at releases before it are in
 
 ## Using Aurora
 
+[Connect a local MCP client](docs/MCP.md) through Preferences → MCP. The server is off by default.
+
 ### Accounts and login
 
 The login screen shows your saved accounts as cards, each with its grid, its

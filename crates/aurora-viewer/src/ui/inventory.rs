@@ -79,6 +79,7 @@ pub(crate) use clipboard::{
     paste_allowed as clipboard_paste_allowed,
 };
 mod context;
+pub(crate) use context::copyable_asset_uuid;
 mod context_catalog;
 pub(crate) mod context_customize;
 pub(crate) mod context_notecards;

@@ -331,6 +331,7 @@ mod login_favorites;
 mod login_start;
 mod lost_textures;
 mod marketplace_listings;
+mod mcp;
 mod media_pack;
 mod money_tracker;
 mod monitor;
@@ -1566,6 +1567,8 @@ pub struct App {
     gesture_state: gestures::State,
     imports: crate::imports::Imports,
     blender_live: crate::blender_live::Live,
+    /// Local MCP listener and in-flight tools, scoped to the current login.
+    mcp: mcp::Session,
     /// The external script editor sync's server (editor_sync.rs).
     editor_sync: crate::editor_sync::EditorSync,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
@@ -2993,6 +2996,7 @@ impl App {
             gesture_state: Default::default(),
             imports: Default::default(),
             blender_live: Default::default(),
+            mcp: Default::default(),
             editor_sync: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),
@@ -3508,6 +3512,7 @@ impl App {
         self.script_editors.disconnected();
         // the editor sync's server ends with the session
         self.editor_sync.stop();
+        self.mcp = Default::default();
         self.demo_script_sources.clear();
         self.hud_drag = None;
         self.media.clear();
@@ -3739,7 +3744,7 @@ impl App {
             return;
         }
         if let NetEvent::MeshQuoted { request, result } = ev {
-            self.imports.mesh_quoted(request, result);
+            self.mcp.route_mesh_quote(&mut self.imports, request, result);
             return;
         }
         if let NetEvent::AssetUploaded { request, result } = ev {
@@ -7674,6 +7679,7 @@ impl App {
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
         self.editor_sync.stop();
+        self.mcp = Default::default();
         crate::ui::scripts::backup::flush(Duration::from_secs(2));
         // the conversation log as it is now (LLConversationLog::cache), then
         // the last lines of the conversations reach their files
@@ -10170,6 +10176,7 @@ impl App {
         self.joystick_avatar(&mut i);
         self.game_control_keyboard(&i);
         self.game_control_avatar(&mut i);
+        self.mcp.apply_movement(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
             i = MoveInput::default();
         }
@@ -11363,6 +11370,7 @@ impl App {
         self.world.anti_spam.configure(self.settings.anti_spam);
         // Advance once even when the interface is hidden or a photo skips drawing it.
         self.update_rlva();
+        self.update_mcp();
         if self.demo && self.frame_count == 700 && std::env::var_os("AURORA_DEMO_ANTI_SPAM").is_some() {
             for event in crate::demo::anti_spam::events(self.world.agent_id) {
                 if let Some(event) = self.world.apply(event) {
@@ -12165,7 +12173,8 @@ impl App {
         self.director_pointer(&gfx.window);
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
-        let photo = self.photo_frame(&mut gfx.renderer);
+        let mut photo = self.photo_frame(&mut gfx.renderer);
+        let mcp_view = self.mcp_photo_frame(&mut gfx.renderer, &mut photo);
         let window_aspect = w as f32 / h.max(1) as f32;
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
@@ -13112,6 +13121,17 @@ impl App {
                     self.egui_ctx.pixels_per_point(),
                 );
             }
+            // Only the offscreen photo sees this pose. Input, build picking
+            // and the agent update above all keep the user's own camera.
+            if let Some(shot) = &mcp_view {
+                render_eye = shot.eye;
+                render_fov = shot.fov;
+                view = shot.view;
+                proj = shot.proj;
+                vp = proj * view;
+                cull = CullView::new(vp, render_eye, lod_height as f32, render_fov).with_texture_camera(shot.forward, aspect, true);
+                self.scene.fov_y = render_fov;
+            }
             self.scene.update_beacons(&mut self.world, &self.settings.beacons, &cull);
             if studio_view.is_some() {
                 self.scene.fov_y = render_fov;
@@ -13893,10 +13913,10 @@ impl App {
         }
         let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
             let view = crate::scene::lights::LightView {
-                eye: self.camera.position,
-                forward: self.camera.forward(),
+                eye: render_eye,
+                forward: mcp_view.as_ref().map_or_else(|| self.camera.forward(), |shot| shot.forward),
                 // the frame's own view, even when the culling is frozen
-                frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+                frustum: CullView::new(vp, render_eye, lod_height as f32, render_fov),
                 range: self.settings.draw_distance,
                 dt,
                 projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
@@ -15399,6 +15419,7 @@ impl App {
         self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);
+        self.mcp_photo_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
         self.last_render = stats;
         self.busy_pause_frame(gfx.renderer.vr_engaged());
@@ -19886,6 +19907,7 @@ impl App {
                 .collect();
         }
         self.options_ui.rlva_restrictions = self.world.rlva.restrictions();
+        self.options_ui.mcp_listening = self.mcp.listening();
         self.options_ui.rlva_waits = self.rlva_switch.waiting(self.settings.rlva_enabled, self.rlva_can_enable());
         crate::world::rlva::modifiers::hide_texture_ids(&mut self.options_ui.rlva_restrictions, || {
             crate::world::inventory::asset_ids::AssetIds::per_frame(&self.world)

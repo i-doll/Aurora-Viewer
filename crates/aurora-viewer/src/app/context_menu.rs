@@ -483,7 +483,7 @@ impl App {
         f
     }
 
-    fn object_facts(&self, idx: usize) -> ObjectFacts {
+    pub(super) fn object_facts(&self, idx: usize) -> ObjectFacts {
         let w = &self.world;
         let Some(o) = w.objects.get(idx) else {
             return ObjectFacts::default();

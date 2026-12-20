@@ -114,6 +114,7 @@ pub enum Page {
     Privacy,
     Protections,
     Rlva,
+    Mcp,
     Layout,
     Appearance,
     Accessibility,
@@ -130,7 +131,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 25] = [
+    pub const ALL: [Page; 26] = [
         Page::Aurora,
         Page::Graphics,
         Page::Camera,
@@ -143,6 +144,7 @@ impl Page {
         Page::Privacy,
         Page::Protections,
         Page::Rlva,
+        Page::Mcp,
         Page::Layout,
         Page::Appearance,
         Page::Accessibility,
@@ -173,6 +175,7 @@ impl Page {
             Page::Privacy => "privacy",
             Page::Protections => "protections",
             Page::Rlva => "rlva",
+            Page::Mcp => "mcp",
             Page::Layout => "layout",
             Page::Appearance => "appearance",
             Page::Accessibility => "accessibility",
@@ -203,6 +206,7 @@ impl Page {
             Page::Privacy => aurora_i18n::tr!("ui-options-privacy"),
             Page::Protections => aurora_i18n::tr!("ui-options-protections"),
             Page::Rlva => aurora_i18n::tr!("ui-options-rlva"),
+            Page::Mcp => aurora_i18n::tr!("mcp-title"),
             Page::Layout => aurora_i18n::tr!("ui-options-layout"),
             Page::Appearance => aurora_i18n::tr!("ui-options-page-appearance"),
             Page::Accessibility => aurora_i18n::tr!("ui-options-accessibility"),
@@ -234,6 +238,7 @@ impl Page {
             Page::Privacy => aurora_i18n::tr!("ui-options-about-privacy"),
             Page::Protections => aurora_i18n::tr!("ui-options-about-protections"),
             Page::Rlva => aurora_i18n::tr!("ui-options-about-rlva"),
+            Page::Mcp => aurora_i18n::tr!("mcp-about"),
             Page::Layout => aurora_i18n::tr!("ui-options-about-layout"),
             Page::Appearance => aurora_i18n::tr!("ui-options-about-appearance"),
             Page::Accessibility => aurora_i18n::tr!("ui-options-about-accessibility"),
@@ -265,6 +270,7 @@ impl Page {
             Page::Privacy => "lock-filled",
             Page::Protections => "shield-filled",
             Page::Rlva => "lock-square-rounded-filled",
+            Page::Mcp => "square-rounded-chevron-right-filled",
             Page::Layout => "layout-filled",
             Page::Appearance => "palette-filled",
             Page::Accessibility => "accessible-filled",
@@ -488,6 +494,7 @@ pub struct OptionsUi {
     /// RLVa's switch differs from what runs and waits for the next start
     /// (world/rlva/switch.rs): its row says so.
     pub rlva_waits: bool,
+    pub mcp_listening: Option<u16>,
     pub rlva_camera_preset_locked: bool,
     pub rlva_camera_fov_locked: bool,
     /// RLVa `@sendim`: the Do Not Disturb response is an IM, its field greyed.

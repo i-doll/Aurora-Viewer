@@ -729,6 +729,31 @@ pub fn toast_gap(gap: f32) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct McpSettings {
+    pub enabled: bool,
+    pub port: u16,
+    pub bridge_chat: bool,
+    pub money_enabled: bool,
+    pub money_max_amount: i32,
+    pub upload_enabled: bool,
+    pub purge_enabled: bool,
+}
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 33777,
+            bridge_chat: false,
+            money_enabled: false,
+            money_max_amount: 1000,
+            upload_enabled: false,
+            purge_enabled: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -1636,6 +1661,7 @@ pub struct Settings {
     /// OmnifilterRuleSetID); the rules are in `omnifilter.xml`.
     pub omnifilter: crate::omnifilter::Settings,
     pub anti_spam: crate::world::anti_spam::Settings,
+    pub mcp: McpSettings,
     /// Global RLVa opt-in. Session restrictions are never persisted.
     pub rlva_enabled: bool,
     pub rlva: crate::world::rlva::preferences::Preferences,
@@ -3279,6 +3305,7 @@ impl Default for Settings {
             object_im_filter: Default::default(),
             omnifilter: Default::default(),
             anti_spam: Default::default(),
+            mcp: McpSettings::default(),
             rlva_enabled: false,
             rlva: Default::default(),
             poser: Default::default(),

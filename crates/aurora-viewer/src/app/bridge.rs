@@ -99,6 +99,7 @@ impl App {
             return;
         }
         self.bridge_runtime.set_enabled(self.settings.use_bridge, Instant::now());
+        self.bridge_runtime.keep_chat_bridge = self.settings.mcp.enabled && self.settings.mcp.bridge_chat;
         let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
         let effective = self.native_anchor.bridge_preferences(*prefs);
         let interrupted = self.net.stats.connectivity.interrupted();
