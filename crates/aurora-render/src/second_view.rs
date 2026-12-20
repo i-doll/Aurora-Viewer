@@ -303,6 +303,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         params,
         lists,
         ui: None,
+        ui_full_set: false,
         outside: Default::default(),
         surface: SurfaceState {
             width,

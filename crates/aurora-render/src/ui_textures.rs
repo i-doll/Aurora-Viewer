@@ -294,6 +294,12 @@ impl UiTextures {
             }
         }
     }
+
+    /// Whether `id` is egui-wgpu's or kept here while refused: a write into
+    /// it can be applied.
+    pub fn holds(&self, egui: &egui_wgpu::Renderer, id: &TextureId) -> bool {
+        egui.texture(id).is_some() || self.refused.contains_key(id)
+    }
 }
 
 /// egui-wgpu's texture of a whole image, or why it was refused. A refused

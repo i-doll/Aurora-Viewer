@@ -92,6 +92,17 @@ pub(crate) struct UiFrame {
 }
 
 impl EguiFrame {
+    /// The same frame for another renderer, texture changes included: each
+    /// renderer applies and clears its own copy.
+    pub(crate) fn duplicate(&self) -> EguiFrame {
+        EguiFrame {
+            shapes: self.shapes.clone(),
+            textures_delta: self.textures_delta.clone(),
+            pixels_per_point: self.pixels_per_point,
+            tessellator: self.tessellator.clone(),
+        }
+    }
+
     /// Discard all interface shapes except the explicitly marked desktop hint.
     pub(crate) fn retain_vr_hint(&mut self) {
         let mut inside = false;
