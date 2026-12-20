@@ -6,9 +6,10 @@
 //! interface (`hudless`) and as shown (`back`). NGX makes from the first,
 //! with the frame's depth and motion, the frame halfway between the last
 //! frame and this one, without the interface (`out`); the shown frame is
-//! `out` with the real frame's pixels wherever the two copies differ,
-//! which is where the interface drew (shaders/dlss_fg_mix.wgsl), drawn
-//! straight into the image presented.
+//! `out` under the world's labels, drawn apart with their alpha
+//! ([`Labels`]), with the real frame's pixels wherever the rest of the
+//! interface drew (shaders/dlss_fg_mix.wgsl), drawn straight into the image
+//! presented.
 //! NGX can take the interface from that difference itself, but smeared the
 //! dock and chat bar at some window sizes (1226x2055, not 1226x2050 or
 //! 1836x995). One format for the images NGX reads and writes, as storage: the
@@ -274,6 +275,10 @@ pub(crate) struct FrameGen {
     slot: usize,
     pub back: wgpu::TextureView,
     pub hudless: wgpu::TextureView,
+    /// the window's image after the world's labels, before the rest of
+    /// the interface
+    labeled: wgpu::TextureView,
+    labels: Labels,
     pub out: wgpu::TextureView,
     /// the generated frame as shown (`out` under the real frame's
     /// interface) drawn into an image of the window's format
@@ -383,8 +388,22 @@ impl FrameGen {
             .collect();
         let back = make("DLSS FG shown", wgpu::TextureUsages::RENDER_ATTACHMENT);
         let hudless = make("DLSS FG hudless", wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let labeled = make("DLSS FG labeled", wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let labels = Labels::new(
+            device,
+            wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            format,
+        );
         let formats = [format, FORMAT];
-        let (mut pipelines, mix_group) = mix(device, [&back, &hudless, &out], &formats[..1 + usize::from(dump.is_some())]);
+        let (mut pipelines, mix_group) = mix(
+            device,
+            [&back, &labeled, &out, &labels.view],
+            &formats[..1 + usize::from(dump.is_some())],
+        );
         let dump_mix = (pipelines.len() > 1).then(|| {
             let pipeline = pipelines.remove(1);
             (make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT), pipeline)
@@ -404,6 +423,8 @@ impl FrameGen {
             present_blit: wgpu::util::TextureBlitter::new(device, format),
             back,
             hudless,
+            labeled,
+            labels,
             out,
             mix_pipeline,
             mix_group,
@@ -543,6 +564,16 @@ impl FrameGen {
         self.blit.copy(device, encoder, scene, &self.hudless);
     }
 
+    /// The world's labels alone, drawn on frames generation runs on.
+    pub fn labels(&self) -> &Labels {
+        &self.labels
+    }
+
+    /// The window's image once [`Labels::over`] laid the labels on it.
+    pub fn copy_labeled(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::TextureView) {
+        self.blit.copy(device, encoder, shown, &self.labeled);
+    }
+
     /// The window's image as shown.
     pub fn copy_back(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::TextureView) {
         self.blit.copy(device, encoder, shown, &self.back);
@@ -659,46 +690,50 @@ impl FrameGen {
     }
 }
 
+/// A bind group of `views`, each read whole by a fragment shader at
+/// bindings 0, 1, 2… in order, and its layout.
+fn textures_group(device: &wgpu::Device, label: &str, views: &[&wgpu::TextureView]) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
+    let entries: Vec<_> = (0..views.len() as u32)
+        .map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        })
+        .collect();
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &entries,
+    });
+    let entries: Vec<_> = views
+        .iter()
+        .zip(0..)
+        .map(|(view, binding)| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        })
+        .collect();
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout: &layout,
+        entries: &entries,
+    });
+    (layout, group)
+}
+
 /// The pass that lays the real frame's interface over the generated frame:
 /// its pipeline for each of `formats`, and its images bound (shown,
-/// hudless, generated), which live as long as the `FrameGen`.
+/// labeled, generated, labels), which live as long as the `FrameGen`.
 fn mix(
     device: &wgpu::Device,
-    views: [&wgpu::TextureView; 3],
+    views: [&wgpu::TextureView; 4],
     formats: &[wgpu::TextureFormat],
 ) -> (Vec<wgpu::RenderPipeline>, wgpu::BindGroup) {
-    let entry = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    };
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("DLSS FG interface"),
-        entries: &[entry(0), entry(1), entry(2)],
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("DLSS FG interface"),
-        layout: &layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(views[0]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(views[1]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(views[2]),
-            },
-        ],
-    });
+    let (layout, group) = textures_group(device, "DLSS FG interface", &views);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("DLSS FG interface"),
         source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_fg_mix.wgsl").into()),
@@ -738,6 +773,135 @@ fn mix(
     (formats.iter().map(|&f| pipeline(f)).collect(), group)
 }
 
+/// The world's labels (name plates, floating texts) of a frame generation
+/// runs on, drawn apart with their alpha, then laid over the window
+/// ([`Labels::over`]). The rest of the interface is found where the frame
+/// as shown differs from the frame after the labels, and is opaque there.
+/// The labels cannot be: a plate's translucent pill and soft edge took the
+/// real frame's world under them, which stood still in the generated
+/// frames while the world around moved (the plate's glass, a blur of that
+/// world, is left out for the same reason, renderer.rs). Here the
+/// generated world shows through them.
+pub(crate) struct Labels {
+    view: wgpu::TextureView,
+    over: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+}
+
+impl Labels {
+    fn new(device: &wgpu::Device, size: wgpu::Extent3d, format: wgpu::TextureFormat) -> Self {
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("DLSS FG labels"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                // (written by the tests)
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let (layout, group) = textures_group(device, "DLSS FG labels", &[&view]);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("DLSS FG labels"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_fg_labels.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("DLSS FG labels"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let over = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("DLSS FG labels"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                // the labels' own blend (label_depth.rs), premultiplied
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { view, over, group }
+    }
+
+    /// Where the labels are drawn, after [`Self::clear`].
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
+    /// Nothing drawn yet: every frame generation runs on, labels or not.
+    pub fn clear(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("DLSS FG labels"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+
+    /// The labels drawn laid over `window`, as drawing them there would.
+    pub fn over(&self, encoder: &mut wgpu::CommandEncoder, window: &wgpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("DLSS FG labels over the window"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: window,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.over);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// `AURORA_DLSS_FG_UI=0` (or `off`) for a test: Windows' frame generation
 /// gets the image before the interface alone, as before [`Interface`] had
 /// the interface tagged apart; unset, it is.
@@ -761,7 +925,8 @@ pub(crate) fn interface_apart() -> bool {
 /// and the interface recomposition it allows (guide §6.6), the scene and
 /// the interface are interpolated apart. `ui` is drawn after the interface
 /// from a copy of the frame as shown (`shown`), by
-/// shaders/dlss_fg_ui.wgsl: the pixels the interface changed, opaque, the
+/// shaders/dlss_fg_ui.wgsl: the world's labels with their own alpha
+/// ([`Labels`]), the pixels the rest of the interface changed opaque, the
 /// rest transparent, as the Linux frames mix them (dlss_fg_mix.wgsl).
 /// Streamline reads `hudless` and `ui` at the present, on its own queue:
 /// they go through `dlss::after_streamline`, as the whole.
@@ -777,6 +942,9 @@ pub(crate) struct Interface {
 #[cfg_attr(not(windows), allow(dead_code, reason = "Windows' frame generation only"))]
 struct InterfaceUi {
     shown: wgpu::Texture,
+    /// the window's image after the world's labels
+    labeled: wgpu::Texture,
+    labels: Labels,
     /// kept with its view, which Streamline is given
     _ui: wgpu::Texture,
     ui_view: wgpu::TextureView,
@@ -806,6 +974,8 @@ impl Interface {
         let hudless_view = hudless.create_view(&wgpu::TextureViewDescriptor::default());
         let ui = apart.then(|| {
             let shown = image("DLSS FG shown", read);
+            let labeled = image("DLSS FG labeled", read);
+            let labels = Labels::new(device, size, format);
             // (read by Streamline as a shader resource, as `hudless`; a
             // copy source for the test that reads it back)
             let ui = image(
@@ -813,10 +983,13 @@ impl Interface {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             );
             let shown_view = shown.create_view(&wgpu::TextureViewDescriptor::default());
-            let (pipeline, group) = interface_pass(device, format, [&shown_view, &hudless_view]);
+            let labeled_view = labeled.create_view(&wgpu::TextureViewDescriptor::default());
+            let (pipeline, group) = interface_pass(device, format, [&shown_view, &labeled_view, &labels.view]);
             InterfaceUi {
                 ui_view: ui.create_view(&wgpu::TextureViewDescriptor::default()),
                 shown,
+                labeled,
+                labels,
                 _ui: ui,
                 pipeline,
                 group,
@@ -836,8 +1009,20 @@ impl Interface {
         encoder.copy_texture_to_texture(window.as_image_copy(), self.hudless.as_image_copy(), self.hudless.size());
     }
 
+    /// The world's labels alone, with the interface apart.
+    pub fn labels(&self) -> Option<&Labels> {
+        self.ui.as_ref().map(|ui| &ui.labels)
+    }
+
+    /// The window's image once [`Labels::over`] laid the labels on it.
+    pub fn copy_labeled(&self, encoder: &mut wgpu::CommandEncoder, window: &wgpu::Texture) {
+        if let Some(ui) = &self.ui {
+            encoder.copy_texture_to_texture(window.as_image_copy(), ui.labeled.as_image_copy(), ui.labeled.size());
+        }
+    }
+
     /// The interface alone, from the window's image as shown, after the
-    /// interface and after [`Self::copy_hudless`] in the same frame.
+    /// interface and after [`Self::copy_labeled`] in the same frame.
     pub fn encode_ui(&self, encoder: &mut wgpu::CommandEncoder, window: &wgpu::Texture) {
         let Some(ui) = &self.ui else {
             return;
@@ -877,40 +1062,14 @@ impl Interface {
 }
 
 /// [`Interface`]'s pass: its pipeline for the window's `format`, and its
-/// images bound (shown, hudless), which live as long as the `Interface`.
+/// images bound (shown, labeled, labels), which live as long as the
+/// `Interface`.
 fn interface_pass(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-    views: [&wgpu::TextureView; 2],
+    views: [&wgpu::TextureView; 3],
 ) -> (wgpu::RenderPipeline, wgpu::BindGroup) {
-    let entry = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    };
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("DLSS FG interface alone"),
-        entries: &[entry(0), entry(1)],
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("DLSS FG interface alone"),
-        layout: &layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(views[0]),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(views[1]),
-            },
-        ],
-    });
+    let (layout, group) = textures_group(device, "DLSS FG interface alone", &views);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("DLSS FG interface alone"),
         source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_fg_ui.wgsl").into()),
@@ -1792,7 +1951,8 @@ mod interface_tests {
     /// shader resource Streamline reads (dlss.rs `fg_present`), without a
     /// validation error, twice in a row (the second frame moves the images
     /// back from what Streamline read), and the pixels the interface drew
-    /// opaque with the shown colour, the rest transparent black.
+    /// opaque with the shown colour, a world label's pixels with its own
+    /// alpha, the rest transparent black.
     #[test]
     #[ignore = "needs a GPU"]
     fn interface_alone_on_a_gpu() {
@@ -1802,9 +1962,36 @@ mod interface_tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");
         let scene = |x: u32, y: u32| [(x * 4) as u8, (y * 8) as u8, 90, 255];
         let drew = |x: u32, y: u32| (10..30).contains(&x) && (5..20).contains(&y);
+        // a translucent plate, premultiplied, and the scene under it
+        let label = |x: u32, y: u32| (40..50).contains(&x) && (5..20).contains(&y);
+        const PLATE: [u8; 4] = [60, 30, 0, 128];
+        let labeled = |x: u32, y: u32| {
+            let under = scene(x, y);
+            if label(x, y) {
+                let over = |i: usize| PLATE[i] + (u32::from(under[i]) * 127 / 255) as u8;
+                [over(0), over(1), over(2), 255]
+            } else {
+                under
+            }
+        };
         let before = window(&device, &queue, scene);
-        let shown = window(&device, &queue, |x, y| if drew(x, y) { [250, 20, 200, 255] } else { scene(x, y) });
+        let after_labels = window(&device, &queue, labeled);
+        let shown = window(&device, &queue, |x, y| if drew(x, y) { [250, 20, 200, 255] } else { labeled(x, y) });
         let interface = Interface::new(&device, before.size(), FORMAT, true);
+        let plates: Vec<u8> = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .flat_map(|(x, y)| if label(x, y) { PLATE } else { [0; 4] })
+            .collect();
+        queue.write_texture(
+            interface.labels().expect("the interface apart").view().texture().as_image_copy(),
+            &plates,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(W * 4),
+                rows_per_image: Some(H),
+            },
+            before.size(),
+        );
         let ui = interface.ui().expect("the interface apart").texture().clone();
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("read"),
@@ -1816,6 +2003,7 @@ mod interface_tests {
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut encoder = device.create_command_encoder(&Default::default());
             interface.copy_hudless(&mut encoder, &before);
+            interface.copy_labeled(&mut encoder, &after_labels);
             interface.encode_ui(&mut encoder, &shown);
             let resource = |texture| wgpu::TextureTransition {
                 texture,
@@ -1851,7 +2039,13 @@ mod interface_tests {
             for x in 0..W {
                 let at = ((y * W + x) * 4) as usize;
                 let got = &bytes[at..at + 4];
-                let want = if drew(x, y) { [250, 20, 200, 255] } else { [0, 0, 0, 0] };
+                let want = if drew(x, y) {
+                    [250, 20, 200, 255]
+                } else if label(x, y) {
+                    PLATE
+                } else {
+                    [0, 0, 0, 0]
+                };
                 let close = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1);
                 assert!(close, "at {x},{y}: {got:?}, not {want:?}");
             }
