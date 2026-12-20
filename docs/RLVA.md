@@ -26,6 +26,21 @@ the optional Mouselook lock below are Aurora choices. Additional controls
 follow the restriction of their nearest equivalent. Asset IDs remain hidden
 where the creators' permission rule requires it.
 
+## Relayed speech in nearby chat
+
+**Preferences > RLVa > Link relayed chat to nearby residents** is an Aurora
+option, off by default. With RLVa active, new object speech gets a profile
+link and resident chat colors when the object name matches exactly one known
+nearby resident. Aurora checks display names, usernames and legacy names at
+arrival, within say range for normal speech and whispers or shout range for
+shouts. The match includes yourself and is independent of object ownership.
+
+Click **Object** to inspect or block the actual sender. Anyone can rename an
+object, so the profile link alone cannot establish who wrote the message.
+Ambiguous names, IMs, owner messages, directed chat and script errors keep
+their usual presentation. `@shownames` and `@shownearby` suppress matching
+and hide existing relay links while active. No profile match is saved to disk.
+
 ## Current command families
 
 - OwnerSay parsing, comma-separated commands, n/y and add/rem, clear with a
