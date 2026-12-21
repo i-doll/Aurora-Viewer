@@ -181,6 +181,14 @@ impl PartPick {
         }
     }
 
+    /// Nothing asked so far is answered: the last answer and the readbacks
+    /// still on their way are dropped.
+    pub fn give_up(&mut self) {
+        self.abandon();
+        self.answer = None;
+        self.delivered_sequence = self.next_sequence.saturating_sub(1);
+    }
+
     /// Map the readback copied this frame, once its commands are submitted.
     pub fn after_submit(&mut self) {
         if let Some((slot, _)) = self.encoded.take() {

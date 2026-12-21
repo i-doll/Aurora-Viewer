@@ -1268,7 +1268,7 @@ impl App {
 
     /// The same inventory retention and surface edit path is used by preview
     /// drags, inventory drags and clicks on the library's current selection.
-    fn apply_inventory_resource(
+    pub(super) fn apply_inventory_resource(
         &mut self,
         item: &aurora_net::inventory::InvItem,
         idx: usize,

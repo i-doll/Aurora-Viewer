@@ -2843,7 +2843,7 @@ LUT_3D_SIZE {n}
                 shadows: self.photo_shadow_view(),
                 env: env_view(&env_ui, &self.world.eep),
                 back_key: self.settings.keybinds.get(crate::keybinds::Action::ResetCamera)[0].clone(),
-                free_refused: self.world.rlva.camera_view_held(),
+                free_refused: self.world.rlva.camera_view_held() || self.camera.rlva_mouselook_locked(),
                 quality_reduced,
                 pano: self.capture_360.shown().map(|shown| crate::ui::snapshot::PanoShown {
                     image: shown.image.clone(),
@@ -2933,7 +2933,7 @@ LUT_3D_SIZE {n}
                 shadows: self.photo_shadow_view(),
                 env: env_view(&self.env_ui, &self.world.eep),
                 back_key: self.settings.keybinds.get(crate::keybinds::Action::ResetCamera)[0].clone(),
-                free_refused: self.world.rlva.camera_view_held(),
+                free_refused: self.world.rlva.camera_view_held() || self.camera.rlva_mouselook_locked(),
                 quality_reduced,
                 pano: self.capture_360.shown().map(|shown| crate::ui::snapshot::PanoShown {
                     image: shown.image.clone(),
@@ -3114,7 +3114,7 @@ LUT_3D_SIZE {n}
         }
         // RLVa holds the view: the free camera ends and does not start
         // (`Rlva::camera_view_held`)
-        if self.world.rlva.camera_view_held() {
+        if self.world.rlva.camera_view_held() || self.camera.rlva_mouselook_locked() {
             self.snapshots.ui.free.on = false;
             self.director.free = false;
         }
@@ -3284,9 +3284,10 @@ LUT_3D_SIZE {n}
         snapshot::light::drawn_levels(&self.settings, &self.snapshots.ui.light, self.panels.snapshot).1
     }
 
-    /// The render settings with the photo's levels (`snapshot::light::render_settings`).
+    /// The render settings with the photo's levels (`snapshot::light::render_settings`),
+    /// side by side while the session's glasses mode is on (app/sbs_mode.rs).
     pub(super) fn photo_render_settings(&self) -> aurora_render::RenderSettings {
-        snapshot::light::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot)
+        super::sbs_mode::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot, self.sbs)
     }
 
     /// The exposure the frame is drawn with: the photo's, else Preferences'.

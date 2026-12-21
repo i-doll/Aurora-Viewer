@@ -2954,8 +2954,24 @@ struct Dummies {
     ground: wgpu::TextureView,
 }
 
+/// Only earlier passes' maps may be bound while drawing a snow map.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SnowInputs {
+    None,
+    Base,
+    Points,
+    All,
+}
+
+struct SnowGroups {
+    base: wgpu::BindGroup,
+    points: wgpu::BindGroup,
+    shape: wgpu::BindGroup,
+}
+
 /// Frame bind groups (group 0) for the different passes.
 struct FrameGroups {
+    snow: Option<SnowGroups>,
     /// Water mask generation: no reads from the targets being written.
     mask: wgpu::BindGroup,
     /// Prepass and scene pass A: no scene copy / depth reads.
@@ -3094,6 +3110,18 @@ pub(crate) struct Backend {
     /// (`XR_IDLE_POLL`).
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     xr_polled: std::time::Instant,
+    sbs_world: Option<Box<SbsWorld>>,
+    /// An eye renderer of the side-by-side mode: its shift of the world's
+    /// labels, and the centre camera's view-projection they were placed
+    /// with. None for any other renderer.
+    sbs_eye: Option<(crate::label_depth::EyeShift, Mat4)>,
+    /// An eye renderer of the side-by-side mode: the window's second camera
+    /// picture and the id it has in this renderer's egui
+    /// (`borrow_second_view`).
+    borrowed_second_view: Option<(wgpu::Texture, egui::TextureId)>,
+    /// The eye renderers could not be made: not tried again until the mode
+    /// is turned off and on.
+    sbs_failed: bool,
     /// The window's size while a photo frame draws at its own size in
     /// `config` (`Capture::Snapshot`); put back by `result`.
     snapshot_window: Option<(u32, u32)>,
@@ -3275,6 +3303,8 @@ pub(crate) struct Backend {
     /// `CullCounts::seq` of the last counts read for the probe's statistics.
     probe_counts_seq: u64,
     groups: FrameGroups,
+    // Same scene bindings with the other wetness history as input.
+    alternate_wet: Option<FrameGroups>,
     /// The G-buffer with the traced reflections' images, one for each of the
     /// mirror rays' two (`ReflectTargets::sharp`).
     gbuf_group: Option<[wgpu::BindGroup; 2]>,
@@ -3757,6 +3787,178 @@ struct XrWorld {
     grading: Option<crate::vr_mirror::HeadsetGrade>,
     session: crate::xr_frame::Session,
     runtime: openxr::Instance,
+}
+
+/// The side-by-side glasses' mode: one renderer per eye, each drawing into its
+/// own picture, put side by side in the window.
+struct SbsWorld {
+    backends: [Backend; 2],
+    eyes: [wgpu::Texture; 2],
+    layout: crate::sbs::EyeLayout,
+    params: crate::sbs::SbsParams,
+    compositor: crate::sbs_present::Compositor,
+    ui: SbsEyeUi,
+}
+
+/// Whether the eye renderers hold every texture of the interface: made
+/// without any, they draw no interface until the main thread sends them all
+/// again (`FramePacket::ui_full_set`), asked for once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SbsEyeUi {
+    ready: bool,
+    asked: bool,
+}
+
+impl SbsEyeUi {
+    /// A frame the eyes draw: whether they get its interface, and whether
+    /// to ask the main thread for every texture.
+    fn frame(&mut self, full_set: bool) -> (bool, bool) {
+        self.ready |= full_set;
+        let ask = !self.ready && !self.asked;
+        self.asked |= ask;
+        (self.ready, ask)
+    }
+
+    /// A frame drawn without the eyes changed the interface's textures:
+    /// theirs are behind until every texture comes again.
+    fn missed(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// An eye's packet drawn from `eye` into `output`, `size` pixels.
+fn aim_eye_packet(p: &mut FramePacket, eye: crate::stereo_view::EyeView, output: wgpu::Texture, size: [u32; 2]) {
+    p.output = Some(output);
+    p.params.view = eye.view;
+    p.params.proj = eye.projection;
+    p.params.camera_pos = eye.position;
+    p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
+    p.params.photo_tile = Mat4::IDENTITY;
+    p.params.photo_scale = 1.0;
+    p.params.photo_context = crate::types::PhotoContext::None;
+    p.params.photo_job = None;
+    p.params.film_job = None;
+    p.surface.width = size[0];
+    p.surface.height = size[1];
+    if let Some(gpu) = &mut p.lists.gpu {
+        gpu.planes = crate::gpu_cull::view_planes(eye.projection * eye.view);
+        gpu.eye = eye.position;
+        gpu.pixel_scale = size[1] as f32 * eye.projection.y_axis.y;
+    }
+}
+
+/// The second eye's packet: the same scene, camera and lists, without what
+/// only one renderer answers or applies (the frame's writes and uploads, the
+/// interface, the readbacks, the weather's move).
+fn split_eye_packet(packet: &FramePacket) -> FramePacket {
+    let mut lists = DrawLists::default();
+    lists.copy_from(&packet.lists);
+    let mut params = packet.params.clone();
+    params.part_pick = None;
+    FramePacket {
+        output: None,
+        index: packet.index,
+        writes: Default::default(),
+        uploads: packet.uploads.empty_sibling(),
+        scene: packet.scene.clone(),
+        params,
+        lists,
+        ui: None,
+        ui_full_set: false,
+        outside: Default::default(),
+        surface: packet.surface,
+        settings: packet.settings,
+        hover: None,
+        picks: Vec::new(),
+        drawn: Vec::new(),
+        drawn_forgotten: Vec::new(),
+        capture: None,
+        memory_free: None,
+        equirect: None,
+        histogram: None,
+        thumbnail: None,
+        second_view: None,
+        motion_cut: packet.motion_cut,
+        world_shift: [0.0; 2],
+        input_at: None,
+        rt: None,
+    }
+}
+
+/// `delta` without the writes into a texture the renderer `holds` does not:
+/// egui-wgpu panics at one. An eye renderer gets every texture whole with the
+/// full set it waits for, so this drops only what it can never draw.
+fn keep_held_writes(delta: &mut egui::TexturesDelta, holds: impl Fn(&egui::TextureId) -> bool) {
+    delta
+        .set
+        .retain(|id, changes| changes.first().is_none_or(egui::epaint::ImageDelta::is_whole) || holds(id));
+}
+
+/// Who draws a frame of the side-by-side mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SbsRoute {
+    /// The eyes, shown side by side.
+    Eyes,
+    /// The eyes, and the window's picture of both read back: a screen grab
+    /// (with the interface whether the scene alone or the whole frame was
+    /// asked) or a live film's frame.
+    ScreenGrab,
+    /// The window's renderer, offscreen at its own size as without the
+    /// mode: a photo, a tile of one, a 360° face or an offline film frame.
+    Window,
+}
+
+/// A frame of the side-by-side mode with this `capture` and `output` is
+/// drawn by the eyes, which trace no shadows: the main thread gathers no
+/// faces for it.
+pub(crate) fn sbs_eyes_draw(capture: Option<Capture>, output: bool) -> bool {
+    sbs_route(capture, output) != SbsRoute::Window
+}
+
+fn sbs_route(capture: Option<Capture>, output: bool) -> SbsRoute {
+    if output {
+        return SbsRoute::Window;
+    }
+    match capture {
+        Some(Capture::Snapshot(_) | Capture::Film(_, Some(_), _)) => SbsRoute::Window,
+        Some(Capture::Full | Capture::Scene | Capture::Film(_, None, _)) => SbsRoute::ScreenGrab,
+        None => SbsRoute::Eyes,
+    }
+}
+
+/// Whether a frame draws the second camera's view: not a frame drawn
+/// offscreen (a photo, a film, a 360° face, a caller's texture).
+fn draws_second_view(output: bool, capture: Option<Capture>) -> bool {
+    !output && !matches!(capture, Some(Capture::Snapshot(_) | Capture::Film(..)))
+}
+
+/// What the window's renderer answers during a side-by-side frame (its
+/// screen grab, and the readbacks of the photos and films it drew) goes
+/// into the left eye's result, which keeps the interaction's answers.
+fn merge_window_products(eye0: &mut FrameResult, window: FrameResult) {
+    let FrameResult {
+        captured,
+        snapshot,
+        equirect,
+        histogram,
+        mut thumbnails,
+        mut shore_maps,
+        mut films,
+        mut lost_textures,
+        rt,
+        ..
+    } = window;
+    eye0.captured = captured.or(eye0.captured.take());
+    eye0.snapshot |= snapshot;
+    eye0.equirect = eye0.equirect.take().or(equirect);
+    eye0.histogram = eye0.histogram.take().or(histogram);
+    eye0.thumbnails.append(&mut thumbnails);
+    eye0.shore_maps.append(&mut shore_maps);
+    eye0.films.append(&mut films);
+    eye0.lost_textures.append(&mut lost_textures);
+    // (the eyes trace nothing: the window's ray tracer waits for the frames
+    // after the mode, followed meanwhile by the main thread)
+    eye0.rt = rt;
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -4563,11 +4765,11 @@ impl DeepSnowMesh {
         [self.reach, (self.cells * 16 + self.levels) as f32]
     }
 
-    /// The vertices of its draw: six a cell, every square whole (the
-    /// cells another square covers, or past the reach, are dropped in the
-    /// vertex stage).
+    /// The finest square and the surrounding rings. Each finer square
+    /// occupies a quarter of the next one (vs_snow_mesh).
     fn vertices(&self) -> u32 {
-        self.levels * self.cells * self.cells * 6
+        let square = self.cells * self.cells;
+        (square + (self.levels - 1) * (square * 3 / 4)) * 6
     }
 }
 
@@ -4638,6 +4840,8 @@ struct SnowTrail {
     ring: Option<wgpu::Buffer>,
     /// Each slot's print's ground bounds (min x, min y, max x, max y, m).
     bounds: Vec<[f32; 4]>,
+    /// Reused row differences for the rolling redraw budget.
+    band_steps: Vec<f32>,
     /// The prints' epoch and how many were kept so far, as in the ring.
     uploaded: Option<(u64, u64)>,
     /// The frame's prints: indices `held.0..held.1`.
@@ -4680,6 +4884,9 @@ struct TrailPlan {
     carry: Option<([i32; 2], f32)>,
     /// Texel rects cleared and drawn again from every print (x, y, w, h).
     redraw: Vec<[u32; 4]>,
+    /// The rolling band is the final redraw. Its scan also bounds the
+    /// chronological range that can touch it, including a guard texel.
+    band_prints: Option<(u64, u64)>,
     /// The prints new to the map (indices from, to) and the texels they
     /// cover.
     new: Option<((u64, u64), [u32; 4])>,
@@ -4912,7 +5119,8 @@ impl SnowTrail {
         m.band_due = (m.band_due + size as f32 * dt / SNOW_TRAIL_REDRAW.as_secs_f32()).min(size as f32);
         let most = (m.band_due as u32).min(size - m.band_row);
         if most > 0 {
-            let rows = self.band_rows(m.band_row, most, square);
+            let (rows, prints) = self.band_rows(m.band_row, most, square);
+            plan.band_prints = Some(prints);
             plan.redraw.push([0, m.band_row, size, rows]);
             m.band_row = (m.band_row + rows) % size;
             m.band_due -= rows as f32;
@@ -4940,17 +5148,28 @@ impl SnowTrail {
     /// How many of the `most` rows from `row` the band draws again: as many
     /// as fit in `SNOW_TRAIL_BAND_TEXELS` of the prints' bounds across
     /// them, at least one.
-    fn band_rows(&self, row: u32, most: u32, square: [f32; 3]) -> u32 {
+    fn band_rows(&mut self, row: u32, most: u32, square: [f32; 3]) -> (u32, (u64, u64)) {
         let size = crate::water_effects::SNOW_TRAIL_SIZE as f32;
         let per = size / square[2];
         // each row's texels of prints: a print's width added at its first
         // row, taken away past its last
-        let mut steps = vec![0.0f32; most as usize + 1];
+        let steps = &mut self.band_steps;
+        steps.clear();
+        steps.resize(most as usize + 1, 0.0);
+        let mut first = self.held.1;
+        let mut end = first;
         let cap = MAX_SNOW_PRINTS as u64;
         for i in self.held.0..self.held.1 {
             let b = self.bounds[(i % cap) as usize];
-            let y0 = ((b[1] - square[1]) * per).floor().max(row as f32);
-            let y1 = ((b[3] - square[1]) * per).ceil().min((row + most) as f32);
+            let bottom = ((b[1] - square[1]) * per).floor();
+            let top = ((b[3] - square[1]) * per).ceil();
+            // Budgeting can shorten the band, so this is conservative.
+            if top + 1.0 > row as f32 && bottom - 1.0 < (row + most) as f32 {
+                first = first.min(i);
+                end = i + 1;
+            }
+            let y0 = bottom.max(row as f32);
+            let y1 = top.min((row + most) as f32);
             if y1 <= y0 {
                 continue;
             }
@@ -4964,10 +5183,10 @@ impl SnowTrail {
             across += step;
             texels += across;
             if texels > SNOW_TRAIL_BAND_TEXELS {
-                return (k as u32).max(1);
+                return ((k as u32).max(1), (first, end));
             }
         }
-        most
+        (most, (first, end))
     }
 
     /// The frame's depth scale (`FrameU::snow_trail_base`): the map's base,
@@ -5026,6 +5245,13 @@ fn rt_snow_on(secs: u64) -> bool {
 }
 
 impl RainWet {
+    /// Report the state after this frame's buttons and simulation, including
+    /// a clean or fill received while the surface was unavailable.
+    fn report_ground(&self, stats: &mut RenderStats) {
+        stats.snow_lying = self.snow > RAIN_WET_DRY;
+        stats.wet_ground = self.on_ground(false);
+    }
+
     /// Whether the memory changes how the ground looks: wet, or snow lying
     /// where it may settle ("Snow settles" off hides it, env.wgsl
     /// `snow_hidden`).
@@ -5739,6 +5965,13 @@ fn motion_blur_targets(
 
 /// Frames without a film frame after which the shutter's sum is let go.
 const SHUTTER_KEPT_FRAMES: u32 = 600;
+
+/// The frames counted without a film frame after one that `carried` one or
+/// not, and whether the shutter's sum is let go.
+fn shutter_idle_after(idle: u32, carried: bool) -> (u32, bool) {
+    let idle = if carried { 0 } else { idle.saturating_add(1) };
+    (idle, idle > SHUTTER_KEPT_FRAMES)
+}
 
 /// The shutter's sum for `size` is made, checked: false while refused or
 /// waiting (the frame is its last sub-frame alone).
@@ -7704,6 +7937,10 @@ impl Backend {
             xr_retry: (0, None),
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             xr_polled: std::time::Instant::now(),
+            sbs_world: None,
+            sbs_eye: None,
+            borrowed_second_view: None,
+            sbs_failed: false,
             snapshot_window: None,
             target_bytes: None,
             taa_bytes: 0,
@@ -7796,6 +8033,7 @@ impl Backend {
             probe_irr_faces: 0,
             probe_counts_seq: 0,
             groups,
+            alternate_wet: None,
             gbuf_group: None,
             ssao_groups: None,
             dummies,
@@ -8839,7 +9077,7 @@ impl Backend {
         });
         let snow_mesh = pipe(PipeDesc {
             vb: Vb::None,
-            cull: None,
+            cull: Some(wgpu::Face::Back),
             blend: Some(suppress),
             write_mask: wgpu::ColorWrites::ALL,
             depth_write: true,
@@ -8854,7 +9092,7 @@ impl Backend {
         let snow_depth = [
             pipe(PipeDesc {
                 vb: Vb::None,
-                cull: None,
+                cull: Some(wgpu::Face::Back),
                 samples: 1,
                 format: Some(SNOW_MASK_FORMAT),
                 write_mask: wgpu::ColorWrites::ALL,
@@ -8864,7 +9102,7 @@ impl Backend {
             }),
             pipe(PipeDesc {
                 vb: Vb::None,
-                cull: None,
+                cull: Some(wgpu::Face::Back),
                 samples: 1,
                 format: Some(crate::gtao::NORMAL_FORMAT),
                 gbuf: Some(SNOW_MASK_FORMAT),
@@ -10319,7 +10557,8 @@ impl Backend {
         fog_ground: Option<&wgpu::TextureView>,
         aurora_map: Option<&wgpu::TextureView>,
     ) -> FrameGroups {
-        let mk = |label: &str,
+        let mk = |inputs: SnowInputs,
+                  label: &str,
                   buffer: &wgpu::Buffer,
                   ao: &wgpu::TextureView,
                   water: &wgpu::TextureView,
@@ -10406,27 +10645,51 @@ impl Backend {
                     },
                     wgpu::BindGroupEntry {
                         binding: 39,
-                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_base_view),
+                        resource: wgpu::BindingResource::TextureView(if inputs >= SnowInputs::Base {
+                            &water_effects.snow_maps.base
+                        } else {
+                            &dummies.black
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: 40,
-                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_points_view),
+                        resource: wgpu::BindingResource::TextureView(if inputs >= SnowInputs::Points {
+                            &water_effects.snow_maps.points
+                        } else {
+                            &dummies.black
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: 41,
-                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_ground_view),
+                        resource: wgpu::BindingResource::TextureView(if inputs >= SnowInputs::Points {
+                            &water_effects.snow_maps.ground
+                        } else {
+                            &dummies.black
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: 42,
-                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_cells_view),
+                        resource: wgpu::BindingResource::TextureView(if inputs >= SnowInputs::All {
+                            &water_effects.snow_maps.cells
+                        } else {
+                            &dummies.black
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: 43,
-                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_pillow_view),
+                        resource: wgpu::BindingResource::TextureView(if inputs >= SnowInputs::All {
+                            &water_effects.snow_maps.pillow
+                        } else {
+                            &dummies.black
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: 44,
-                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_bank_view),
+                        resource: wgpu::BindingResource::TextureView(if inputs >= SnowInputs::All {
+                            &water_effects.snow_maps.bank
+                        } else {
+                            &dummies.black
+                        }),
                     },
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -10611,8 +10874,30 @@ impl Backend {
         // shadows read (a dummy without either, cleared to 0, the far end:
         // object.wgsl `texel_lies` then finds no surface behind a texel)
         let occlusion = t.solid_depth.as_ref().map_or(&dummies.depth, |(_, view)| view);
+        let scene = |inputs| {
+            mk(
+                inputs,
+                "frame a",
+                frame_buffer,
+                ao,
+                water,
+                mirror,
+                &dummies.black,
+                &dummies.depth,
+                &dummies.depth,
+                contact,
+                glass,
+                il,
+                open,
+                false,
+                true,
+                soft,
+                &dummies.black,
+            )
+        };
         FrameGroups {
             mask: mk(
+                SnowInputs::All,
                 "frame mask",
                 frame_buffer,
                 &dummies.white,
@@ -10630,25 +10915,14 @@ impl Backend {
                 None,
                 &dummies.black,
             ),
-            a: mk(
-                "frame a",
-                frame_buffer,
-                ao,
-                water,
-                mirror,
-                &dummies.black,
-                &dummies.depth,
-                &dummies.depth,
-                contact,
-                glass,
-                il,
-                open,
-                false,
-                true,
-                soft,
-                &dummies.black,
-            ),
+            a: scene(SnowInputs::All),
+            snow: (water_effects.snow_base_size > 1).then(|| SnowGroups {
+                base: scene(SnowInputs::None),
+                points: scene(SnowInputs::Base),
+                shape: scene(SnowInputs::Points),
+            }),
             blend: mk(
+                SnowInputs::All,
                 "frame blend",
                 frame_buffer,
                 ao,
@@ -10667,6 +10941,7 @@ impl Backend {
                 &dummies.black,
             ),
             solid: mk(
+                SnowInputs::All,
                 "frame solid",
                 frame_buffer,
                 ao,
@@ -10685,6 +10960,7 @@ impl Backend {
                 &dummies.black,
             ),
             b: mk(
+                SnowInputs::All,
                 "frame b",
                 frame_buffer,
                 ao,
@@ -10704,6 +10980,7 @@ impl Backend {
             ),
             b_water: t.water_copy.as_ref().map(|(_, copy)| {
                 mk(
+                    SnowInputs::All,
                     "frame b, water over the wet ground",
                     frame_buffer,
                     ao,
@@ -10724,6 +11001,7 @@ impl Backend {
             }),
             refl: [
                 mk(
+                    SnowInputs::All,
                     "frame water reflection",
                     &refl_buffers[0],
                     &dummies.white,
@@ -10742,6 +11020,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame mirror",
                     &refl_buffers[1],
                     &dummies.white,
@@ -10760,6 +11039,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame probe capture",
                     &refl_buffers[2],
                     &dummies.white,
@@ -10778,6 +11058,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame impostor 0",
                     &refl_buffers[3],
                     &dummies.white,
@@ -10796,6 +11077,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame impostor 1",
                     &refl_buffers[4],
                     &dummies.white,
@@ -10814,6 +11096,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame HUD",
                     &refl_buffers[5],
                     &dummies.white,
@@ -10832,6 +11115,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame drawn pick",
                     &refl_buffers[6],
                     &dummies.white,
@@ -10850,6 +11134,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame water exterior",
                     &refl_buffers[7],
                     &dummies.white,
@@ -10868,6 +11153,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame probe irradiance capture",
                     &refl_buffers[8],
                     &dummies.white,
@@ -10886,6 +11172,7 @@ impl Backend {
                     &dummies.black,
                 ),
                 mk(
+                    SnowInputs::All,
                     "frame far survey",
                     &refl_buffers[9],
                     &dummies.white,
@@ -10950,6 +11237,7 @@ impl Backend {
     /// The frame groups made again, bound to the targets and memories as
     /// they are now: alone, when only one of these changed.
     fn remake_frame_groups(&mut self) {
+        self.alternate_wet = None;
         self.groups = Self::make_frame_groups(
             &self.device,
             &self.frame_layout,
@@ -11402,6 +11690,7 @@ impl Backend {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
         if self.targets.water_copy.take().is_some() {
+            self.alternate_wet = None;
             self.groups.b_water = None;
         }
         self.rlva_spheres = None;
@@ -11444,6 +11733,7 @@ impl Backend {
         // new set has none; the next wet frame makes it again): a full-size
         // texture would otherwise take room the set may need
         if self.targets.water_copy.take().is_some() {
+            self.alternate_wet = None;
             self.groups.b_water = None;
             self.water_copy_idle = None;
         }
@@ -12071,12 +12361,43 @@ impl Backend {
         self.pipeline_workers.append(&mut other.pipeline_workers);
     }
 
-    /// The VR eye backends' workers, before the XR world is dropped.
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    fn adopt_eye_workers(&mut self, world: &mut XrWorld) {
-        for eye in &mut world.backends {
+    /// The eye backends' workers (VR, side by side), before they are dropped.
+    fn adopt_eye_workers(&mut self, eyes: &mut [Backend; 2]) {
+        for eye in eyes {
             self.adopt_pipeline_workers(eye);
         }
+    }
+
+    /// Two eye backends drawing `size` pictures into textures of the
+    /// window's format, from `seed` (a kept start of this renderer).
+    fn new_eye_backends(&self, seed: &BackendInit, size: [u32; 2], scene: &SceneGpu) -> Result<[Backend; 2], RenderError> {
+        let mut init = seed.clone();
+        init.surface = Some(Arc::clone(&self.surface));
+        init.external = true;
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            init.xr = None;
+        }
+        init.width = size[0];
+        init.height = size[1];
+        init.output_format = Some(self.config.format);
+        init.scene = scene.clone();
+        // Eye backends own independent depth, visibility, exposure and temporal history.
+        // Scene geometry/textures and the frame's write/upload journal stay shared.
+        let left = Backend::new(init.clone())?;
+        let right = Backend::new(init)?;
+        Ok([left, right])
+    }
+
+    /// A border crossing moves each renderer's weather memory once: both
+    /// eyes' (each keeps its own) and the window's, idle while the eyes draw
+    /// and drawing again after them or on a frame they skip (the packet goes
+    /// on without it, never applied twice).
+    fn shift_all_weather(&mut self, eyes: &mut [Backend; 2], shift: [f32; 2]) {
+        for eye in eyes {
+            eye.shift_weather(shift);
+        }
+        self.shift_weather(shift);
     }
 
     /// Wait for the pipeline workers still compiling, as the renderer goes.
@@ -12995,8 +13316,8 @@ impl Backend {
         }
         // (nor while a VR start waits for the window it was given back for:
         // taken again each frame, a window wgpu refuses would never be
-        // given up)
-        if self.fg_presenter.is_none() && self.vr_takes_window() {
+        // given up; nor while the side-by-side mode draws it)
+        if self.fg_presenter.is_none() && (self.vr_takes_window() || self.sbs_takes_window()) {
             return;
         }
         // (nor on a window given up: the viewer closes, `configure_first`)
@@ -13786,6 +14107,16 @@ impl Backend {
         cmds
     }
 
+    /// A frame that `carried` a film frame or a shutter's sub-frame keeps
+    /// the shutter's sum; `SHUTTER_KEPT_FRAMES` frames without one let it go.
+    fn shutter_frame(&mut self, carried: bool) {
+        let (idle, release) = shutter_idle_after(self.shutter_idle, carried);
+        self.shutter_idle = idle;
+        if release && let Some(accum) = &mut self.shutter {
+            accum.release();
+        }
+    }
+
     /// What a frame gives back: its statistics, the readbacks that have
     /// arrived, the packet's buffers.
     fn result(&mut self, index: u64, stats: RenderStats, captured: Option<(u32, u32, Vec<u8>)>, spent: Spent) -> FrameResult {
@@ -13800,16 +14131,7 @@ impl Backend {
         let snapshot = self.end_snapshot() && !cube_face && !film && !sub_frame;
         // the shutter's sum goes some frames after the last render's
         // (the window's own frames come between a render's sub-frames)
-        self.shutter_idle = if film || sub_frame {
-            0
-        } else {
-            self.shutter_idle.saturating_add(1)
-        };
-        if self.shutter_idle > SHUTTER_KEPT_FRAMES
-            && let Some(accum) = &mut self.shutter
-        {
-            accum.release();
-        }
+        self.shutter_frame(film || sub_frame);
         if self.film_reads.busy() {
             self.lost.poll(&self.device);
         }
@@ -13833,6 +14155,8 @@ impl Backend {
             films,
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
+            sbs_wants_ui_replay: false,
+            sbs_failed: false,
             spent,
         }
     }
@@ -13952,6 +14276,16 @@ impl Backend {
         self.rebuild_targets();
     }
 
+    /// Picks this renderer stops drawing for (the window's while the
+    /// side-by-side eyes draw, the left eye's when they stop): each one it
+    /// holds is answered with nothing, and what is still being read back is
+    /// dropped when it lands, so no answer of an older frame comes later.
+    fn give_up_picks(&mut self) {
+        self.depth_pick.give_up();
+        self.drawn_pick.give_up();
+        self.part_pick.give_up();
+    }
+
     /// End of a frame that cannot be drawn (no swapchain image, its
     /// encoding failed, or the device is lost). Its writes were replayed and
     /// its copies are still submitted: the scene's mirrors count them as
@@ -14008,20 +14342,9 @@ impl Backend {
                     packet.settings.vr_resolution,
                 )?;
                 self.vr.set_default_resolution(Some(session.default_resolution));
-                let mut init = (**seed).clone();
-                init.surface = Some(Arc::clone(&self.surface));
-                init.external = true;
-                init.xr = None;
-                init.width = session.width;
-                init.height = session.height;
-                init.output_format = Some(self.config.format);
-                init.scene = packet.scene.clone();
-                // Eye backends own independent depth, visibility, exposure and temporal history.
-                // Scene geometry/textures and the frame's write/upload journal stay shared.
-                let left = Backend::new(init.clone())?;
-                let right = Backend::new(init)?;
+                let backends = self.new_eye_backends(seed, [session.width, session.height], &packet.scene)?;
                 Ok(XrWorld {
-                    backends: [left, right],
+                    backends,
                     mirror: crate::vr_mirror::Mirror::new(&self.device, &self.config, &self.present_modes),
                     grading: ([packet.settings.vr_gamma, packet.settings.vr_vibrancy] != [1.0; 2] && !session.grades_on_submission())
                         .then(|| crate::vr_mirror::HeadsetGrade::new(&self.device, session.output_template())),
@@ -14054,15 +14377,8 @@ impl Backend {
         let Some(mut world) = self.xr_world.take() else {
             return Err(Box::new(packet));
         };
-        // a border crossing moves each renderer's weather memory once: both
-        // eyes' (each keeps its own) and the window's, idle while the
-        // headset draws and drawing again after it or on a frame the
-        // headset skips (the packet goes on without it, never applied twice)
         let shift = std::mem::take(&mut packet.world_shift);
-        for eye in &mut world.backends {
-            eye.shift_weather(shift);
-        }
-        self.shift_weather(shift);
+        self.shift_all_weather(&mut world.backends, shift);
         if !self.vr.wanted() {
             world.session.request_stop();
         }
@@ -14088,7 +14404,7 @@ impl Backend {
             }
             Err(e) => {
                 log::info!("XR world ended: {e}");
-                self.adopt_eye_workers(&mut world);
+                self.adopt_eye_workers(&mut world.backends);
                 if world.session.runtime_lost {
                     log::warn!("XR runtime closing: VR ends, the viewer goes on without it");
                     self.vr.lose_runtime();
@@ -14131,36 +14447,7 @@ impl Backend {
             ui
         });
         packet.lists.strip_viewer_overlays();
-        let mut other_lists = DrawLists::default();
-        other_lists.copy_from(&packet.lists);
-        let mut other = FramePacket {
-            output: None,
-            index: packet.index,
-            writes: Default::default(),
-            uploads: packet.uploads.empty_sibling(),
-            scene: packet.scene.clone(),
-            params: packet.params.clone(),
-            lists: other_lists,
-            ui: None,
-            outside: Default::default(),
-            surface: packet.surface,
-            settings: packet.settings,
-            hover: None,
-            picks: Vec::new(),
-            drawn: Vec::new(),
-            drawn_forgotten: Vec::new(),
-            capture: None,
-            memory_free: None,
-            equirect: None,
-            histogram: None,
-            thumbnail: None,
-            second_view: None,
-            motion_cut: packet.motion_cut,
-            // (moved above, every renderer once)
-            world_shift: [0.0; 2],
-            input_at: None,
-            rt: None,
-        };
+        let mut other = split_eye_packet(&packet);
         let bounded = |value: f32, min: f32, max: f32| if value.is_finite() { value.clamp(min, max) } else { 1.0 };
         let grade = [
             bounded(packet.settings.vr_gamma, 0.5, 2.5),
@@ -14175,26 +14462,8 @@ impl Backend {
                 .get_or_insert_with(|| crate::vr_mirror::HeadsetGrade::new(&self.device, &eyes.textures[0]))
         });
         let sources = grading.as_ref().map_or(&eyes.textures, |grading| &grading.sources);
-        let apply = |p: &mut FramePacket, i: usize| {
-            let eye = eyes.cameras[i];
-            p.output = Some(sources[i].clone());
-            p.params.view = eye.view;
-            p.params.proj = eye.projection;
-            p.params.camera_pos = eye.position;
-            p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
-            p.params.photo_tile = Mat4::IDENTITY;
-            p.params.photo_scale = 1.0;
-            p.params.photo_context = crate::types::PhotoContext::None;
-            p.params.photo_job = None;
-            p.params.film_job = None;
-            p.surface.width = world.session.width;
-            p.surface.height = world.session.height;
-            if let Some(gpu) = &mut p.lists.gpu {
-                gpu.planes = crate::gpu_cull::view_planes(eye.projection * eye.view);
-                gpu.eye = eye.position;
-                gpu.pixel_scale = world.session.height as f32 * eye.projection.y_axis.y;
-            }
-        };
+        let size = [world.session.width, world.session.height];
+        let apply = |p: &mut FramePacket, i: usize| aim_eye_packet(p, eyes.cameras[i], sources[i].clone(), size);
         // minimised, the mirror gets 0 x 0 and draws nothing: like the
         // desktop frames, it must not recreate the swapchain at the old size
         let desktop_size = if packet.surface.minimised {
@@ -14227,7 +14496,7 @@ impl Backend {
         );
         if let Err(e) = world.session.end(grade) {
             log::error!("XR world submission failed: {e}");
-            self.adopt_eye_workers(&mut world);
+            self.adopt_eye_workers(&mut world.backends);
             self.vr.finish(true);
             self.motion_cut = true;
             self.configure_window();
@@ -14235,6 +14504,290 @@ impl Backend {
             self.xr_world = Some(world);
         }
         Ok(first)
+    }
+
+    /// VR has the window, or asks for it.
+    fn vr_holds_window(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        return self.xr_world.is_some() || self.vr.wanted();
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        false
+    }
+
+    /// Linux: the side-by-side mode draws the window itself, so sl-ngx's
+    /// presenter stays stopped.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn sbs_takes_window(&self) -> bool {
+        !self.external && self.settings.sbs.is_some()
+    }
+
+    /// The side-by-side mode left: its eye renderers let go and the window
+    /// given back to the normal frames.
+    fn end_sbs(&mut self) {
+        let Some(mut world) = self.sbs_world.take() else {
+            return;
+        };
+        // the left eye's picks, answered by the window's next frame
+        let eye = &mut world.backends[0];
+        eye.give_up_picks();
+        self.depth_pick.add_click_answers(eye.depth_pick.take_click_answers());
+        self.drawn_pick.add_answers(eye.drawn_pick.take_answers());
+        self.adopt_eye_workers(&mut world.backends);
+        drop(world);
+        self.motion_cut = true;
+        if !self.lost.get() {
+            self.configure_window();
+        }
+        log::info!("side by side: eye renderers let go");
+    }
+
+    fn new_sbs_world(
+        &self,
+        scene: &SceneGpu,
+        layout: crate::sbs::EyeLayout,
+        params: crate::sbs::SbsParams,
+    ) -> Result<SbsWorld, Box<dyn std::error::Error>> {
+        let seed = self.second_seed.as_ref().ok_or("no start to make them from")?;
+        let eyes = crate::sbs_present::eye_textures(&self.device, self.config.format, layout.eye)?;
+        let backends = self.new_eye_backends(seed, layout.eye, scene)?;
+        Ok(SbsWorld {
+            backends,
+            eyes,
+            layout,
+            params,
+            compositor: crate::sbs_present::Compositor::new(&self.device, &self.config),
+            ui: SbsEyeUi::default(),
+        })
+    }
+
+    /// The halves of the window the eyes are drawn into, None when the frame
+    /// goes to the normal path: a minimised window, a photo or a frame drawn
+    /// offscreen, a window wgpu has not taken yet or sl-ngx's presenter
+    /// still holds.
+    fn sbs_window(&mut self, packet: &FramePacket) -> Option<crate::sbs::EyeLayout> {
+        if sbs_route(packet.capture, packet.output.is_some()) == SbsRoute::Window || packet.surface.minimised {
+            return None;
+        }
+        // (a 360° capture given up between its faces, as a normal frame ends it)
+        if self.cube_hold {
+            self.release_snapshot();
+            self.cube = None;
+        }
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        {
+            self.stop_fg_presenter(None);
+            if !self.fg_presenter_left_ended() {
+                return None;
+            }
+        }
+        if !self.first_configuration.configured() {
+            return None;
+        }
+        self.apply_surface(packet.surface);
+        crate::sbs::eye_layout([self.config.width, self.config.height])
+    }
+
+    /// One frame drawn once per eye and shown side by side in the window.
+    /// Err hands the packet to the normal path, as `render_xr` does.
+    fn render_sbs(&mut self, mut packet: FramePacket) -> Result<FrameResult, Box<FramePacket>> {
+        let Some(params) = packet.settings.sbs else {
+            return Err(Box::new(packet));
+        };
+        let mut world = self.sbs_world.take();
+        let shift = std::mem::take(&mut packet.world_shift);
+        match world.as_mut() {
+            Some(world) => self.shift_all_weather(&mut world.backends, shift),
+            None => self.shift_weather(shift),
+        }
+        let Some(layout) = self.sbs_window(&packet) else {
+            if let Some(world) = world.as_mut()
+                && packet.ui.as_ref().is_some_and(|ui| !ui.textures_delta.is_empty())
+            {
+                world.ui.missed();
+            }
+            self.sbs_world = world;
+            return Err(Box::new(packet));
+        };
+        let mut world = match world {
+            Some(mut world) => {
+                if world.layout != layout {
+                    match crate::sbs_present::eye_textures(&self.device, self.config.format, layout.eye) {
+                        Ok(eyes) => {
+                            world.eyes = eyes;
+                            world.layout = layout;
+                        }
+                        Err(e) => {
+                            log::warn!("side by side: eye pictures of {}x{} refused: {e}", layout.eye[0], layout.eye[1]);
+                            self.sbs_world = Some(world);
+                            self.end_sbs();
+                            self.sbs_failed = true;
+                            return Err(Box::new(packet));
+                        }
+                    }
+                }
+                world
+            }
+            // (two whole renderers: made, as the second camera's, once a
+            // frame comes back under SLOW_FRAME_MS, #6856)
+            None if self.frame_slow() => {
+                log::debug!(
+                    "side by side: eye renderers not made yet, the last frame took {:.0} ms",
+                    self.last_frame_ms
+                );
+                return Err(Box::new(packet));
+            }
+            None => match self.new_sbs_world(&packet.scene, layout, params) {
+                Ok(world) => {
+                    log::info!("side by side: eye renderers made, {}x{} each", layout.eye[0], layout.eye[1]);
+                    Box::new(world)
+                }
+                Err(e) => {
+                    log::error!("side by side: eye renderers could not be made: {e}");
+                    self.sbs_failed = true;
+                    return Err(Box::new(packet));
+                }
+            },
+        };
+        world.params = params;
+        // the window's atlas stays current for the frames it draws itself
+        let mut ui = packet.ui.take();
+        if let Some(ui) = &ui {
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
+        }
+        let (eyes_draw_ui, ask) = world.ui.frame(packet.ui_full_set);
+        if !eyes_draw_ui && let Some(ui) = &mut ui {
+            ui.textures_delta.clear();
+        }
+        let [width, height] = layout.eye;
+        let mut proj = packet.params.proj;
+        proj.x_axis.x = proj.y_axis.y.abs() * height as f32 / width as f32;
+        let centre = proj * packet.params.view;
+        let focal_px = crate::sbs::focal_px(proj, width as f32);
+        let near = packet.params.near;
+        let hover_depth = world.backends[0]
+            .depth_pick
+            .latest()
+            .map(|p| -packet.params.view.transform_point3(p).z);
+        let pointer = packet
+            .params
+            .sbs_pointer
+            .take()
+            .map(|p| crate::sbs::pointer_draw(&p, hover_depth, world.params, focal_px, near));
+        // (before the eyes' outputs: a frame drawn into a texture draws none)
+        let second_view = self.second_view_packet(&mut packet).map(|mut p| {
+            p.world_shift = shift;
+            p
+        });
+        let wanted = packet.capture.take();
+        let cutout = packet.params.cutout;
+        let views = crate::sbs::eye_views(packet.params.view, proj, world.params);
+        // (both eyes draw the shadow maps: `split_eye_packet` gives the
+        // right one no faces)
+        packet.rt = None;
+        let mut other = split_eye_packet(&packet);
+        aim_eye_packet(&mut packet, views[0], world.eyes[0].clone(), layout.eye);
+        aim_eye_packet(&mut other, views[1], world.eyes[1].clone(), layout.eye);
+        let eye_ui = ui.filter(|_| eyes_draw_ui);
+        other.ui = eye_ui.as_ref().map(crate::ui_frame::EguiFrame::duplicate);
+        packet.ui = eye_ui;
+        let second_picture = self.second.as_ref().and_then(|s| s.target.as_ref()).map(|t| t.texture.clone());
+        for (eye, (backend, p)) in world.backends.iter_mut().zip([&mut packet, &mut other]).enumerate() {
+            if let Some(ui) = &mut p.ui {
+                keep_held_writes(&mut ui.textures_delta, |id| backend.ui_textures.holds(&backend.egui, id));
+            }
+            let shift = crate::label_depth::EyeShift {
+                eye,
+                params,
+                focal_px,
+                near,
+            };
+            backend.sbs_eye = Some((shift, centre));
+            backend.borrow_second_view(second_picture.as_ref());
+        }
+        // the picks, the histogram and the thumbnail are the left eye's,
+        // whose picture the pointer is on (`split_eye_packet` leaves them
+        // out of the right eye's)
+        let mut first = world.backends[0].render_view(packet);
+        let _second = world.backends[1].render_view(other);
+        let mut films = std::mem::take(&mut self.film_reads);
+        films.begin(match wanted {
+            Some(Capture::Film(tag, None, shutter)) if shutter.is_none_or(|s| s.last()) => Some(tag),
+            _ => None,
+        });
+        let mut grab = None;
+        let outcome = if self.lost.get() {
+            crate::sbs_present::PresentOutcome::Skipped
+        } else {
+            world.compositor.present(
+                &self.device,
+                &self.queue,
+                &self.surface,
+                [&world.eyes[0], &world.eyes[1]],
+                world.layout,
+                pointer.as_ref(),
+                |encoder, picture| match wanted {
+                    Some(Capture::Full | Capture::Scene) => grab = self.encode_capture(encoder, picture, false),
+                    Some(Capture::Film(_, None, _)) if self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) => {
+                        let bgra = matches!(
+                            picture.format(),
+                            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+                        );
+                        films.encode(&self.device, encoder, picture, bgra, cutout);
+                    }
+                    _ => {}
+                },
+            )
+        };
+        let sub_frame = matches!(wanted, Some(Capture::Film(_, None, Some(shutter))) if !shutter.last());
+        let film = films.end_frame() || sub_frame;
+        films.map();
+        self.film_reads = films;
+        let captured = grab.and_then(|grab| self.read_capture(grab, cutout));
+        self.render_second_view(second_view, Some(&world.backends[0].probes));
+        // what the window's renderer held is answered now, with nothing:
+        // it draws no frame for as long as the eyes do
+        self.give_up_picks();
+        first.picks.append(&mut self.depth_pick.take_click_answers());
+        first.drawn.append(&mut self.drawn_pick.take_answers());
+        let window = self.sbs_window_products(first.index, captured, film);
+        merge_window_products(&mut first, window);
+        first.stats.presented = outcome == crate::sbs_present::PresentOutcome::Presented;
+        first.sbs_wants_ui_replay = ask;
+        if outcome == crate::sbs_present::PresentOutcome::Reconfigure {
+            self.configure_window();
+        }
+        self.sbs_world = Some(world);
+        Ok(first)
+    }
+
+    /// What the window's renderer has to answer on a frame the eyes draw:
+    /// its screen grab, and what it drew before that is read back since
+    /// (an offline film's frames, the thumbnails and shore maps of a photo
+    /// frame).
+    /// Its shutter's sum is kept while the frame carried a live `film`
+    /// frame or a sub-frame of one, as `result` keeps it, and the ray tracer
+    /// it keeps is reported.
+    fn sbs_window_products(&mut self, index: u64, captured: Option<(u32, u32, Vec<u8>)>, film: bool) -> FrameResult {
+        self.shutter_frame(film);
+        if self.film_reads.busy() {
+            self.lost.poll(&self.device);
+        }
+        let mut result = FrameResult::empty(index);
+        result.captured = captured;
+        result.histogram = self.histogram.take();
+        result.thumbnails = self.thumbnails.take();
+        result.shore_maps = self.water_shore.take();
+        result.films = self.film_reads.answers();
+        result.lost_textures = std::mem::take(&mut self.lost_textures);
+        result.rt = self.rt.as_ref().map_or(0, |rt| rt.made);
+        result
     }
 
     pub fn render(&mut self, mut packet: FramePacket) -> FrameResult {
@@ -14328,6 +14881,12 @@ impl Backend {
         if !self.vr.wanted() && self.xr_world.is_none() {
             self.xr_retry = (0, None);
         }
+        if self.sbs_world.is_some() && (self.lost.get() || packet.settings.sbs.is_none() || self.vr_holds_window()) {
+            self.end_sbs();
+        }
+        if packet.settings.sbs.is_none() {
+            self.sbs_failed = false;
+        }
         // a lost device draws nothing until the app replaces the renderer
         // (app/gpu_recovery.rs): the frame goes to `render_view`, which
         // retires it as a skipped one, not to the headset's eyes and mirror
@@ -14340,16 +14899,49 @@ impl Backend {
         } else {
             packet
         };
+        let packet = if !self.external && !self.lost.get() && !self.sbs_failed && packet.settings.sbs.is_some() && !self.vr_holds_window() {
+            match self.render_sbs(packet) {
+                Ok(result) => return result,
+                Err(packet) => *packet,
+            }
+        } else {
+            packet
+        };
         let mut packet = packet;
+        // (not the frames the mode only lends to the normal path: a photo,
+        // a minimised window, the window not taken yet)
+        let sbs_failed = self.sbs_failed && packet.settings.sbs.is_some();
         let second = self.second_view_packet(&mut packet);
-        let result = self.render_view(packet);
-        self.render_second_view(second);
+        let mut result = self.render_view(packet);
+        result.sbs_failed = sbs_failed;
+        self.render_second_view(second, None);
         result
     }
 
     /// The egui texture of the second camera's last picture.
     fn second_view_texture(&self) -> Option<egui::TextureId> {
-        self.second.as_ref().and_then(|s| s.target.as_ref()).map(|t| t.id)
+        self.second
+            .as_ref()
+            .and_then(|s| s.target.as_ref())
+            .map(|t| t.id)
+            .or(self.borrowed_second_view.as_ref().map(|(_, id)| *id))
+    }
+
+    /// An eye of the side-by-side mode shows the window's second camera
+    /// picture (`texture`, None without one) through its own egui renderer:
+    /// registered there again whenever the window makes a new one.
+    fn borrow_second_view(&mut self, texture: Option<&wgpu::Texture>) {
+        if self.borrowed_second_view.as_ref().map(|(t, _)| t) == texture {
+            return;
+        }
+        if let Some((_, id)) = self.borrowed_second_view.take() {
+            self.egui.free_texture(&id);
+        }
+        if let Some(texture) = texture {
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let id = self.egui.register_native_texture(&self.device, &view, wgpu::FilterMode::Linear);
+            self.borrowed_second_view = Some((texture.clone(), id));
+        }
     }
 
     /// The second camera's copy of this frame (second_view.rs), when the
@@ -14357,7 +14949,7 @@ impl Backend {
     /// and a frame drawn into a caller's texture, draw none.
     fn second_view_packet(&mut self, packet: &mut FramePacket) -> Option<FramePacket> {
         let job = packet.second_view.take()?;
-        let offscreen = packet.output.is_some() || matches!(packet.capture, Some(Capture::Snapshot(_) | Capture::Film(..)));
+        let offscreen = !draws_second_view(packet.output.is_some(), packet.capture);
         // (nor while the window's own targets are refused or its renderer
         // waits to be made again: the second view's memory is theirs; it is
         // let go once it has idled, `IDLE_FRAMES`)
@@ -14386,9 +14978,6 @@ impl Backend {
         }
     }
 
-    /// Draw the second camera's view after the window's frame, into its
-    /// texture: the renderer is made the first time (as VR's eyes are, on
-    /// this thread), and let go once the view is no longer asked for.
     /// The last frame took too long on this thread to make a whole renderer
     /// now: its pipeline batch is what hung the driver in #6856, made while
     /// frames already ran slow.
@@ -14396,7 +14985,13 @@ impl Backend {
         frame_is_slow(self.last_frame_ms)
     }
 
-    fn render_second_view(&mut self, packet: Option<FramePacket>) {
+    /// Draw the second camera's view after the window's frame, into its
+    /// texture: the renderer is made the first time (as VR's eyes are, on
+    /// this thread), and let go once the view is no longer asked for. It is
+    /// lit by the reflection probes of `probes`: the window's own when None,
+    /// the left eye's in the side-by-side mode (the window then captures
+    /// none).
+    fn render_second_view(&mut self, packet: Option<FramePacket>, probes: Option<&crate::probes::Probes>) {
         let Some(mut packet) = packet else {
             if let Some(second) = &mut self.second {
                 second.idle += 1;
@@ -14499,7 +15094,7 @@ impl Backend {
         // the window's reflection probes, captured by this renderer: the
         // second one's own stay empty, and without them the ambient light
         // of everything in shade is black
-        if second.backend.probes.share_cubes(&self.probes) {
+        if second.backend.probes.share_cubes(probes.unwrap_or(&self.probes)) {
             second.backend.remake_frame_groups();
         }
         let _ = second.backend.render_view(packet);
@@ -14590,6 +15185,8 @@ impl Backend {
                 // (what was refused before stays remembered: the water's
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
+                fresh.sbs_eye = self.sbs_eye;
+                fresh.borrowed_second_view = self.borrowed_second_view.take();
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -14669,6 +15266,7 @@ impl Backend {
             mut params,
             lists: mut draw_lists,
             ui: mut egui_frame,
+            ui_full_set: _,
             // (taken by `render` before the frame)
             outside: _,
             surface,
@@ -14830,7 +15428,7 @@ impl Backend {
                 .chain(self.rt_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
-        stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
+
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
         // the tiled photo is done: its context goes with the targets that
@@ -15213,6 +15811,7 @@ impl Backend {
         // window may be outside, in use, while the viewer's takes no frames)
         if surface_tex.is_none() || self.oom.targets {
             self.rain_wet.restart(params.rain_look.clean, params.rain_look.fill);
+            self.rain_wet.report_ground(&mut stats);
         }
         let Some(surface_tex) = surface_tex else {
             if let Some(faces) = &rt_faces {
@@ -15742,12 +16341,13 @@ impl Backend {
             self.rain_wet
                 .advance(rain, snow, f.camera_pos.truncate(), f.rain_look.ice, f.rain_look.deep_snow, extent);
         }
+        self.rain_wet.report_ground(&mut stats);
         // footprints while snow lies and they are wanted
         let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
         let mut trail_on = f.rain_look.footprints && snow_about && !f.cutout;
         // the footprints' map and deep snow's base map their size only while
-        // they are drawn (32 MB each, and deep snow's grid textures about
-        // 55 MB more with its base map), one texel a side otherwise; a size
+        // they are drawn (32 MiB for footprints and about 43 MiB for
+        // deep snow including its grid), one texel a side otherwise; a size
         // video memory refuses leaves them off, tried again later
         if !f.scene_paused {
             let trail_texels = if trail_on { crate::water_effects::SNOW_TRAIL_SIZE } else { 1 };
@@ -16240,6 +16840,27 @@ impl Backend {
             main.features[3] = 1;
         }
         paths |= paths_used(&main);
+        let base_made = self.water_effects.snow_base_size == crate::water_effects::SNOW_BASE_SIZE;
+        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
+            && f.rain_look.deep_snow
+            && !f.cutout
+            && base_made
+            && self.rain_shelter(f);
+        // deep snow's surface is drawn this frame (its grid's points are made)
+        let snow_drawn = points_on;
+        // and in the single-sample depth prepass, after the opaque faces
+        // (env.wgsl `fs_snow_depth`): what every pass that reads that
+        // depth then takes for the surface there. Not where its mark could
+        // not be made (`Targets::snow_mask`), nor with AURORA_SNOW_DEPTH=0
+        let snow_in_prepass = snow_drawn && self.targets.snow_mask.is_some() && {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            SnowDepth::from_env().applied(START.get_or_init(Instant::now).elapsed().as_secs())
+        };
+        // Only the single-sample colour pass uses exactly the marked pixels.
+        // The mask texture can still be allocated on frames that skip it.
+        if snow_in_prepass && self.targets.color_msaa.is_none() {
+            main.snow_cover[2] += 16.0;
+        }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
         // the pipelines compiled for these switches, once they are made:
         // scene pass A and the active blend method draw with them, and they
@@ -17422,7 +18043,7 @@ impl Backend {
 
         // ---- faces drawn under a clicked pixel: opaque and masked, then
         // blended ones in front of them (only in the frame of a click)
-        let draw_pick = |encoder: &mut wgpu::CommandEncoder, mode: crate::DrawnMode| {
+        let draw_pick = |groups: &FrameGroups, encoder: &mut wgpu::CommandEncoder, mode: crate::DrawnMode| {
             let mode = mode.alpha_mode();
             let blend_pick = match mode {
                 crate::DrawnMode::Visible => &self.pipelines.pick_visible,
@@ -17499,7 +18120,7 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                bind_mesh(&mut pass, &self.groups.refl[6]);
+                bind_mesh(&mut pass, &groups.refl[6]);
                 for (pipe, range, bin) in draws.iter() {
                     draw(&mut pass, pipe, *range);
                     if let Some(b) = bin {
@@ -17748,7 +18369,7 @@ impl Backend {
         // the shelter map, drawn with the shadows above, and nothing of
         // the passes below.
         // rain prototype: the wetness memory, from the last one and the
-        // shelter map, then copied where it is read
+        // shelter map. Swap the sampled image only after encoding the draw.
         let rain_wet = !f.cutout && !f.scene_paused && self.rain_wet.active();
         mark(&mut encoder, MARK_WEATHER_MEMORY_BEGIN);
         if rain_wet {
@@ -17773,16 +18394,33 @@ impl Backend {
                 pass.set_pipeline(&self.pipelines.rain_wet_update);
                 pass.draw(0..3, 0..1);
             }
-            let size = wgpu::Extent3d {
-                width: self.water_effects.rain_wet_size,
-                height: self.water_effects.rain_wet_size,
-                depth_or_array_layers: 1,
-            };
-            encoder.copy_texture_to_texture(
-                self.water_effects.rain_wet_target.as_image_copy(),
-                self.water_effects.rain_wet.as_image_copy(),
-                size,
-            );
+            let water = &mut self.water_effects;
+            std::mem::swap(&mut water.rain_wet, &mut water.rain_wet_target);
+            std::mem::swap(&mut water.rain_wet_view, &mut water.rain_wet_target_view);
+            // Build the second set once per binding change. In particular,
+            // changes to the optional water scene copy invalidate both sets.
+            let next = self.alternate_wet.get_or_insert_with(|| {
+                Self::make_frame_groups(
+                    &self.device,
+                    &self.frame_layout,
+                    &self.frame_buffer,
+                    &self.refl_buffers,
+                    &self.shadow_view,
+                    &self.probe_shadow_view,
+                    &self.shadow_sampler,
+                    &self.lin_clamp,
+                    &self.dummies,
+                    &self.targets,
+                    &self.probes,
+                    &self.water_effects,
+                    &self.stars,
+                    &self.milky_way,
+                    self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
+                    self.fog.as_ref().map(|f| f.ground_view()),
+                    self.aurora_map.as_ref().map(|m| &m.view),
+                )
+            });
+            std::mem::swap(&mut self.groups, next);
         }
         // the footprints' map: the frame's work (`SnowTrail::plan`), drawn
         // into its target, then what changed copied into the map read
@@ -17829,11 +18467,18 @@ impl Backend {
                     pass.set_pipeline(&self.pipelines.snow_trail_carry);
                     pass.draw(0..3, 0..1);
                 }
-                for r in &plan.redraw {
+                for (i, r) in plan.redraw.iter().enumerate() {
                     pass.set_scissor_rect(r[0], r[1], r[2], r[3]);
                     pass.set_pipeline(&self.pipelines.snow_trail_clear);
                     pass.draw(0..3, 0..1);
-                    draw_prints(&mut pass, held.0, held.1);
+                    let (from, to) = if i + 1 == plan.redraw.len() {
+                        plan.band_prints.unwrap_or(held)
+                    } else {
+                        held
+                    };
+                    if from < to {
+                        draw_prints(&mut pass, from, to);
+                    }
                 }
                 if let Some(((from, to), _)) = plan.new {
                     pass.set_scissor_rect(0, 0, size, size);
@@ -17870,7 +18515,6 @@ impl Backend {
         let base_due = self
             .snow_base_drawn
             .is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);
-        let base_made = self.water_effects.snow_base_size == crate::water_effects::SNOW_BASE_SIZE;
         if base_due && base_made && rain_wet && f.rain_look.deep_snow && self.rain_shelter(f) {
             self.snow_base_drawn = Some((base_now.0, base_now.1, Instant::now()));
             let reach = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach).reach;
@@ -17879,7 +18523,7 @@ impl Backend {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow base"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.water_effects.snow_base_target_view,
+                        view: &self.water_effects.snow_maps.base,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -17892,29 +18536,14 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                bind_mesh(&mut pass, &self.groups.a);
+                bind_mesh(&mut pass, &self.groups.snow.as_ref().expect("allocated snow maps").base);
                 pass.set_pipeline(&self.pipelines.snow_base);
                 // (only as far as deep snow reaches: the rest left clear, none)
                 pass.set_scissor_rect(drawn[0], drawn[1], drawn[2].max(1), drawn[3].max(1));
                 pass.draw(0..3, 0..1);
             }
-            let size = wgpu::Extent3d {
-                width: crate::water_effects::SNOW_BASE_SIZE,
-                height: crate::water_effects::SNOW_BASE_SIZE,
-                depth_or_array_layers: 1,
-            };
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_base_target.as_image_copy(),
-                self.water_effects.snow_base.as_image_copy(),
-                size,
-            );
         }
         // deep snow's grid points, for its draw below (`fs_snow_points`)
-        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
-            && f.rain_look.deep_snow
-            && !f.cutout
-            && base_made
-            && self.rain_shelter(f);
         if points_on {
             // (only the texels of the levels drawn: the textures are made for
             // 8 levels of 192 cells, and deep snow draws 3 at the default
@@ -17935,7 +18564,7 @@ impl Backend {
                     label: Some("snow points"),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.water_effects.snow_points_target_view,
+                            view: &self.water_effects.snow_maps.points,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -17944,7 +18573,7 @@ impl Backend {
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.water_effects.snow_ground_target_view,
+                            view: &self.water_effects.snow_maps.ground,
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
@@ -17958,21 +18587,11 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                bind_mesh(&mut pass, &self.groups.a);
+                bind_mesh(&mut pass, &self.groups.snow.as_ref().expect("allocated snow maps").points);
                 pass.set_pipeline(&self.pipelines.snow_points);
                 pass.set_scissor_rect(0, 0, size.width, size.height);
                 pass.draw(0..3, 0..1);
             }
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_points_target.as_image_copy(),
-                self.water_effects.snow_points.as_image_copy(),
-                size,
-            );
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_ground_target.as_image_copy(),
-                self.water_effects.snow_ground.as_image_copy(),
-                size,
-            );
             // their pillows and banks (`fs_snow_point_shape`)
             {
                 let ops = wgpu::Operations {
@@ -17983,13 +18602,13 @@ impl Backend {
                     label: Some("snow point shape"),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.water_effects.snow_pillow_target_view,
+                            view: &self.water_effects.snow_maps.pillow,
                             depth_slice: None,
                             resolve_target: None,
                             ops,
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &self.water_effects.snow_bank_target_view,
+                            view: &self.water_effects.snow_maps.bank,
                             depth_slice: None,
                             resolve_target: None,
                             ops,
@@ -18000,27 +18619,17 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                bind_mesh(&mut pass, &self.groups.a);
+                bind_mesh(&mut pass, &self.groups.snow.as_ref().expect("allocated snow maps").shape);
                 pass.set_pipeline(&self.pipelines.snow_point_shape);
                 pass.set_scissor_rect(0, 0, size.width, size.height);
                 pass.draw(0..3, 0..1);
             }
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_pillow_target.as_image_copy(),
-                self.water_effects.snow_pillow.as_image_copy(),
-                size,
-            );
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_bank_target.as_image_copy(),
-                self.water_effects.snow_bank.as_image_copy(),
-                size,
-            );
             // and its triangles, from those points (`fs_snow_cells`)
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow cells"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.water_effects.snow_cells_target_view,
+                        view: &self.water_effects.snow_maps.cells,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -18033,28 +18642,13 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                bind_mesh(&mut pass, &self.groups.a);
+                bind_mesh(&mut pass, &self.groups.snow.as_ref().expect("allocated snow maps").shape);
                 pass.set_pipeline(&self.pipelines.snow_cells);
                 pass.set_scissor_rect(0, 0, cells_size.width, cells_size.height);
                 pass.draw(0..3, 0..1);
             }
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_cells_target.as_image_copy(),
-                self.water_effects.snow_cells.as_image_copy(),
-                cells_size,
-            );
         }
         mark(&mut encoder, MARK_WEATHER_MEMORY_END);
-        // deep snow's surface is drawn this frame (its grid's points are made)
-        let snow_drawn = points_on;
-        // and in the single-sample depth prepass, after the opaque faces
-        // (env.wgsl `fs_snow_depth`): what every pass that reads that
-        // depth then takes for the surface there. Not where its mark could
-        // not be made (`Targets::snow_mask`), nor with AURORA_SNOW_DEPTH=0
-        let snow_in_prepass = snow_drawn && self.targets.snow_mask.is_some() && {
-            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-            SnowDepth::from_env().applied(START.get_or_init(Instant::now).elapsed().as_secs())
-        };
         let (pre_opaque, pre_opaque_2s) = if draw_lists.portal_clipping {
             (&self.pipelines.pre_portal, &self.pipelines.pre_portal_2s)
         } else {
@@ -18204,7 +18798,7 @@ impl Backend {
             capture_impostors(&mut encoder);
         }
         if let Some((_, _, mode)) = early_pick {
-            draw_pick(&mut encoder, mode);
+            draw_pick(&self.groups, &mut encoder, mode);
         }
         // ---- occlusion: Hi-Z of phase 1, test of every draw, then phase 2
         // adds the draws visible now that phase 1 did not draw
@@ -20316,6 +20910,7 @@ impl Backend {
             let since = *self.water_copy_idle.get_or_insert(now);
             if !water_moves || now.duration_since(since) >= WATER_COPY_IDLE {
                 self.targets.water_copy = None;
+                self.alternate_wet = None;
                 self.groups.b_water = None;
                 self.water_copy_idle = None;
             }
@@ -20358,6 +20953,7 @@ impl Backend {
             if refused {
                 self.targets.water_copy = None;
             } else {
+                self.alternate_wet = None;
                 self.groups.b_water = groups;
             }
         }
@@ -20841,7 +21437,7 @@ impl Backend {
         if let Some((_, _, mode)) = drawn_px
             && !mode.through_ignored()
         {
-            draw_pick(&mut encoder, mode);
+            draw_pick(&self.groups, &mut encoder, mode);
         }
         // depth under the cursor, read back in a later frame, with the
         // still camera: the hover's caches compare this point from frame to
@@ -21798,6 +22394,11 @@ impl Backend {
             }
             _ => false,
         };
+        // frame generation's frames draw the world's labels apart, with
+        // their alpha, and without their glass (dlss_fg.rs `Labels`)
+        let labels_apart = fg_frame && self.fg.is_some();
+        #[cfg(windows)]
+        let labels_apart = labels_apart || (fg_hudless && self.fg_hudless.as_ref().is_some_and(|h| h.labels().is_some()));
         // ---- egui: its meshes, and what it painted for the world (name
         // tags, floating texts), which the HUD attachments cover
         let mut extra_cmds = Vec::new();
@@ -21821,7 +22422,7 @@ impl Backend {
             let (labels, rest) = ui.primitives.split_at_mut(labels_end);
             // the labels show the scene alone, blurred where they are; the
             // windows show it with its labels and the HUD attachments
-            let label_glass = crate::ui_glass::bounds(labels, scale, size).filter(|_| glass_supported);
+            let label_glass = crate::ui_glass::bounds(labels, scale, size).filter(|_| glass_supported && !labels_apart);
             window_glass = glass_supported && crate::ui_glass::requested(rest);
             if label_glass.is_some() || window_glass {
                 if !self.ui_glass.as_ref().is_some_and(|glass| glass.matches(size, scale)) {
@@ -21886,6 +22487,8 @@ impl Backend {
                     labels,
                     &crate::label_depth::LabelView {
                         view_proj: unjittered_vp,
+                        centre_view_proj: self.sbs_eye.map_or(unjittered_vp, |(_, centre)| centre),
+                        eye_shift: self.sbs_eye.map(|(shift, _)| shift),
                         pixels_per_point: scale,
                         size,
                         jitter: depth_jitter,
@@ -21965,12 +22568,20 @@ impl Backend {
             let jobs = crate::ui_frame::paint_jobs(primitives, meshes_uploaded);
             self.egui.render(&mut pass, &jobs, &sd);
         };
+        let fg_labels = self.fg.as_ref().filter(|_| labels_apart && fg_frame).map(|fg| fg.labels());
+        #[cfg(windows)]
+        let fg_labels = fg_labels.or_else(|| self.fg_hudless.as_ref().filter(|_| labels_apart).and_then(|h| h.labels()));
+        if let Some(labels) = fg_labels {
+            labels.clear(&mut encoder);
+        }
+        let labels_view = fg_labels.map_or(&surface_view, |labels| labels.view());
+        let labels_drawn = self.label_depth.enabled() && labels_end > 0 && ui.is_some() && self.label_depth.any();
         if !self.label_depth.enabled() {
             // AURORA_LABEL_OCCLUSION=0: over the scene, by egui-wgpu
             if labels_end > 0
                 && let Some(ui) = &mut ui
             {
-                draw_ui(&mut encoder, &surface_view, &ui.primitives[..labels_end]);
+                draw_ui(&mut encoder, labels_view, &ui.primitives[..labels_end]);
                 // egui starts its mesh-buffer iterators at zero on each
                 // render. Empty clips advance them without drawing the
                 // labels a second time with the rest of the interface.
@@ -21978,21 +22589,33 @@ impl Backend {
                     primitive.clip_rect = egui::Rect::NOTHING;
                 }
             }
-        } else if labels_end > 0 && ui.is_some() && self.label_depth.any() {
-            self.label_depth.render(&mut encoder, &surface_view, &self.egui);
+        } else if labels_drawn {
+            self.label_depth.render(&mut encoder, labels_view, &self.egui);
             // frame generation: the window's image with the world labels,
             // before the HUD attachments and the windows, to draw them on
             // the generated frame where it has them (fg_labels.rs). Not
             // under a modal's blur: its whole frame is interface
-            if self.ui_blur.is_none() && crate::fg_labels::enabled() {
-                if let FrameTarget::Offscreen(window) = &surface_tex
-                    && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some())
-                {
-                    self.fg_labels.capture(&self.device, &mut encoder, window, index, self.lost.get());
+            if self.ui_blur.is_none()
+                && crate::fg_labels::enabled()
+                && let FrameTarget::Offscreen(window) = &surface_tex
+                && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some())
+            {
+                self.fg_labels.capture(&self.device, &mut encoder, window, index, self.lost.get());
+            }
+        }
+        if let Some(labels) = fg_labels {
+            labels.over(&mut encoder, &surface_view);
+            if fg_frame && let Some(fg) = &mut self.fg {
+                fg.copy_labeled(&self.device, &mut encoder, &surface_view);
+                if labels_drawn && crate::fg_labels::enabled() {
+                    fg.prepare_moved(&self.device, self.lost.get());
                 }
-                if fg_frame && let Some(fg) = &mut self.fg {
-                    fg.copy_labelled(&self.device, &mut encoder, &surface_view, self.lost.get());
-                }
+            }
+            #[cfg(windows)]
+            if let (FrameTarget::Surface(t), Some(interface)) = (&surface_tex, &self.fg_hudless)
+                && fg_hudless
+            {
+                interface.copy_labeled(&mut encoder, &t.texture);
             }
         }
         if !f.rlva_overlays.is_empty() {
@@ -23434,6 +24057,48 @@ mod tests {
         assert!(trail.map.is_none());
     }
 
+    /// Shared helpers must not introduce a G-buffer read on the depth-only
+    /// path or sample a snow map before its writer has finished.
+    #[test]
+    fn weather_passes_only_sample_available_maps() {
+        let src = format!("{}\n{}\n{}", crate::common_shader(), crate::object_wgsl(), crate::env_wgsl());
+        let module = naga::front::wgsl::parse_str(&src).unwrap();
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        for (name, last_map) in [
+            ("fs_rain_wet", 44), // After the snow passes, with all maps bound.
+            ("fs_snow_base", 38),
+            ("fs_snow_points", 39),
+            ("fs_snow_point_shape", 41),
+            ("fs_snow_cells", 41),
+        ] {
+            let index = module.entry_points.iter().position(|e| e.name == name).unwrap();
+            for (handle, global) in module.global_variables.iter() {
+                let Some(b) = &global.binding else { continue };
+                if !info.get_entry_point(index)[handle].is_empty() {
+                    assert_ne!(b.group, 3, "{name} reads the G-buffer");
+                    assert!(
+                        b.group != 0 || !(39..=44).contains(&b.binding) || b.binding <= last_map,
+                        "{name} reads unavailable snow map {}",
+                        b.binding
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rolling_band_bounds_survive_ring_wrap_and_empty_rows() {
+        let mut trail = trail_at([0.0, 0.0], 0.0);
+        let print = |y| [2.0, y, 0.0, 0.25, 0.0, 0.0, 0.7, 1.0];
+        let cap = MAX_SNOW_PRINTS as u64;
+        trail.keep(&[print(40.0), print(1.0), print(1.0), print(40.0)], cap + 2, 0);
+        let square = [0.0, 0.0, 64.0];
+        assert_eq!(trail.band_rows(0, 64, square).1, (cap - 1, cap + 1));
+        assert_eq!(trail.band_rows(256, 64, square).1, (cap + 2, cap + 2));
+    }
+
     /// The band redraws at most SNOW_TRAIL_BAND_TEXELS of prints a frame,
     /// at least a row: a crowd's thousands of overlapping prints are drawn
     /// again over many frames, not in one.
@@ -23500,7 +24165,7 @@ mod tests {
         // 4 cm cells, the third 31 m)
         let high = DeepSnowMesh::new(2, 15.0);
         assert_eq!((high.cells, high.levels, high.reach), (192, 3, 15.0));
-        assert_eq!(high.vertices(), 192 * 192 * 3 * 6);
+        assert_eq!(high.vertices(), (192 * 192 * 3 - 2 * 96 * 96) * 6);
         // 40 m: five (the fourth ends at 31 m)
         let far = DeepSnowMesh::new(2, 40.0);
         assert_eq!((far.cells, far.levels), (192, 5));
@@ -23524,6 +24189,39 @@ mod tests {
                     m.levels == 1 || m.cells as f32 * 0.5 * s - 2.0 * s < m.reach * SNOW_MESH_EDGE_END,
                     "{q} {reach}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn snow_ring_covers_each_cell_outside_the_snapped_inner_square_once() {
+        for quality in 0..3 {
+            let mesh = DeepSnowMesh::new(quality, 40.0);
+            let n = mesh.cells;
+            let square = n * n;
+            let ring = square * 3 / 4;
+            assert_eq!(mesh.vertices() / 6, square + (mesh.levels - 1) * ring);
+            for dx in 0..2 {
+                for dy in 0..2 {
+                    let x0 = n / 4 + dx;
+                    let y0 = n / 4 + dy;
+                    let start = y0 * n;
+                    // Mirror vs_snow_mesh and compare to a full square
+                    // filtered by the finer square's actual footprint.
+                    let cells = (0..ring).map(|i| {
+                        if i < start {
+                            i
+                        } else if i < start + square / 4 {
+                            let x = (i - start) % (n / 2);
+                            let y = y0 + (i - start) / (n / 2);
+                            y * n + x + if x >= x0 { n / 2 } else { 0 }
+                        } else {
+                            i + square / 4
+                        }
+                    });
+                    let expected = (0..square).filter(|i| !(x0..x0 + n / 2).contains(&(i % n)) || !(y0..y0 + n / 2).contains(&(i / n)));
+                    assert!(cells.eq(expected));
+                }
             }
         }
     }
@@ -23664,6 +24362,27 @@ mod tests {
         assert!(wet.soak >= soak && wet.level >= level);
         assert_eq!(wet.step[3], wet.soak);
         assert_eq!(wet.uniform[2], 256.0);
+    }
+
+    #[test]
+    fn ground_feedback_tracks_drying_and_explicit_reset() {
+        let mut wet = RainWet {
+            soak: 0.4,
+            ..Default::default()
+        };
+        let mut stats = super::RenderStats::default();
+        wet.report_ground(&mut stats);
+        assert!(stats.wet_ground && !stats.snow_lying);
+        wet.soak = 0.0;
+        wet.level = 0.3;
+        wet.report_ground(&mut stats);
+        assert!(stats.wet_ground);
+        wet.restart(false, true);
+        wet.report_ground(&mut stats);
+        assert!(!stats.wet_ground && stats.snow_lying);
+        wet.restart(true, false);
+        wet.report_ground(&mut stats);
+        assert!(!stats.wet_ground && !stats.snow_lying);
     }
 
     /// The Weather window's buttons on a frame that is not drawn: what they
@@ -25446,5 +26165,148 @@ mod tests {
         assert!(!frame_is_slow(SLOW_FRAME_MS), "at the threshold, not past it");
         assert!(frame_is_slow(SLOW_FRAME_MS + 0.1));
         assert!(frame_is_slow(39.5 + 20.0), "the crash report's frame time plus margin");
+    }
+
+    #[test]
+    fn eyes_ask_for_a_replay_when_rebuilt() {
+        let mut ui = SbsEyeUi::default();
+        assert_eq!(ui.frame(false), (false, true), "made: no interface, every texture asked for");
+        assert_eq!(ui.frame(false), (false, false), "asked once, while the full set is on its way");
+        assert_eq!(ui.frame(true), (true, false), "the full set: the interface in both eyes");
+        assert_eq!(
+            ui.frame(false),
+            (true, false),
+            "a resize keeps the eye renderers and their textures"
+        );
+        ui.missed();
+        assert_eq!(ui.frame(false), (false, true), "textures changed on a frame without the eyes");
+        let mut made_on_a_full_set = SbsEyeUi::default();
+        assert_eq!(made_on_a_full_set.frame(true), (true, false));
+    }
+
+    #[test]
+    fn eyes_drop_only_writes_into_textures_they_do_not_hold() {
+        use egui::epaint::ImageDelta;
+        use egui::{Color32, ColorImage, TextureId, TextureOptions};
+        let image = || ColorImage::filled([2, 2], Color32::RED);
+        let (held, whole, missing) = (TextureId::Managed(0), TextureId::Managed(1), TextureId::Managed(2));
+        let mut delta = egui::TexturesDelta::default();
+        delta.push(held, ImageDelta::partial([0, 0], image(), TextureOptions::LINEAR));
+        delta.push(whole, ImageDelta::full(image(), TextureOptions::LINEAR));
+        delta.push(whole, ImageDelta::partial([1, 1], image(), TextureOptions::LINEAR));
+        delta.push(missing, ImageDelta::partial([0, 0], image(), TextureOptions::LINEAR));
+        keep_held_writes(&mut delta, |id| *id == held);
+        assert!(delta.set.contains_key(&held));
+        assert_eq!(
+            delta.set.get(&whole).map(|changes| changes.len()),
+            Some(2),
+            "made whole, then written"
+        );
+        assert!(!delta.set.contains_key(&missing));
+        delta.clear();
+    }
+
+    #[test]
+    fn photo_frames_go_to_the_window_backend() {
+        let photo = SnapshotSpec {
+            width: 3840,
+            height: 2160,
+            interface: false,
+            huds: false,
+            photo: (3840, 2160),
+            cube: None,
+        };
+        let face = SnapshotSpec { cube: Some(2), ..photo };
+        let shutter = crate::film_readback::Shutter { index: 0, count: 4 };
+        assert_eq!(sbs_route(Some(Capture::Snapshot(photo)), false), SbsRoute::Window);
+        assert_eq!(sbs_route(Some(Capture::Snapshot(face)), false), SbsRoute::Window, "a 360° face");
+        assert_eq!(
+            sbs_route(Some(Capture::Film(7, Some(photo), Some(shutter))), false),
+            SbsRoute::Window,
+            "an offline film frame"
+        );
+        assert_eq!(sbs_route(Some(Capture::Full), false), SbsRoute::ScreenGrab);
+        assert_eq!(sbs_route(Some(Capture::Scene), false), SbsRoute::ScreenGrab);
+        assert_eq!(
+            sbs_route(Some(Capture::Film(7, None, None)), false),
+            SbsRoute::ScreenGrab,
+            "a live film frame"
+        );
+        assert_eq!(sbs_route(None, false), SbsRoute::Eyes);
+        assert_eq!(sbs_route(None, true), SbsRoute::Window, "a caller's texture");
+        // what the eyes draw gathers no faces to trace; a photo does
+        assert!(sbs_eyes_draw(None, false));
+        assert!(sbs_eyes_draw(Some(Capture::Film(7, None, None)), false));
+        assert!(!sbs_eyes_draw(Some(Capture::Snapshot(photo)), false));
+        assert!(!sbs_eyes_draw(None, true));
+    }
+
+    #[test]
+    fn window_products_merge_into_the_eye_result() {
+        let mut eye = FrameResult::empty(42);
+        eye.hover = Some(Vec3::X);
+        eye.picks.push((1, Some(Vec3::Y)));
+        eye.stats.presented = true;
+        eye.thumbnails.push(crate::Thumbnail {
+            tag: 1,
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+        let mut window = FrameResult::empty(42);
+        window.hover = Some(Vec3::Z);
+        window.picks.push((2, None));
+        window.stats.presented = false;
+        window.captured = Some((2, 1, vec![0; 8]));
+        window.snapshot = true;
+        window.rt = 3;
+        window.films.push(crate::film_readback::FilmFrame { tag: 7, pixels: None });
+        window.thumbnails.push(crate::Thumbnail {
+            tag: 2,
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4],
+        });
+        merge_window_products(&mut eye, window);
+        assert_eq!(eye.captured.as_ref().map(|(w, h, _)| (*w, *h)), Some((2, 1)));
+        assert!(eye.snapshot);
+        assert_eq!(eye.films.iter().map(|f| f.tag).collect::<Vec<_>>(), [7]);
+        assert_eq!(eye.thumbnails.iter().map(|t| t.tag).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(eye.hover, Some(Vec3::X), "the interaction stays the left eye's");
+        assert_eq!(eye.picks, [(1, Some(Vec3::Y))]);
+        assert!(eye.stats.presented, "presented is the compositor's");
+        assert_eq!(eye.rt, 3, "the window's ray tracer, kept through the mode");
+    }
+
+    #[test]
+    fn the_shutter_sum_is_let_go_after_frames_without_a_film_frame() {
+        assert_eq!(shutter_idle_after(0, false), (1, false));
+        assert_eq!(shutter_idle_after(SHUTTER_KEPT_FRAMES - 1, false), (SHUTTER_KEPT_FRAMES, false));
+        assert_eq!(shutter_idle_after(SHUTTER_KEPT_FRAMES, false), (SHUTTER_KEPT_FRAMES + 1, true));
+        assert_eq!(
+            shutter_idle_after(SHUTTER_KEPT_FRAMES + 5, true),
+            (0, false),
+            "a film frame keeps it"
+        );
+        assert_eq!(shutter_idle_after(u32::MAX, false), (u32::MAX, true));
+        // a film frame, then as many frames without one as it keeps
+        let (mut idle, _) = shutter_idle_after(0, true);
+        for _ in 0..SHUTTER_KEPT_FRAMES {
+            let released;
+            (idle, released) = shutter_idle_after(idle, false);
+            assert!(!released);
+        }
+        assert!(shutter_idle_after(idle, false).1, "let go the frame after");
+    }
+
+    #[test]
+    fn second_view_is_drawn_only_by_a_frame_without_an_output() {
+        // a frame the eyes draw, before `aim_eye_packet` gives it an eye's
+        // texture: the window's second camera is drawn
+        assert!(draws_second_view(false, None));
+        assert!(draws_second_view(false, Some(Capture::Full)));
+        // after it, the same frame would draw none
+        assert!(!draws_second_view(true, None));
+        assert!(!draws_second_view(false, Some(Capture::Film(7, None, None))));
     }
 }

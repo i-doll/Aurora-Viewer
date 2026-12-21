@@ -1776,6 +1776,8 @@ struct BubbleJob {
     sender: Option<(usize, Sender)>,
     /// The characters of the sender's name (none for a notice).
     name: Option<std::ops::Range<usize>>,
+    /// Separate from the profile link, including when a toast wraps.
+    object_tag: Option<std::ops::Range<usize>>,
 }
 
 /// The badge before a link: a web link's trust, a place's region rating.
@@ -1840,6 +1842,7 @@ fn line_job(
     let compact = matches!(look, JobLook::Compact);
     // a line that holds a keyword takes its colour, name included unless
     // its contact set colours names (`contact_sender_color` below)
+    let relay = world.relayed_resident(line);
     let col = if body_only {
         message_color(line, p, world)
     } else {
@@ -1848,7 +1851,12 @@ fn line_job(
             if compact {
                 object_row::text_color(line, p)
             } else {
-                color_for(line.kind, p)
+                let kind = match relay {
+                    Some(id) if id == world.agent_id => ChatKind::OWN,
+                    Some(_) => ChatKind::Local(ChatType::Normal),
+                    None => line.kind,
+                };
+                color_for(kind, p)
             }
         })
     };
@@ -1908,12 +1916,14 @@ fn line_job(
     };
     let mut sender = None;
     let mut name = None;
+    let mut links = Vec::new();
+    let mut object_tag = None;
     // the body of a card: no name, except an emote's, in its own colour
     let name_fmt = if body_only { text_fmt.clone() } else { name_fmt };
     if !line.kind.is_notice() && (!body_only || emote) {
         job.append(before, 0.0, name_fmt.clone());
         let who = match line.kind {
-            ChatKind::Object(_) | ChatKind::ObjectIm => Some(Sender::Object),
+            ChatKind::Object(_) | ChatKind::ObjectIm => Some(relay.map_or(Sender::Object, Sender::Avatar)),
             _ if !line.source.is_nil() => Some(Sender::Avatar(line.source)),
             _ => None,
         };
@@ -1924,11 +1934,19 @@ fn line_job(
         sender = who.map(|w| (job.text.chars().count(), w));
         let from = overlay_name(world, line);
         let start = job.text.chars().count();
-        name = Some(start..start + from.chars().count());
+        let end = start + from.chars().count();
+        name = Some(start..end);
         job.append(&from, lead, name_fmt.clone());
+        if let Some(id) = relay {
+            links.push((start..end, Link::Agent(id)));
+            if !body_only {
+                let tag = aurora_i18n::tr!("ui-chat-tag-object");
+                job.append(tag, 5.0, egui::TextFormat::simple(egui::FontId::proportional(size), p.muted));
+                object_tag = Some(end..end + tag.chars().count());
+            }
+        }
         job.append(after, 0.0, name_fmt);
     }
-    let mut links = Vec::new();
     let mut badges = Vec::new();
     let mut at = job.text.chars().count();
     let name_of = |s: &Seg| match s {
@@ -2014,6 +2032,7 @@ fn line_job(
         badges,
         sender,
         name,
+        object_tag,
     }
 }
 
@@ -2096,12 +2115,6 @@ pub enum ConvAction {
 }
 
 use super::widgets::initials;
-
-/// Profile picture (or initials) of an avatar, `size` px square.
-fn avatar_pic(ui: &mut egui::Ui, p: &Palette, pic: Option<&egui::TextureHandle>, name: &str, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    super::widgets::avatar_picture(ui, p, rect, pic, name, false);
-}
 
 /// The id of a button of the window of tabs (Bubbles and Lines styles) by
 /// its icon ("send" for the send button); each window of its own has its
@@ -2673,7 +2686,8 @@ fn place_menu(r: &egui::Response, p: &Palette, url: &str, place: &crate::slurl::
             aurora_i18n::tr!("common-show-on-map-2")
         };
         let map = |ui: &mut egui::Ui| {
-            if super::menu::item(ui, p, "map", map_label) {
+            let mappable = !super::bars::rlva_windows(ui.ctx()).world_map;
+            if super::menu::item_if(ui, p, "map", map_label, mappable) {
                 super::context::request(ui.ctx(), CtxAction::ShowPlace(l.target(), l.pos));
             }
         };
@@ -2799,6 +2813,8 @@ pub(crate) fn chat_text_marked(
 /// The sender's name an emote's action follows (`emote_text_marked`).
 #[derive(Clone, Copy)]
 pub(crate) struct EmoteName<'a> {
+    /// Compact emotes have no separate header to carry the Object link.
+    inline_tag: bool,
     /// The name as the line shows it.
     pub name: &'a str,
     pub line: &'a crate::world::ChatLine,
@@ -2872,6 +2888,7 @@ fn emote_name(
     emphasis: super::fonts::TextEmphasis,
     mark: Option<Mark>,
 ) {
+    let relay = world.relayed_resident(emote.line);
     let target = sender_link(world, emote.line);
     let mut pieces = Vec::new();
     let mut at = 0;
@@ -2895,7 +2912,11 @@ fn emote_name(
             }
             Some(SenderLink::Object(_)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
-                line_object_sender(r, p, world, emote.line, emote.menu);
+                if let Some(id) = relay {
+                    relay_profile(r, p, world, id);
+                } else {
+                    line_object_sender(r, p, world, emote.line, emote.menu);
+                }
             }
             Some(SenderLink::Resident(id)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
@@ -2908,6 +2929,10 @@ fn emote_name(
                 }
             }
         }
+    }
+    if emote.inline_tag && relay.is_some() {
+        ui.add_space(5.0);
+        line_object_sender(thread::object_tag(ui, p, egui::Sense::click()), p, world, emote.line, emote.menu);
     }
 }
 
@@ -4125,9 +4150,11 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
             .show(ui, |ui| {
                 ui.set_width(w - 8.0);
                 ui.horizontal(|ui| {
-                    if object {
-                        let (rect, cube) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
-                        line_object_sender(cube, p, world, line, env.menu);
+                    let relay = world.relayed_resident(line);
+                    let sense = if object { egui::Sense::click() } else { egui::Sense::hover() };
+                    let (rect, picture) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), sense);
+                    if object && relay.is_none() {
+                        line_object_sender(picture, p, world, line, env.menu);
                         let (glyph, tint) = object_row::object_glyph(line, p, super::colors::sender_color(line));
                         if let Some(t) = env.icons.get(glyph) {
                             ui.painter().image(
@@ -4140,17 +4167,24 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                     } else {
                         // (none for a speaker `@shownames` hid:
                         // FSChatHistoryHeader shows Unknown_Icon)
-                        let pictured = if line.anonymous() { uuid::Uuid::nil() } else { line.source };
+                        let pictured = if line.anonymous() {
+                            uuid::Uuid::nil()
+                        } else {
+                            relay.unwrap_or(line.source)
+                        };
                         if !pictured.is_nil() {
                             env.wanted.insert(pictured);
                         }
-                        avatar_pic(ui, p, env.pics.get(&pictured), &name, 20.0);
+                        super::widgets::avatar_picture(ui, p, rect, env.pics.get(&pictured), &name, false);
+                        if let Some(id) = relay {
+                            relay_profile(picture, p, world, id);
+                        }
                     }
                     let col = super::colors::contact_sender_color(line, world)
                         .or(tone)
                         .unwrap_or_else(|| super::colors::sender_color(line));
                     let time = header_time(ui, p, hhmm(line.time));
-                    let reserve = time.size().x + ui.spacing().item_spacing.x;
+                    let reserve = time.size().x + ui.spacing().item_spacing.x + thread::object_tag_space(ui, world, line);
                     let emphasis = moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
                     let behind = select::head_begin(ui);
                     let r = header_names(ui, p, shown_name(line, &name), username.as_deref(), col, reserve, emphasis);
@@ -4163,7 +4197,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         _ => line.source,
                     };
                     if object {
-                        line_object_sender(r.clone(), p, world, line, env.menu);
+                        object_name(ui, r.clone(), env, line);
                     } else if !avatar.is_nil() {
                         line_name_menu(&r, p, world, avatar, env.names, line, env.menu);
                     }
@@ -4210,6 +4244,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         line.wording(env.names),
                         env.want_names,
                         EmoteName {
+                            inline_tag: false,
                             name: shown_name(line, &name),
                             line,
                             names: env.names,
@@ -5341,7 +5376,10 @@ pub fn local_chat_shown(ctx: &egui::Context, st: &ChatUi) -> bool {
 /// LLFloaterIMNearbyChatHandler::processChat likewise tests the history's
 /// visibility before showing nearby chat toasts.
 pub fn nearby_chat_shown(ctx: &egui::Context, st: &ChatUi, conversations_open: bool) -> bool {
-    st.nearby_window_shown(ctx) || (conversations_open && !st.nearby_apart() && local_chat_shown(ctx, st))
+    if st.nearby_apart() {
+        return st.nearby_window_shown(ctx) && !super::widgets::chat_hidden_by_mouselook(ctx, &popout::floater_id(None));
+    }
+    conversations_open && local_chat_shown(ctx, st) && !super::widgets::chat_hidden_by_mouselook(ctx, "conversations")
 }
 
 /// A demo's window of its own for `conversation`, at `pos` (whatever the
@@ -5824,6 +5862,7 @@ pub fn toasts(
                         badges,
                         sender,
                         name,
+                        object_tag,
                     } = line_job(
                         ui.ctx(),
                         line,
@@ -5852,14 +5891,18 @@ pub fn toasts(
                         let c = visual.left_edge(name.clone().unwrap_or(at..at)).translate(rect.min.to_vec2());
                         let r = egui::Rect::from_center_size(egui::pos2(c.min.x - 2.0 - side * 0.5, c.center().y), egui::vec2(side, side));
                         bubble_sender(painter, p, pics, wanted_pics, r, &who, line, shown);
+                        if let Some(id) = world.relayed_resident(line) {
+                            links.push((r, Link::Agent(id), p.ink));
+                        }
                     }
                     // the islands' pills: the sender's name acts like the
                     // conversations' (the Legacy Viewer's toast links it)
-                    if pills
-                        && let Some(range) = name
-                        && let Some(r) = visual.range_rects(rect.min, range).first().copied()
-                    {
-                        names.push((r, line));
+                    // A relayed name is already a profile link in line_links.
+                    // Its Object label keeps the original sender's menu.
+                    if let Some(range) = object_tag.or(if pills { name } else { None }) {
+                        for r in visual.range_rects(rect.min, range) {
+                            names.push((r, line));
+                        }
                     }
                     let col = color_for(line.kind, p).gamma_multiply(shown);
                     line_extras(ui, p, world, &visual, rect.min, size, shown, badges, line_links, col, &mut links);
@@ -6120,6 +6163,43 @@ fn object_sender(resp: &egui::Response, p: &Palette, world: &World, line: &crate
     if resp.clicked() {
         super::context::request(&resp.ctx, object_inspect(world, line));
     }
+}
+
+/// The portrait links to the same profile as the relayed name. Keep the
+/// actual sender for the Object badge, message menu and moderation.
+fn relay_picture(ui: &egui::Ui, env: &mut LineEnv, line: &crate::world::ChatLine, rect: egui::Rect, name: &str) -> bool {
+    let Some(id) = env.world.relayed_resident(line) else { return false };
+    env.wanted.insert(id);
+    super::widgets::avatar_disc(ui, env.p, rect, env.pics.get(&id), name, false);
+    let r = ui.interact(
+        rect,
+        ui.scope_id().with(("relay_pic", line.time, line.source)),
+        egui::Sense::click(),
+    );
+    relay_profile(r, env.p, env.world, id);
+    true
+}
+
+/// The profile link is a name match only. Never pass the object's line to
+/// a resident's report menu, or decorate it with staff or moderator badges.
+fn relay_profile(r: egui::Response, p: &Palette, world: &World, id: uuid::Uuid) {
+    name_menu(&r, p, world, id, NameScope::World);
+    let r = r
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(aurora_i18n::tr!("common-view-profile"));
+    if r.clicked() {
+        super::profile::request_open(&r.ctx, id);
+    }
+}
+
+fn object_name(ui: &mut egui::Ui, r: egui::Response, env: &LineEnv, line: &crate::world::ChatLine) {
+    let object = if let Some(id) = env.world.relayed_resident(line) {
+        relay_profile(r, env.p, env.world, id);
+        thread::object_tag(ui, env.p, egui::Sense::click())
+    } else {
+        r
+    };
+    line_object_sender(object, env.p, env.world, line, env.menu);
 }
 
 /// The name or the cube of a full-size line from an object: `object_sender`,
@@ -6822,6 +6902,64 @@ mod tests {
             nearby_chat_shortcut(nearby(true, true, false, true, true, false)),
             NearbyChatShortcut::HideDetached
         ));
+    }
+
+    #[test]
+    fn only_mouselook_hiding_nearby_history_restores_toasts() {
+        use crate::ui::{interface::Interface, widgets::Floater};
+        let palette = crate::theme::Theme::default().palette();
+        for detached in [false, true] {
+            let ctx = egui::Context::default();
+            let mut interface = Interface::default();
+            let mut st = ChatUi::default();
+            let id = if detached {
+                st.popped.pop_out(None, false, false, false);
+                popout::floater_id(None)
+            } else {
+                "conversations".to_owned()
+            };
+            let frame = |visible, suppress_toasts| {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    // The overlay is decided before the chat window draws.
+                    assert_eq!(nearby_chat_shown(ui.ctx(), &st, !detached), suppress_toasts);
+                    let mut open = true;
+                    let drawn = Floater::new(&id, "Chat", egui::pos2(10.0, 10.0), egui::vec2(320.0, 240.0))
+                        .chat()
+                        .show(ui.ctx(), &palette, &mut open, |_| ())
+                        .is_some();
+                    assert_eq!(drawn, visible);
+                    assert!(open);
+                });
+                output.textures_delta.clear();
+            };
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, false);
+            frame(false, false);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, true);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, false, true);
+            // Hiding the interface manually preserves the old suppression,
+            // even if we enter and leave mouselook while it stays hidden.
+            interface.set_hidden(&ctx, true);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(false, true);
+            interface.set_hidden(&ctx, false);
+            frame(true, true);
+            interface.set_immersive(&ctx);
+            frame(true, true);
+            interface.set_hidden(&ctx, false);
+            let window = egui::Id::unique(id.as_str());
+            crate::outside::want(&ctx, window, true);
+            crate::outside::set_native(&ctx, window, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            assert!(nearby_chat_shown(&ctx, &st, !detached), "outside chat remains visible");
+        }
     }
 
     /// A detached nearby window hides the overlay independently of the
@@ -9177,7 +9315,7 @@ mod tests {
         assert!(texts.iter().any(|t| t.source == USERNAME));
     }
     #[test]
-    fn object_sender_names_open_the_message_origin_in_every_chat_style() {
+    fn object_names_badges_and_relay_portraits_open_their_targets_in_every_chat_style() {
         use crate::ui::widgets::elide_tests::Frames;
         use aurora_net::{ChatMessage, ChatSourceType, ChatType, NetEvent};
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -9219,14 +9357,35 @@ mod tests {
         assert_eq!((im_line.kind, im_line.source), (ChatKind::ObjectIm, mailer));
         let im_expected = world.chat_object(&im_line).unwrap().clone();
         assert!(im_expected.slurl.ends_with("/10/20/30"));
-        // The object's latest origin stays known when it leaves the scene
-        // or the agent moves (one per object, not per line).
-        world.agent.position = glam::Vec3::ZERO;
+        // The origin attached to each line survives movement and the
+        // arrival of other speakers.
+        world.agent.position = glam::Vec3::splat(30.0);
         let icons = crate::ui::icons::Icons::default();
-        let pics = HashMap::new();
-        for (line, expected, name) in [(&line, &expected, "Origin Vendor"), (&im_line, &im_expected, "Origin Mailer")] {
+        world.rlva_configure(true);
+        world.rlva.preferences.link_relayed_chat = true;
+        world.rlva_demo_relay();
+        let relay = world.chat.back().unwrap().clone();
+        let resident = world.chat.iter().rev().nth(1).unwrap().source;
+        assert_eq!(world.relayed_resident(&relay), Some(resident));
+        let origin = world.chat_object(&relay).unwrap();
+        let tag = aurora_i18n::UiUpper::ui_upper(aurora_i18n::tr!("ui-chat-tag-object"));
+        for (line, expected, name, profile) in [
+            (&line, &expected, Some("Origin Vendor"), false),
+            (&im_line, &im_expected, Some("Origin Mailer"), false),
+            (&relay, origin, Some("Echo"), true),
+            (&relay, origin, Some(tag.as_str()), false),
+            (&relay, origin, None, true), // portrait
+        ] {
             for renderer in 0..5 {
+                if name.is_none() && renderer == 1 {
+                    continue; // compact chat has no portrait column
+                }
                 let mut frames = Frames::new();
+                let portrait = frames
+                    .ctx
+                    .load_texture("resident", egui::ColorImage::filled([4, 4], Color32::WHITE), Default::default());
+                let texture = portrait.id();
+                let pics = HashMap::from([(resident, portrait)]);
                 crate::theme::Theme::default().apply(&frames.ctx, 1.0);
                 let p = crate::theme::Theme::default().palette();
                 let mut emoji = crate::ui::emoji::Emoji::load();
@@ -9273,7 +9432,17 @@ mod tests {
                 };
                 frames.run(vec![], &mut draw);
                 let texts = frames.run(vec![], &mut draw);
-                let at = texts.iter().find(|t| t.source == name).unwrap().rect.center();
+                let at = if let Some(name) = name {
+                    texts.iter().find(|t| t.source == name).unwrap().rect.center()
+                } else {
+                    frames
+                        .shapes(vec![], &mut draw)
+                        .iter()
+                        .find(|shape| shape.texture_id() == texture)
+                        .expect("the matched resident's portrait")
+                        .visual_bounding_rect()
+                        .center()
+                };
                 for pressed in [true, false] {
                     frames.run(
                         vec![
@@ -9289,9 +9458,16 @@ mod tests {
                     );
                 }
                 let actions = crate::ui::context::take_requests(&frames.ctx);
+                assert_eq!(wanted.contains(&resident), line.source == relay.source && renderer != 1);
+                assert!(!wanted.contains(&line.source));
+                assert_eq!(crate::ui::profile::take_open_request(&frames.ctx), profile.then_some(resident));
+                if profile {
+                    assert!(actions.is_empty());
+                    continue;
+                }
                 assert!(
                     matches!(&actions[..], [CtxAction::AppLink(crate::slapp::AppLink::ObjectIm(o))] if o == expected),
-                    "{name}, renderer {renderer}: {actions:?}"
+                    "{name:?}, renderer {renderer}: {actions:?}"
                 );
             }
         }

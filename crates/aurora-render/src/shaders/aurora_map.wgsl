@@ -126,10 +126,13 @@ fn fold(x: f32, k: f32) -> f32 {
 }
 
 // How far across each sheet a place is, in swings.
-fn across(q: vec2<f32>) -> vec4<f32> {
+fn across_warped(qw: vec2<f32>) -> vec4<f32> {
     let offsets = vec4<f32>(0.0, 1.4, -1.0, 2.6);
-    let qw = q + warped(q);
     return qw.y - offsets - vec4<f32>(fold(qw.x, 0.0), fold(qw.x, 1.0), fold(qw.x, 2.0), fold(qw.x, 3.0));
+}
+
+fn across(q: vec2<f32>) -> vec4<f32> {
+    return across_warped(q + warped(q));
 }
 
 @compute @workgroup_size(8, 8)
@@ -142,10 +145,10 @@ fn cs_field(@builtin(global_invocation_id) id: vec3<u32>) {
     let q = place(azimuth(id.x, size.x), r);
     let t = u.step.x;
     let e = 0.02;
-    let a = across(q);
+    let w = warped(q);
+    let a = across_warped(q + w);
     let ax = (across(q + vec2<f32>(e, 0.0)) - a) / e;
     let ay = (across(q + vec2<f32>(0.0, e)) - a) / e;
-    let w = warped(q);
     let x = q.x + w.x;
     textureStore(across_out, at, a);
     textureStore(slope_out, at, sqrt(ax * ax + ay * ay));

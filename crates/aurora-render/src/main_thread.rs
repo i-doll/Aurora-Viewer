@@ -317,6 +317,29 @@ impl AvatarWeather {
     }
 }
 
+/// A threaded draw can return statistics from before the latest ground
+/// reset. Keep the requested state until that packet is acknowledged.
+#[derive(Default)]
+struct GroundReset(Option<(u64, bool)>);
+
+impl GroundReset {
+    fn submit(&mut self, index: u64, clean: bool, fill: bool) {
+        if clean || fill {
+            self.0 = Some((index, fill));
+        }
+    }
+
+    fn complete(&mut self, index: u64) {
+        if self.0.is_some_and(|(sent, _)| index >= sent) {
+            self.0 = None;
+        }
+    }
+
+    fn ground(&self, wet: bool, snow: bool) -> (bool, bool) {
+        self.0.map_or((wet, snow), |(_, fill)| (false, fill))
+    }
+}
+
 /// Handles of the scene's buffers (reference counted: no GPU work).
 fn scene_gpu(
     records: &RecordStore,
@@ -433,8 +456,12 @@ pub struct Renderer {
     bind_generation: u64,
     /// The device can draw the GPU lists (and AURORA_CPU_CULL is not set).
     gpu_cull: bool,
+    /// What the app lays out, projects and points in: the window, or one
+    /// eye's picture of it in the side-by-side glasses mode.
     size: (u32, u32),
-    /// The window is 0 x 0 (minimised): `size` keeps the last real size.
+    /// The window, in physical pixels.
+    surface_size: (u32, u32),
+    /// The window is 0 x 0 (minimised): `surface_size` keeps the last real size.
     minimised: bool,
     vsync: bool,
     /// `SurfaceState::fg_allowed`.
@@ -473,6 +500,7 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    ground_reset: GroundReset,
     fresh: bool,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
@@ -517,6 +545,14 @@ pub struct Renderer {
     /// they leave with the next one (a lost font atlas update would leave
     /// glyphs missing for the rest of the session).
     held_textures: HeldTextures,
+    /// The interface's next texture changes hold every texture whole
+    /// (`mark_ui_full_set`), until a frame with an interface carries them.
+    ui_full_set: bool,
+    /// The side-by-side mode's eye renderers asked for every interface
+    /// texture again, until the caller takes it (`take_sbs_ui_replay`).
+    sbs_ui_replay: bool,
+    /// The side-by-side mode could not start (`take_sbs_failed`).
+    sbs_failed: bool,
     /// The instance the device comes from: the surfaces of the interface's
     /// windows outside the viewer's are made from it (outside.rs).
     instance: wgpu::Instance,
@@ -1151,6 +1187,7 @@ impl Renderer {
             bind_generation: 0,
             gpu_cull,
             size: (width.max(1), height.max(1)),
+            surface_size: (width.max(1), height.max(1)),
             minimised: width == 0 || height == 0,
             vsync,
             fg_allowed: true,
@@ -1174,6 +1211,7 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            ground_reset: GroundReset::default(),
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
@@ -1192,6 +1230,9 @@ impl Renderer {
             failed: false,
             stalled: false,
             held_textures: HeldTextures::default(),
+            ui_full_set: false,
+            sbs_ui_replay: false,
+            sbs_failed: false,
             instance,
             outside: Default::default(),
             outside_events: Vec::new(),
@@ -1489,8 +1530,15 @@ impl Renderer {
         );
     }
 
+    /// What the app lays out, projects and points in: one eye's picture in
+    /// the side-by-side glasses mode, the window otherwise.
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// The window, in physical pixels.
+    pub fn surface_size(&self) -> (u32, u32) {
+        self.surface_size
     }
 
     /// The size the next frame is drawn at: the photo's when one is asked
@@ -1516,7 +1564,8 @@ impl Renderer {
     /// with the next frame. Minimised (0 x 0), the last real size stays and
     /// the frames stop asking the swapchain for an image until it is back.
     pub fn resize(&mut self, width: u32, height: u32) {
-        (self.size, self.minimised) = follow_window(self.size, width, height);
+        (self.surface_size, self.minimised) = follow_window(self.surface_size, width, height);
+        self.size = view_size(self.surface_size, self.settings.sbs.is_some());
     }
 
     /// The draw lists can be culled on the GPU (`DrawLists::gpu`).
@@ -1659,9 +1708,15 @@ impl Renderer {
             self.textures.set_anisotropy(&self.device, s.anisotropy);
         }
         self.settings = s;
+        self.size = view_size(self.surface_size, s.sbs.is_some());
     }
 
-    /// Rain prototype: keep the G-buffer while it rains (pipelines and
+    /// The last completed frame still had rainwater on the ground.
+    pub fn wet_ground(&self) -> bool {
+        self.ground_reset.ground(self.last_stats.wet_ground, self.last_stats.snow_lying).0
+    }
+
+    /// Keep the G-buffer while weather affects the ground (pipelines and
     /// targets follow with a later frame, as with any setting).
     pub fn set_rain_surfaces(&mut self, on: bool) {
         self.settings.rain_surfaces = on;
@@ -1702,7 +1757,7 @@ impl Renderer {
     /// finished. The app's footprints and snow work wait for it, or for snow
     /// falling.
     pub fn snow_lying(&self) -> bool {
-        self.last_stats.snow_lying
+        self.ground_reset.ground(self.last_stats.wet_ground, self.last_stats.snow_lying).1
     }
 
     /// The last frame the backend finished was drawn with the settings last
@@ -1865,6 +1920,8 @@ impl Renderer {
 
     /// Take in what a frame gave back.
     fn apply(&mut self, mut r: FrameResult) {
+        self.sbs_ui_replay |= r.sbs_wants_ui_replay;
+        self.sbs_failed |= r.sbs_failed;
         self.hover_latest = r.hover;
         if let Some(h) = r.histogram.take() {
             self.histogram = Some(h);
@@ -1920,6 +1977,7 @@ impl Renderer {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
+        self.ground_reset.complete(r.index);
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -2052,6 +2110,26 @@ impl Renderer {
     pub fn close_outside(&mut self, key: u64) {
         self.outside.frames.retain(|(k, _)| *k != key);
         self.outside.changes.push(crate::outside::Change::Close(key));
+    }
+
+    /// The interface handed with the next frame holds every texture whole
+    /// (egui's textures sent again): renderers made without them, the
+    /// side-by-side mode's eyes, draw the interface from that frame on.
+    pub fn mark_ui_full_set(&mut self) {
+        self.ui_full_set = true;
+    }
+
+    /// Whether the side-by-side mode's eye renderers asked for every
+    /// interface texture again since the last call: the caller sends them
+    /// with a frame and [`Self::mark_ui_full_set`].
+    pub fn take_sbs_ui_replay(&mut self) -> bool {
+        std::mem::take(&mut self.sbs_ui_replay)
+    }
+
+    /// Whether the side-by-side mode could not start since the last call:
+    /// the frames are drawn on the whole window.
+    pub fn take_sbs_failed(&mut self) -> bool {
+        std::mem::take(&mut self.sbs_failed)
     }
 
     /// What the window outside `key` shows from now on: drawn after the
@@ -2272,8 +2350,9 @@ impl Renderer {
                 None => capture_for(self.capture_scene, self.capture_request, self.can_capture),
             },
         };
-        self.last_inv_vp = (params.proj * params.view).inverse();
-        self.last_view = params.view;
+        let (pointer_view, pointer_proj) = pointer_camera(params.view, params.proj, self.settings.sbs);
+        self.last_inv_vp = (pointer_proj * pointer_view).inverse();
+        self.last_view = pointer_view;
         let rt_camera = params.camera_pos;
         let rt_far = params.shadow_distance;
         let rt_shifted = std::mem::take(&mut self.rt_rebased) || self.world_shift != [0.0; 2];
@@ -2286,7 +2365,9 @@ impl Renderer {
         // loading screen, nor while Shadows is off, which the render thread
         // would not trace. What changes meanwhile is still followed, and
         // the next frame gathered takes it, a moved world origin included.
-        let rt_gather = rt_on && params.shadows;
+        // Nor on those the side-by-side mode's eyes draw: they trace
+        // nothing, and a ray-traced left eye would differ from the right.
+        let rt_gather = rt_on && params.shadows && !sbs_draws_eyes(self.settings.sbs.is_some(), capture, output.is_some());
         if !rt_on || self.rt_made != self.rt_followed {
             // turned off, or another ray tracer: nothing is followed for
             // it, and it starts from nothing
@@ -2329,6 +2410,7 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        self.ground_reset.submit(index, params.rain_look.clean, params.rain_look.fill);
         let packet = FramePacket {
             output,
             index,
@@ -2337,11 +2419,13 @@ impl Renderer {
             scene: self.scene_gpu(),
             params,
             lists: spent.lists,
+            // (a frame without an interface leaves the full set held for the next)
+            ui_full_set: ui.is_some() && std::mem::take(&mut self.ui_full_set),
             ui,
             outside: std::mem::take(&mut self.outside),
             surface: SurfaceState {
-                width: self.size.0,
-                height: self.size.1,
+                width: self.surface_size.0,
+                height: self.surface_size.1,
                 vsync: self.vsync,
                 fg_allowed: self.fg_allowed,
                 minimised: self.minimised,
@@ -2839,7 +2923,8 @@ impl Renderer {
     pub fn project(&self, f: &FrameParams, p: Vec3) -> Option<(f32, f32, f32)> {
         // where it is drawn, on the curved planet if any (curvature.rs)
         let p = crate::curvature::Curvature::new(f.camera_pos, f.curvature).bend(p);
-        let c = f.proj * f.view * p.extend(1.0);
+        let (view, proj) = pointer_camera(f.view, f.proj, self.settings.sbs);
+        let c = proj * view * p.extend(1.0);
         if c.w <= 0.01 {
             return None;
         }
@@ -3290,6 +3375,34 @@ fn texture_page_limit(limits: &wgpu::Limits, descriptors_in_all_pools: Option<u3
     }
 }
 
+/// A frame the side-by-side mode's eyes draw (`sbs` on), not one it hands
+/// to the window's renderer (a photo, a frame drawn into a texture).
+fn sbs_draws_eyes(sbs: bool, capture: Option<crate::packet::Capture>, output: bool) -> bool {
+    sbs && crate::renderer::sbs_eyes_draw(capture, output)
+}
+
+/// What the app lays out and points in for a window `surface` large: one
+/// eye's picture in the side-by-side glasses mode (`sbs`).
+fn view_size(surface: (u32, u32), sbs: bool) -> (u32, u32) {
+    match sbs.then(|| crate::sbs::eye_layout([surface.0, surface.1])).flatten() {
+        Some(layout) => (layout.eye[0], layout.eye[1]),
+        None => surface,
+    }
+}
+
+/// The view and projection the pointer's rays and the app's projections go
+/// through: in the side-by-side glasses mode the left eye's, whose picture
+/// the window's cursor is mapped onto (`sbs::remap_cursor_x`).
+fn pointer_camera(view: Mat4, proj: Mat4, sbs: Option<crate::sbs::SbsParams>) -> (Mat4, Mat4) {
+    match sbs {
+        Some(params) => {
+            let [left, _] = crate::sbs::eye_views(view, proj, params);
+            (left.view, left.projection)
+        }
+        None => (view, proj),
+    }
+}
+
 /// The size to draw at and whether the window is minimised, for a window
 /// now `width` x `height`: 0 x 0 (minimised) keeps the last real size.
 fn follow_window(size: (u32, u32), width: u32, height: u32) -> ((u32, u32), bool) {
@@ -3335,6 +3448,36 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
 mod tests {
     use super::*;
 
+    #[test]
+    fn ground_reset_waits_for_its_own_frame() {
+        let mut reset = GroundReset::default();
+        reset.submit(5, false, true);
+        reset.complete(4);
+        assert_eq!(reset.ground(false, false), (false, true));
+        reset.submit(6, true, false);
+        reset.complete(5);
+        assert_eq!(reset.ground(true, true), (false, false));
+        reset.complete(6);
+        assert_eq!(reset.ground(true, false), (true, false));
+        reset.submit(7, true, true);
+        assert_eq!(reset.ground(true, false), (false, true));
+        reset.complete(7);
+        assert_eq!(reset.ground(false, false), (false, false));
+    }
+
+    /// The side-by-side mode's eyes trace no shadows: their frames gather
+    /// no faces, a photo the window's renderer draws does, and nothing
+    /// changes without the mode.
+    #[test]
+    fn eye_frames_gather_no_faces_to_trace() {
+        use crate::packet::Capture;
+        assert!(sbs_draws_eyes(true, None, false));
+        assert!(sbs_draws_eyes(true, Some(Capture::Full), false), "a screen grab shows the eyes");
+        assert!(!sbs_draws_eyes(true, None, true), "drawn into a texture");
+        assert!(!sbs_draws_eyes(false, None, false));
+        assert!(!sbs_draws_eyes(false, Some(Capture::Full), false));
+    }
+
     /// Minimised (0 x 0), the window keeps its last real size and is marked
     /// minimised, so frames stop asking for a swapchain image; restored, it
     /// takes its size back and the mark goes.
@@ -3345,6 +3488,41 @@ mod tests {
         assert_eq!(follow_window(size, 0, 600), (size, true));
         assert_eq!(follow_window(size, 1920, 1009), (size, false));
         assert_eq!(follow_window(size, 1280, 720), ((1280, 720), false));
+    }
+
+    /// The pointer works through the left eye in the side-by-side mode: the
+    /// pixel where the left eye shows a point off the axis gives a ray
+    /// through that point, near and far.
+    #[test]
+    fn left_eye_ray_hits_an_off_centre_object() {
+        let size = (1920, 1080);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(60f32.to_radians(), 1920.0 / 1080.0, 0.1);
+        let view = glam::camera::rh::view::look_at_mat4(Vec3::new(10.0, 20.0, 30.0), Vec3::new(15.0, 25.0, 31.0), Vec3::Z);
+        let sbs = Some(crate::sbs::SbsParams {
+            separation_m: 0.064,
+            convergence_m: 3.0,
+        });
+        assert_eq!(pointer_camera(view, proj, None), (view, proj));
+        let (eye_view, eye_proj) = pointer_camera(view, proj, sbs);
+        let camera = view.inverse();
+        let miss = |inv_view_proj: Mat4, point: Vec3, (x, y): (f32, f32)| {
+            let (origin, dir) = crate::pick::pixel_ray(inv_view_proj, size, x, y).expect("a ray");
+            let to = point - origin;
+            (to - dir * to.dot(dir)).length()
+        };
+        for depth in [1.0f32, 50.0] {
+            let point = camera.transform_point3(Vec3::new(0.3 * depth, 0.2 * depth, -depth));
+            let clip = eye_proj * eye_view * point.extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            let pixel = ((ndc.x * 0.5 + 0.5) * size.0 as f32, (0.5 - ndc.y * 0.5) * size.1 as f32);
+            assert!((pixel.0 - size.0 as f32 * 0.5).abs() > 100.0, "off centre: {pixel:?}");
+            let left = miss((eye_proj * eye_view).inverse(), point, pixel);
+            assert!(left < 2e-3 * depth, "depth {depth}: the left eye's ray misses by {left} m");
+            if depth == 1.0 {
+                let centre = miss((proj * view).inverse(), point, pixel);
+                assert!(centre > 0.01, "the centre camera's ray passes {centre} m away");
+            }
+        }
     }
 
     /// A wait is named when it is long, and long for this GPU.

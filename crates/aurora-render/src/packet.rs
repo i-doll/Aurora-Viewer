@@ -130,6 +130,10 @@ pub(crate) struct FramePacket {
     pub params: FrameParams,
     pub lists: DrawLists,
     pub ui: Option<EguiFrame>,
+    /// `ui`'s texture changes hold every texture of the interface whole (the
+    /// main thread sent them all again): renderers made without any can
+    /// draw the interface from this frame on.
+    pub ui_full_set: bool,
     /// The windows of the interface outside the viewer's (outside.rs):
     /// opened, closed, and those to draw after this frame.
     pub outside: crate::outside::Packet,
@@ -220,7 +224,41 @@ pub(crate) struct FrameResult {
     /// (no staging buffer for them, write_staging.rs): their textures are
     /// to be sent again.
     pub lost_textures: Vec<u32>,
+    /// The side-by-side mode's eye renderers miss interface textures: the
+    /// main thread is to send them all again (`FramePacket::ui_full_set`).
+    pub sbs_wants_ui_replay: bool,
+    /// The side-by-side mode is asked for but its eye renderers could not
+    /// be made: the frame was drawn on the whole window instead.
+    pub sbs_failed: bool,
     pub spent: Spent,
+}
+
+impl FrameResult {
+    /// A result with nothing in it.
+    pub(crate) fn empty(index: u64) -> Self {
+        FrameResult {
+            index,
+            stats: RenderStats::default(),
+            hover: None,
+            picks: Vec::new(),
+            drawn: Vec::new(),
+            part_pick: None,
+            cull: CullCounts::default(),
+            captured: None,
+            snapshot: false,
+            equirect: None,
+            histogram: None,
+            thumbnails: Vec::new(),
+            shore_maps: Vec::new(),
+            outside: Vec::new(),
+            films: Vec::new(),
+            rt: 0,
+            lost_textures: Vec::new(),
+            sbs_wants_ui_replay: false,
+            sbs_failed: false,
+            spent: Spent::default(),
+        }
+    }
 }
 
 #[cfg(test)]

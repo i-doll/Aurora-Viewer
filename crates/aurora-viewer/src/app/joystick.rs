@@ -76,6 +76,9 @@ impl App {
     }
 
     pub(super) fn toggle_flycam_from_input(&mut self, gamepad: bool) {
+        if self.camera.rlva_mouselook_locked() {
+            return;
+        }
         use crate::camera::VrView;
         if let Some(mode) = self.vr_mode {
             let next = if mode == VrView::Flycam { VrView::Avatar } else { VrView::Flycam };

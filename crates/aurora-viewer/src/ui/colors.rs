@@ -87,21 +87,31 @@ pub fn resident_name(world: &World, id: &Uuid, fallback: Color32) -> Color32 {
         .unwrap_or(fallback)
 }
 
+fn chat_appearance<'a>(line: &ChatLine, world: &'a World) -> Option<&'a crate::world::contact_sets::Appearance> {
+    if let Some(id) = world.relayed_resident(line) {
+        Some(world.rlva_contact_appearance(&id))
+    } else if matches!(line.kind, ChatKind::Local(_) | ChatKind::Im | ChatKind::Own(_)) {
+        Some(world.rlva_line_appearance(line))
+    } else {
+        None
+    }
+}
+
 pub fn contact_chat_color(line: &ChatLine, world: &World) -> Option<Color32> {
-    matches!(line.kind, ChatKind::Local(_) | ChatKind::Im | ChatKind::Own(_))
-        .then(|| world.rlva_line_appearance(line).chat_text.map(set_color))
-        .flatten()
+    chat_appearance(line, world)?
+        .chat_text
+        .map(set_color)
         .map(crate::interface_colors::on_panel)
 }
 
 pub fn contact_sender_color(line: &ChatLine, world: &World) -> Option<Color32> {
-    matches!(line.kind, ChatKind::Local(_) | ChatKind::Im | ChatKind::Own(_))
-        .then(|| {
-            let a = world.rlva_line_appearance(line);
-            a.chat_name.or(a.ui_name).map(set_color)
-        })
-        .flatten()
+    let a = chat_appearance(line, world)?;
+    a.chat_name
+        .or(a.ui_name)
+        .map(set_color)
         .map(crate::interface_colors::on_panel)
+        // A linked name follows the resident's default sender colour too.
+        .or_else(|| world.relayed_resident(line).map(|_| text(get().sender_avatar)))
 }
 
 /// Linden Lab staff ("First Linden" / "first.linden").
@@ -187,7 +197,7 @@ pub fn keyword_color(line: &ChatLine) -> Option<Color32> {
 /// keyword colour last, so a keyword shows on a contact set's line too
 /// (#3879).
 pub fn keyword_or_contact_color(line: &ChatLine, world: &World) -> Option<Color32> {
-    keyword_color(line).or_else(|| contact_chat_color(line, world))
+    keyword_or_contact_color_toned(line, world, false)
 }
 
 /// `keyword_or_contact_color` for a line drawn with a history tone or not
@@ -195,7 +205,7 @@ pub fn keyword_or_contact_color(line: &ChatLine, world: &World) -> Option<Color3
 /// line (`toned`) shows no keyword, and its contact set's colour still wins
 /// over the tone; a live line takes the keyword first, then the set's.
 pub fn keyword_or_contact_color_toned(line: &ChatLine, world: &World, toned: bool) -> Option<Color32> {
-    (!toned)
+    (!toned && world.relayed_resident(line) != Some(world.agent_id))
         .then(|| keyword_color(line))
         .flatten()
         .or_else(|| contact_chat_color(line, world))
@@ -207,6 +217,9 @@ pub fn keyword_or_contact_color_toned(line: &ChatLine, world: &World, toned: boo
 pub fn chat_color(line: &ChatLine, world: &World) -> Color32 {
     if let Some(color) = keyword_or_contact_color(line, world) {
         return color;
+    }
+    if let Some(id) = world.relayed_resident(line) {
+        return bubble_text_color(world, &id, &line.from);
     }
     let k = get();
     let v = match line.kind {

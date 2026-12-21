@@ -214,6 +214,36 @@ impl Scene {
             && o.update_flags & crate::build::edits::FLAGS_PHANTOM == 0
             && self.gpu.get(idx).is_some_and(|g| !g.hud && !g.rigged && g.owner_avatar.is_none())
     }
+    /// Nearest loaded solid along a finite walking probe. Ignore decorations
+    /// with a known "None" shape, in addition to the movement exclusions.
+    /// The simulator remains authoritative over the actual collision surface.
+    pub(crate) fn walk_segment(&self, world: &World, build: &crate::build::BuildTool, from: Vec3, to: Vec3) -> Option<Vec3> {
+        let delta = to - from;
+        let ray = (from, delta.try_normalize()?);
+        let mut candidates = Vec::new();
+        self.pick.ray_candidates(ray, &mut candidates);
+        let now = Instant::now();
+        let distance = delta.length();
+        candidates
+            .into_iter()
+            .filter(|&idx| self.movement_solid(world, idx) && self.gpu.get(idx).is_some_and(|g| ray_may_hit(g, ray)))
+            .filter_map(|idx| {
+                let key = world.objects.get(idx)?.key;
+                if Some(key.region) == world.main_region
+                    && build
+                        .physics
+                        .get(&key.local_id)
+                        .is_some_and(|p| p.shape_type == crate::build::edits::PHYSICS_SHAPE_NONE)
+                {
+                    return None;
+                }
+                let hit = self.geometry_hit(world, idx, ray, now)?;
+                (0.0..=distance).contains(&hit.t).then_some(hit.t)
+            })
+            .min_by(f32::total_cmp)
+            .map(|t| from + t * ray.1)
+    }
+
     /// Veto cannonballs over a loaded solid deck before releasing native flight.
     /// Five rays cover the body footprint, stopping at the water surface so
     /// submerged floors are not mistaken for obstacles above the water.

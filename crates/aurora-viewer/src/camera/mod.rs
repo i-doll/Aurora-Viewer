@@ -222,6 +222,27 @@ fn pitch_step(angle: f32, down_from_sky: f32, up_from_sky: f32) -> f32 {
     angle
 }
 
+/// The part of the ray from the Alt focus through the eye that lies inside
+/// the avatar's camera limit. Both ends can be in front of the focus.
+#[derive(Clone, Copy)]
+struct AltZoom {
+    offset: Vec3,
+    bounds: Option<(f32, f32)>,
+}
+
+impl AltZoom {
+    fn bounded(self, distance: f32) -> f32 {
+        match self.bounds {
+            Some((near, far)) => distance.clamp(near, far),
+            None => distance,
+        }
+    }
+
+    fn at(self, distance: f32) -> Vec3 {
+        self.offset.normalize_or(Vec3::X) * self.bounded(distance)
+    }
+}
+
 /// LLSmoothInterpolation::getInterpolant.
 fn interpolant(half_life: f32, dt: f32) -> f32 {
     if half_life <= 0.0 {
@@ -593,6 +614,9 @@ pub struct Camera {
     /// see the offsets the camera is placed with and the same refusal of
     /// mouselook.
     rlva: crate::world::rlva::camera::CameraView,
+    rlva_mouselook_locked: bool,
+    // Only automatic entry owns the return to third person.
+    rlva_return_zoom: Option<f32>,
 }
 
 /// A view imposed on the camera for a frame (`Camera::fixed_view`).
@@ -709,6 +733,8 @@ impl Default for Camera {
             boom_direction: None,
             rlva_boom: None,
             rlva: Default::default(),
+            rlva_mouselook_locked: false,
+            rlva_return_zoom: None,
         }
     }
 }
@@ -966,6 +992,43 @@ impl Camera {
     /// them in the same message already bind.
     pub fn read_rlva(&mut self, rlva: &crate::world::rlva::Rlva) {
         self.rlva = rlva.camera_view();
+        // At zero distance the zoom ray may never intersect the head.
+        // A geometric boom clamp cannot stop hidden zoom in that case.
+        if self.zoom_pinned() {
+            self.drag_zoom = None;
+        }
+    }
+
+    pub fn rlva_mouselook_locked(&self) -> bool {
+        self.rlva_mouselook_locked
+    }
+
+    // Aurora opt-in beyond Firestorm's distance clamp. A one-shot mode
+    // command has no lifetime to hold. Use the effective distance limit.
+    fn sync_mouselook_lock(&mut self, world: &mut World, s: &CameraSettings) {
+        self.rlva_mouselook_locked = self.vr_mode.is_none()
+            && world.rlva.preferences.lock_mouselook
+            && self.rlva.pinned_to_head()
+            && !self.rlva.no_mouselook
+            && s.enable_mouselook;
+        if self.rlva_mouselook_locked {
+            // Game Controls can overlay flycam on manual Mouselook.
+            // Release the override without claiming the user's mode.
+            self.clear_flycam();
+            self.free = None;
+            if !self.mouselook() {
+                self.rlva_return_zoom = Some(self.zoom_fraction);
+                self.set_focus_on_avatar(true, false, false, &mut world.agent, s);
+                self.change_to_mouselook(&mut world.agent, s, false);
+            }
+        } else if let Some(zoom) = self.rlva_return_zoom.take() {
+            self.change_to_default(&mut world.agent, s);
+            self.zoom_fraction = zoom;
+        }
+    }
+
+    fn zoom_pinned(&self) -> bool {
+        self.rlva.pinned_to_head() && self.flycam.is_none()
     }
 
     /// LLAgentCamera::getCameraOffsetInitial: the offset behind the avatar,
@@ -1112,6 +1175,9 @@ impl Camera {
     }
 
     fn change_to_follow(&mut self, agent: &AgentState, s: &CameraSettings) {
+        if self.rlva_mouselook_locked {
+            return;
+        }
         if self.mode == CameraMode::Follow {
             return;
         }
@@ -1131,6 +1197,9 @@ impl Camera {
 
     /// LLAgentCamera::changeCameraToThirdPerson.
     fn change_to_third_person(&mut self, agent: &mut AgentState, s: &CameraSettings, animate: bool) {
+        if self.rlva_mouselook_locked {
+            return;
+        }
         let mut animate = animate;
         self.zoom_fraction = 1.0;
         if self.mode != CameraMode::ThirdPerson {
@@ -1669,6 +1738,9 @@ impl Camera {
     }
 
     pub fn start_flycam(&mut self, s: &CameraSettings, from_mouselook: bool) {
+        if self.rlva_mouselook_locked {
+            return;
+        }
         self.clear_avatar_pan();
         // A mode switch precedes the next camera update: fov_y still holds
         // the previous frame's first-person zoom, even after its lens resets.
@@ -1713,6 +1785,9 @@ impl Camera {
     /// (moveFlycam's reset); mouselook ends first, like toggleFlycam's
     /// changeCameraToDefault.
     pub fn start_free(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        if self.rlva_mouselook_locked {
+            return;
+        }
         self.clear_flycam();
         if self.free.is_some() {
             return;
@@ -2002,6 +2077,9 @@ impl Camera {
 
     /// LLAgentCamera::setCameraZoomFraction.
     pub fn set_zoom_fraction(&mut self, fraction: f32) {
+        if self.zoom_pinned() {
+            return;
+        }
         let f = fraction.clamp(0.0, 1.0);
         if self.focus_on_avatar && self.third_person() {
             let new = MAX_ZOOM_FRACTION + (MIN_ZOOM_FRACTION - MAX_ZOOM_FRACTION) * f;
@@ -2013,18 +2091,65 @@ impl Camera {
             }
         } else {
             let (min, max) = self.zoom_limits();
-            let unit = self.focus_offset_target.normalize_or(Vec3::X);
-            let offset = unit * free_zoom_distance(1.0 - f, min, max);
-            if self.allow_focus_offset(offset) {
+            let distance = free_zoom_distance(1.0 - f, min, max);
+            let ray = self.alt_zoom();
+            let offset = ray.at(distance);
+            if self.allow_zoom(ray, offset) {
                 self.focus_offset_target = offset;
             }
         }
     }
 
+    /// Firestorm's allowFocusOffsetChange compares two endpoints after a
+    /// limit was hit. Aurora's drag can already be gliding well past it by
+    /// then, and a whole wheel step can skip across a short chord. Bound
+    /// the requested zoom before smoothing, keeping the final eye check too.
+    fn alt_zoom(&self) -> AltZoom {
+        use crate::world::rlva::camera::DistanceLimit;
+        let free = AltZoom {
+            offset: self.focus_offset_target,
+            bounds: None,
+        };
+        let Some(DistanceLimit::Avatar(_, max)) = self.rlva.distance else {
+            return free;
+        };
+        if self.focus_on_avatar || self.mouselook() || self.flycam.is_some() || !max.is_finite() || max <= 0.0 {
+            return free;
+        }
+        let focus = self.focus_target - self.rlva_references.0;
+        let eye = focus + self.focus_offset_target;
+        // An orbit can turn the entire ray away from the sphere. Start
+        // zooming from the same radial projection as clamp_rlva_distance.
+        // Leave the orbit itself and a passive change of limits alone.
+        let offset = if eye.length_squared() > max * max {
+            eye.normalize() * max - focus
+        } else {
+            self.focus_offset_target
+        };
+        let Some(unit) = offset.try_normalize() else {
+            return free;
+        };
+        let distance = offset.length();
+        let nearest = -focus.dot(unit);
+        let half = (max * max - (focus + unit * nearest).length_squared()).max(0.0).sqrt();
+        let near = (nearest - half).max(0.0).min(distance);
+        let far = (nearest + half).max(distance);
+        AltZoom {
+            offset,
+            bounds: Some((near, far)),
+        }
+    }
+
+    fn allow_zoom(&self, ray: AltZoom, offset: Vec3) -> bool {
+        // A bounded step already respects the maximum, even when the
+        // previous frame's smoothed eye was still against it.
+        (ray.bounds.is_some() && !self.rlva_at_min) || self.allow_focus_offset(ray.offset, offset)
+    }
+
     /// LLAgentCamera::allowFocusOffsetChange (RLVa): at a camera distance
     /// limit the zoom goes no further past it, only back.
-    fn allow_focus_offset(&self, offset: Vec3) -> bool {
-        let current = (self.focus_target + self.focus_offset_target).distance(self.rlva_origin);
+    fn allow_focus_offset(&self, from: Vec3, offset: Vec3) -> bool {
+        let current = (self.focus_target + from).distance(self.rlva_origin);
         let new = (self.focus_target + offset).distance(self.rlva_origin);
         !(self.rlva_at_max && new > current || self.rlva_at_min && new < current)
     }
@@ -2069,6 +2194,13 @@ impl Camera {
     fn zoom_in(&mut self, fraction: f32) {
         let current = self.focus_offset_target.length();
         let unit = self.focus_offset_target.normalize_or(Vec3::X);
+        let new = self.zoomed_distance(current, fraction);
+        if self.allow_focus_offset(self.focus_offset_target, unit * new) {
+            self.focus_offset_target = unit * new;
+        }
+    }
+
+    fn zoomed_distance(&self, current: f32, fraction: f32) -> f32 {
         let mut new = current * fraction;
         if self.unconstrained {
             new = new.min(self.max_zoom_distance());
@@ -2084,9 +2216,7 @@ impl Camera {
             // MAINT-3154: at most 4× the current distance at once
             new = new.max(min).min(self.max_zoom_distance().min(current * 4.0));
         }
-        if self.allow_focus_offset(unit * new) {
-            self.focus_offset_target = unit * new;
-        }
+        new
     }
 
     /// LLAgentCamera::cameraOrbitIn: `meters` closer; zooming into the head
@@ -2096,6 +2226,9 @@ impl Camera {
     }
 
     fn orbit_in_with_mouselook(&mut self, meters: f32, agent: &mut AgentState, s: &CameraSettings, allow_mouselook: bool) {
+        if self.zoom_pinned() {
+            return;
+        }
         // the wheel or the keys take over from a drag's gliding zoom
         self.drag_zoom = None;
         if self.focus_on_avatar && self.third_person() {
@@ -2118,8 +2251,8 @@ impl Camera {
                 self.zoom_fraction = self.zoom_fraction.clamp(min_fraction, MAX_ZOOM_FRACTION);
             }
         } else {
-            let unit = self.focus_offset_target.normalize_or(Vec3::X);
-            let mut new = self.focus_offset_target.length() - meters;
+            let ray = self.alt_zoom();
+            let mut new = ray.offset.length() - meters;
             // Controller zoom must keep a nonzero orbit radius even when
             // mouse camera constraints are off, or world-space precision
             // can collapse the eye onto the focus and trap subsequent zoom.
@@ -2130,10 +2263,14 @@ impl Camera {
                     None => LAND_MIN_ZOOM,
                 });
             }
-            let offset = unit * new.min(self.max_zoom_distance());
-            if self.allow_focus_offset(offset) {
+            let offset = ray.at(new.min(self.max_zoom_distance()));
+            if self.allow_zoom(ray, offset) {
                 self.focus_offset_target = offset;
-                self.zoom_in(1.0);
+                if ray.bounds.is_some() {
+                    self.focus_offset_target = ray.at(self.zoomed_distance(offset.length(), 1.0));
+                } else {
+                    self.zoom_in(1.0);
+                }
             }
         }
     }
@@ -2142,6 +2279,9 @@ impl Camera {
     /// mouselook), `clicks` > 0 zooms out. Returns true when the settings
     /// changed: Ctrl / Shift + wheel raise the camera / the focus point.
     pub fn scroll(&mut self, clicks: f32, ctrl: bool, shift: bool, agent: &mut AgentState, s: &mut CameraSettings) -> bool {
+        if self.zoom_pinned() {
+            return false;
+        }
         if self.vr_mode == Some(VrView::Avatar) {
             if clicks.is_finite() && !s.disable_wheel_zoom {
                 self.vr_native_input();
@@ -2152,7 +2292,7 @@ impl Camera {
                 let distance = if self.focus_on_avatar {
                     self.zoom_distance()
                 } else {
-                    self.focus_offset_target.length()
+                    self.alt_zoom().offset.length()
                 };
                 self.orbit_in_with_mouselook(distance * (1.0 - 2.0_f32.powf(clicks * 0.25)), agent, s, false);
             }
@@ -2196,7 +2336,7 @@ impl Camera {
             let fraction = self.zoom_distance() / initial * (1.0 - root_root_two.powf(clicks));
             self.orbit_in(fraction * initial, agent, s);
         } else {
-            let distance = self.focus_offset_target.length();
+            let distance = self.alt_zoom().offset.length();
             self.orbit_in(distance * (1.0 - root_root_two.powf(clicks)), agent, s);
         }
         false
@@ -2270,15 +2410,19 @@ impl Camera {
     /// The zoom of a camera drag: the distance it asks (LLAgentCamera::
     /// cameraZoomIn's limits), followed by `follow_drag_zoom`.
     fn drag_zoom(&mut self, fraction: f32) {
-        let held = self.focus_offset_target;
-        let from = self.drag_zoom.map(|z| z.goal.exp()).filter(|d| d.is_finite() && *d > 0.0);
-        if let Some(distance) = from {
-            self.focus_offset_target = held.normalize_or(Vec3::X) * distance;
+        if self.zoom_pinned() {
+            return;
         }
-        self.zoom_in(fraction);
-        let goal = self.focus_offset_target.length().ln();
-        self.focus_offset_target = held;
-        let mid = self.drag_zoom.map_or_else(|| held.length().ln(), |z| z.mid);
+        let mut ray = self.alt_zoom();
+        self.focus_offset_target = ray.offset;
+        // Accumulate input from the previous goal while the eye catches up.
+        if let Some(distance) = self.drag_zoom.map(|z| z.goal.exp()).filter(|d| d.is_finite() && *d > 0.0) {
+            ray.offset = ray.at(distance);
+        }
+        let from = ray.offset.length();
+        let offset = ray.at(self.zoomed_distance(from, fraction));
+        let goal = if self.allow_zoom(ray, offset) { offset.length() } else { from }.ln();
+        let mid = self.drag_zoom.map_or_else(|| self.focus_offset_target.length().ln(), |z| z.mid);
         self.drag_zoom = Some(DragZoom { goal, mid });
     }
 
@@ -2286,9 +2430,18 @@ impl Camera {
     /// smoothing stages, so that its speed changes smoothly too. A
     /// `half_life` of 0 lands on the goal at once.
     fn follow_drag_zoom(&mut self, half_life: f32, dt: f32) {
-        let Some(zoom) = self.drag_zoom else {
+        let Some(mut zoom) = self.drag_zoom else {
             return;
         };
+        // The orbit or a tracked focus may have moved since the last
+        // mouse event, including during the glide after button release.
+        let ray = self.alt_zoom();
+        if let Some((near, far)) = ray.bounds {
+            self.focus_offset_target = ray.offset;
+            let (near, far) = (near.ln(), far.ln());
+            zoom.goal = zoom.goal.clamp(near, far);
+            zoom.mid = zoom.mid.clamp(near, far);
+        }
         let now = self.focus_offset_target.length().ln();
         if !zoom.goal.is_finite() || !zoom.mid.is_finite() || !now.is_finite() {
             // nothing to follow: the distance stays where it is
@@ -2437,6 +2590,10 @@ impl Camera {
     /// and up/down tilt retain focus on the avatar unless already unlocked.
     pub fn apply_keys(&mut self, keys: CameraKeys, unlock: bool, agent: &mut AgentState, s: &CameraSettings, dt: f32) {
         let mut keys = keys;
+        if self.zoom_pinned() {
+            keys.zoom_in = 0.0;
+            keys.zoom_out = 0.0;
+        }
         if self.vr_mode == Some(VrView::Avatar) {
             if keys.any() {
                 self.vr_native_input();
@@ -2558,6 +2715,9 @@ impl Camera {
     }
 
     pub fn gamepad_zoom(&mut self, rate: f32, dt: f32, agent: &mut AgentState, s: &CameraSettings) {
+        if self.zoom_pinned() {
+            return;
+        }
         if rate != 0.0 {
             self.prepare_gamepad_seated_camera();
         }
@@ -2682,6 +2842,7 @@ impl Camera {
 
     fn update_moving(&mut self, world: &mut World, s: &CameraSettings, f: &FrameInput) {
         self.read_rlva(&world.rlva);
+        self.sync_mouselook_lock(world, s);
         if self.vr_mode.is_none() {
             self.follow_seated_camera(world, s, f.now);
         }
@@ -2725,16 +2886,13 @@ impl Camera {
     /// avatar's when its two limits are equal (`@camdistmax:0`), else the
     /// origin's when there is one.
     fn limit_rlva_distance(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
-        let avatar = world.rlva.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
-        let origin = world.rlva.camera_distance_limits("setcam_origindistmin", "setcam_origindistmax");
-        let avatar_locked = avatar.is_some_and(|(min, max)| min == max);
+        use crate::world::rlva::camera::DistanceLimit;
         let (head, view) = (self.posed_head(f), self.view_base(s, f) + self.view_offset(&world.agent, s));
         self.rlva_references = (head, view);
-        if let Some((min, max)) = origin.filter(|_| !avatar_locked) {
-            self.clamp_rlva_distance(view, min, max, false);
-        }
-        if let Some((min, max)) = avatar.filter(|_| avatar_locked || origin.is_none()) {
-            self.clamp_rlva_distance(head, min, max, true);
+        match self.rlva.distance {
+            Some(DistanceLimit::Origin(min, max)) => self.clamp_rlva_distance(view, min, max, false),
+            Some(DistanceLimit::Avatar(min, max)) => self.clamp_rlva_distance(head, min, max, true),
+            None => {}
         }
     }
 
@@ -3429,6 +3587,9 @@ impl Camera {
 
     /// Enter a VR mode through the same focus/free-camera resets as desktop controls.
     pub fn enter_vr_mode(&mut self, mode: VrView, agent: &mut AgentState, settings: &CameraSettings, rig_yaw: f32) -> f32 {
+        // The desktop camera is saved separately while VR owns the view.
+        self.rlva_mouselook_locked = false;
+        self.rlva_return_zoom = None;
         let vr_forward = self.vr_view(rig_yaw).inverse().transform_vector3(Vec3::NEG_Z);
         let body_yaw = agent.yaw;
         agent.yaw = rig_yaw;
@@ -5503,11 +5664,15 @@ mod tests {
     }
 
     fn rlva_command(w: &mut World, message: &str) {
+        rlva_command_from(w, Uuid::from_u128(1), message);
+    }
+
+    fn rlva_command_from(w: &mut World, source_id: Uuid, message: &str) {
         w.rlva.configure(true);
         let position = w.agent.position;
         assert!(w.rlva.receive(&aurora_net::ChatMessage {
             from_name: "Camera test object".to_owned(),
-            source_id: Uuid::from_u128(1),
+            source_id,
             owner_id: Uuid::from_u128(2),
             source_type: aurora_net::ChatSourceType::Object,
             chat_type: aurora_net::ChatType::OwnerSay,
@@ -5548,6 +5713,83 @@ mod tests {
         rlva_command(&mut w, command);
         settle(&mut cam, &mut w, &s);
         (cam, w, s, focus, origin)
+    }
+
+    #[test]
+    fn rlva_distant_alt_drag_stops_at_the_near_crossing_and_reverses_in_one_click() {
+        for (command, smoothing) in [("@camdistmax:5=n", 1.0), ("@setcam_avdistmax:5=n", 0.0)] {
+            let (mut cam, mut w, mut s) = rlva_avatar_camera(command);
+            s.smoothing = smoothing;
+            let head = rlva_head(&cam);
+            let eye = head - Vec3::X * 3.0;
+            let focus = head + Vec3::X * 10.0;
+            cam.set_view(eye, focus, &mut w.agent, &s);
+            settle(&mut cam, &mut w, &s);
+            cam.alt_focus(focus, None, (eye, Vec3::X), &mut w.agent, &s);
+            cam.begin_drag(false);
+            cam.drag(ToolMode::Zoom, 0.0, -300.0, 1280.0, 1.0, &mut w.agent);
+            cam.end_drag();
+            for _ in 0..120 {
+                cam.update(&mut w, &s, &frame(1.0 / 60.0));
+                assert!(cam.position.distance(head) <= 5.001);
+                assert!(cam.focus_offset_target.length() >= 4.999);
+            }
+            assert!(cam.position.abs_diff_eq(head + Vec3::X * 5.0, 0.001));
+            cam.scroll(1.0, false, false, &mut w.agent, &mut s);
+            settle(&mut cam, &mut w, &s);
+            assert!(
+                cam.position.distance(head) < 4.1,
+                "{command}: the first click backs away from the focus"
+            );
+            assert!(cam.target.abs_diff_eq(focus, 0.001));
+        }
+    }
+
+    #[test]
+    fn rlva_alt_zoom_out_after_orbit_uses_the_visible_eye() {
+        let (mut cam, mut w, mut s) = rlva_avatar_camera("@camdistmax:5=n");
+        let head = rlva_head(&cam);
+        let focus = head + Vec3::X * 10.0;
+        cam.set_view(head - Vec3::X * 3.0, focus, &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        cam.begin_drag(false);
+        cam.drag(ToolMode::Zoom, 0.0, -300.0, 1280.0, 1.0, &mut w.agent);
+        settle(&mut cam, &mut w, &s);
+        // A quarter turn leaves the requested ray 10 m from the head.
+        cam.drag(ToolMode::Zoom, 320.0, 0.0, 1280.0, 1.0, &mut w.agent);
+        cam.end_drag();
+        settle(&mut cam, &mut w, &s);
+        let before = cam.position;
+        assert!((before.distance(head) - 5.0).abs() < 0.001);
+        cam.scroll(1.0, false, false, &mut w.agent, &mut s);
+        settle(&mut cam, &mut w, &s);
+        let expected = focus + (before - focus) * 2.0f32.powf(0.25);
+        assert!(
+            cam.position.abs_diff_eq(expected, 0.001),
+            "{before} -> {} vs {expected}",
+            cam.position
+        );
+        assert!(cam.position.distance(head) < 5.0);
+        assert!(cam.target.abs_diff_eq(focus, 0.001));
+    }
+
+    #[test]
+    fn rlva_alt_wheel_step_crossing_a_short_chord_stops_at_the_far_end() {
+        let (mut cam, mut w, mut s) = rlva_avatar_camera("@camdistmax:5=n");
+        let head = rlva_head(&cam);
+        let focus = head + Vec3::new(10.0, 4.99, 0.0);
+        cam.set_view(focus - Vec3::X * 9.8, focus, &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        // The reachable interval is only 9.684..10.316 m. Either full
+        // wheel step would skip past the other side.
+        for (click, sign) in [(1.0, -1.0), (-1.0, 1.0)] {
+            cam.scroll(click, false, false, &mut w.agent, &mut s);
+            settle(&mut cam, &mut w, &s);
+            let offset = cam.position - head;
+            assert!((offset.x * sign - 0.316).abs() < 0.002, "{offset}");
+            assert!((offset.y - 4.99).abs() < 0.001);
+            assert!((cam.focus_offset_target.length() - cam.position.distance(focus)).abs() < 0.001);
+        }
     }
 
     #[test]
@@ -5630,6 +5872,128 @@ mod tests {
         rlva_command(&mut w, command);
         settle(&mut cam, &mut w, &s);
         (cam, w, s)
+    }
+
+    #[test]
+    fn rlva_mouselook_lock_ends_flycam_over_manual_mouselook() {
+        let (mut cam, mut w, s) = rlva_avatar_camera("@clear");
+        cam.change_to_mouselook(&mut w.agent, &s, false);
+        cam.start_flycam(&s, true);
+        assert!(cam.mouselook() && cam.flycam.is_some());
+        w.rlva.preferences.lock_mouselook = true;
+        rlva_command(&mut w, "@camdistmax:0=n");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.rlva_mouselook_locked() && cam.flycam.is_none());
+        rlva_command(&mut w, "@clear");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook() && !cam.rlva_mouselook_locked());
+    }
+
+    #[test]
+    fn rlva_mouselook_lock_holds_until_release_and_restores_zoom() {
+        for name in ["camdistmax", "setcam_avdistmax"] {
+            let (mut cam, mut w, mut s) = rlva_avatar_camera("@clear");
+            cam.scroll(2.0, false, false, &mut w.agent, &mut s);
+            settle(&mut cam, &mut w, &s);
+            let zoom = cam.zoom_fraction;
+            assert_ne!(zoom, 1.0);
+            rlva_command(&mut w, &format!("@{name}:0=n"));
+            settle(&mut cam, &mut w, &s);
+            assert!(!cam.mouselook());
+            w.rlva.preferences.lock_mouselook = true;
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.mouselook() && cam.rlva_mouselook_locked());
+            cam.toggle_mouselook(&mut w.agent, &s);
+            cam.handle_reset_view(&mut w.agent, &s);
+            cam.scroll(2.0, false, false, &mut w.agent, &mut s);
+            cam.start_free(&mut w.agent, &s);
+            cam.start_flycam(&s, true);
+            assert!(cam.mouselook() && cam.free.is_none() && cam.flycam.is_none());
+            rlva_command(&mut w, &format!("@{name}:0=y"));
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.third_person());
+            assert_eq!(cam.zoom_fraction, zoom);
+        }
+    }
+
+    #[test]
+    fn rlva_mouselook_lock_follows_the_last_effective_zero_limit() {
+        let (mut cam, mut w, s) = rlva_avatar_camera("@camdistmax:0=n");
+        w.rlva.preferences.lock_mouselook = true;
+        rlva_command_from(&mut w, Uuid::from_u128(3), "@setcam_avdistmax:0=n");
+        settle(&mut cam, &mut w, &s);
+        rlva_command(&mut w, "@clear");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook() && cam.rlva_mouselook_locked());
+        rlva_command_from(&mut w, Uuid::from_u128(3), "@setcam_avdistmax:0=y");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.third_person() && !cam.rlva_mouselook_locked());
+    }
+
+    #[test]
+    fn rlva_mouselook_lock_preserves_manual_entry_and_respects_prohibitions() {
+        let (mut cam, mut w, mut s) = rlva_avatar_camera("@clear");
+        cam.toggle_mouselook(&mut w.agent, &s);
+        w.rlva.preferences.lock_mouselook = true;
+        rlva_command(&mut w, "@camdistmax:0=n");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.rlva_mouselook_locked());
+        w.rlva.preferences.lock_mouselook = false;
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook() && !cam.rlva_mouselook_locked());
+        cam.toggle_mouselook(&mut w.agent, &s);
+        w.rlva.preferences.lock_mouselook = true;
+        s.enable_mouselook = false;
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.mouselook());
+        s.enable_mouselook = true;
+        rlva_command(&mut w, "@setcam_mouselook=n");
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.mouselook());
+        rlva_command(&mut w, "@setcam_mouselook=y");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.mouselook());
+        rlva_command(&mut w, "@clear");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.third_person());
+    }
+
+    #[test]
+    fn rlva_origin_limit_supersedes_an_unequal_avatar_range_for_zoom() {
+        let (mut cam, mut w, mut s) = rlva_avatar_camera("@setcam_avdistmin:1=n,setcam_avdistmax:0=n,setcam_origindistmax:3=n");
+        assert!(!cam.zoom_pinned());
+        let zoom = cam.zoom_fraction;
+        cam.scroll(-1.0, false, false, &mut w.agent, &mut s);
+        assert!(cam.zoom_fraction < zoom);
+        rlva_command(&mut w, "@setcam_avdistmin:1=y");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.zoom_pinned());
+    }
+
+    #[test]
+    fn rlva_forced_head_view_discards_hidden_zoom_until_release() {
+        for name in ["camdistmax", "setcam_avdistmax"] {
+            let (mut cam, mut w, mut s) = rlva_avatar_camera("@clear");
+            cam.scroll(2.0, false, false, &mut w.agent, &mut s);
+            settle(&mut cam, &mut w, &s);
+            let before = cam.position.distance(rlva_head(&cam));
+            let zoom = cam.zoom_fraction;
+            rlva_command(&mut w, &format!("@{name}:0=n"));
+            settle(&mut cam, &mut w, &s);
+            for _ in 0..24 {
+                cam.scroll(1.0, false, false, &mut w.agent, &mut s);
+                cam.orbit_in(-1.0, &mut w.agent, &s);
+                cam.gamepad_zoom(-1.0, 0.1, &mut w.agent, &s);
+                cam.update(&mut w, &s, &frame(1.0 / 60.0));
+            }
+            cam.set_zoom_fraction(0.0);
+            assert_eq!(cam.zoom_fraction, zoom);
+            rlva_command(&mut w, &format!("@{name}:0=y"));
+            settle(&mut cam, &mut w, &s);
+            assert!((cam.position.distance(rlva_head(&cam)) - before).abs() < 0.01);
+            cam.scroll(1.0, false, false, &mut w.agent, &mut s);
+            assert!(cam.zoom_fraction > zoom);
+        }
     }
 
     #[test]

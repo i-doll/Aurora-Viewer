@@ -201,7 +201,7 @@ use crate::ui_sound::UiSound;
 use crate::world::World;
 use crate::world::env::Environment;
 use crate::world::rlva::land_gate::GateView;
-use aurora_net::{LoginRequest, NetClient, NetCommand, NetEvent, StartLocation, control};
+use aurora_net::{LoginRequest, NetCommand, NetEvent, StartLocation, control};
 use aurora_render::{DrawLists, EguiHandOver, FrameParams, RenderStats, Renderer};
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::HashSet;
@@ -331,6 +331,7 @@ mod login_favorites;
 mod login_start;
 mod lost_textures;
 mod marketplace_listings;
+mod mcp;
 mod media_pack;
 mod money_tracker;
 mod monitor;
@@ -366,6 +367,7 @@ mod rlva;
 mod rlva_location_tests;
 mod rlva_selftest;
 mod safe_graphics;
+mod sbs_mode;
 mod script_clicks;
 mod script_recovery;
 mod scripts;
@@ -389,6 +391,7 @@ mod texture_library;
 mod texture_refresh;
 mod toolbar_items;
 mod toolbar_notecards;
+mod transport;
 mod ui_image_cache;
 mod ui_refine;
 mod uninstall;
@@ -618,7 +621,7 @@ pub struct App {
     disk_cache: crate::cache::DiskCache,
     skin: Skin,
     palette: Palette,
-    net: NetClient,
+    net: transport::Transport,
     gfx: Option<Gfx>,
     /// The restored size, position and maximize state before fullscreen.
     fullscreen_restore: Option<WindowedGeometry>,
@@ -721,6 +724,18 @@ pub struct App {
     vr_start_crashed: bool,
     /// `--vr`: enter VR once the world has shown for a moment.
     vr_at_start: bool,
+    /// The side-by-side glasses mode of this session (app/sbs_mode.rs).
+    sbs: sbs_mode::SbsMode,
+    /// The saved switch as last seen, to follow its changes.
+    sbs_saved: bool,
+    /// The toolbar button or the World menu row pressed.
+    sbs_toggle: Option<bool>,
+    /// The cursor's picture as the mode draws it into both eyes.
+    sbs_picture: sbs_mode::PointerPicture,
+    /// The half of the window a drag maps the cursor through.
+    sbs_seam: sbs_mode::CursorSeam,
+    /// In the mode, how the left eye moves the name tags of the last frame.
+    sbs_tag_shift: Option<sbs_mode::LeftEyeShift>,
     vr_world_since: Option<Instant>,
     input: MoveInput,
     joystick: joystick::State,
@@ -1074,8 +1089,6 @@ pub struct App {
     /// Rain prototype: the rain's sound (scene/rain_sound.rs).
     rain_sound: crate::scene::rain_sound::RainSound,
     rain_sound_dt: Instant,
-    /// Rain prototype: when it last rained (the ground dries for a while).
-    rain_last: Option<Instant>,
     /// The weather settings as last saved (saved again when changed).
     weather_saved: crate::weather::WeatherSettings,
     /// The Sea panel's settings as last saved.
@@ -1565,6 +1578,8 @@ pub struct App {
     gesture_state: gestures::State,
     imports: crate::imports::Imports,
     blender_live: crate::blender_live::Live,
+    /// Local MCP listener and in-flight tools, scoped to the current login.
+    mcp: mcp::Session,
     /// The external script editor sync's server (editor_sync.rs).
     editor_sync: crate::editor_sync::EditorSync,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
@@ -2320,7 +2335,7 @@ impl App {
         }
         // (an adapter known to drop under many downloads keeps them
         // limited: #1545, net_adapters.rs)
-        let net = NetClient::new(crate::net_adapters::startup_mode(settings.download_connections))?;
+        let net = transport::Transport::new(crate::net_adapters::startup_mode(settings.download_connections))?;
         net.set_agent_language(aurora_i18n::grid_language(), settings.language_is_public);
         // the capabilities' client, its requests on the network runtime:
         // a voice session's own runtime ends with it (VoiceHttp)
@@ -2436,6 +2451,8 @@ impl App {
         scene.surface_protection = settings.surface_protection();
         let update_demo = ui::update::UpdateDemo::from_env(&settings);
         let rlva_switch = crate::world::rlva::switch::Switch::new(settings.rlva_enabled);
+        let sbs_saved = settings.camera.sbs.enabled;
+        let sbs = sbs_mode::SbsMode::from_startup(sbs_saved, sbs_mode::env_on());
         Ok(Box::new(App {
             area_search_ui: ui::area_search::AreaSearchUi::from_saved(&settings.area_search),
             settings,
@@ -2512,6 +2529,12 @@ impl App {
             vr_runtime_gone: false,
             vr_start_crashed: false,
             vr_at_start: crate::cli::get().vr,
+            sbs,
+            sbs_saved,
+            sbs_toggle: None,
+            sbs_picture: Default::default(),
+            sbs_seam: Default::default(),
+            sbs_tag_shift: None,
             vr_world_since: None,
             input: MoveInput::default(),
             joystick: Default::default(),
@@ -2690,7 +2713,6 @@ impl App {
             wind_sound: Default::default(),
             rain_sound: Default::default(),
             rain_sound_dt: Instant::now(),
-            rain_last: None,
             weather_saved: Default::default(),
             sea_saved: Default::default(),
             weather_wind: Default::default(),
@@ -2992,6 +3014,7 @@ impl App {
             gesture_state: Default::default(),
             imports: Default::default(),
             blender_live: Default::default(),
+            mcp: Default::default(),
             editor_sync: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),
@@ -3073,968 +3096,6 @@ impl App {
 
     fn send(&mut self, cmd: NetCommand) {
         self.send_from(cmd, uuid::Uuid::nil());
-    }
-
-    fn send_from(&mut self, mut cmd: NetCommand, actor: uuid::Uuid) {
-        // a link's original confirmed gone is not read again this session,
-        // one given up after its attempts only after its pause
-        // (`Inventory::drop_broken`): on a huge inventory, hundreds of dead
-        // links each read over and over took requests from the folder walk.
-        // Aurora's own rule: the Legacy Viewer's
-        // LLViewerInventoryItem::getIsBrokenLink (llviewerinventory.cpp) is
-        // only a state check and suppresses no read.
-        if let NetCommand::FetchItems { items, .. } = &mut cmd {
-            self.world.inventory.drop_broken(items);
-            if items.is_empty() {
-                return;
-            }
-        }
-        if let NetCommand::SetAlwaysRun(run) = &mut cmd {
-            *run &= !self.vr_walk_override.active();
-        }
-        // a region that does not bake: our own bakes stand for the server's
-        if let NetCommand::RequestServerAppearance { cof_version } = cmd
-            && self.world.bakes_locally()
-        {
-            self.local_bakes.refresh();
-            self.world.apply(NetEvent::AppearanceRequestResult {
-                cof_version,
-                success: true,
-                expected: None,
-            });
-            return;
-        }
-        self.settings.inventory.creation_permissions.prepare(&mut cmd);
-        if !self.object_profile.retain_selection(&self.world, &mut cmd) {
-            return;
-        }
-        if self.blender_live.local_command(&cmd, &self.world) {
-            return;
-        }
-        self.rlva_sync_settings();
-        if !self.rlva_switch.running() {
-            self.named_teleport.cancel_scripts();
-            self.world.maturity.cancel_script_teleports();
-            if !actor.is_nil() {
-                return;
-            }
-        }
-        let outcome = self.world.rlva_send_boundary(&mut cmd, actor);
-        // (the self-test reads the answer to the command it just sent)
-        self.rlva_selftest.runner.boundary(outcome, &cmd);
-        match outcome {
-            crate::world::rlva::Boundary::Send => {}
-            crate::world::rlva::Boundary::Dropped => return,
-            crate::world::rlva::Boundary::Refused => {
-                // (what a "restricted" notice stood for: the log names the
-                // command, never its content)
-                log::info!(
-                    "rlva: {} refused at the send boundary (actor {actor})",
-                    crate::world::rlva::command_name(&cmd)
-                );
-                let blocked = aurora_i18n::tr!("rlva-blocked");
-                // the watchdog's own commands say nothing to the user, but
-                // whoever waits for their answer still gets it
-                if crate::world::rlva::refusal_shown(actor) {
-                    self.world.system_notice(blocked, crate::world::notice_topics::Topic::Warning);
-                }
-                // answered at once, as the demo answers a change it applies
-                if let Some(reply) = crate::world::rlva::refused_reply(&cmd, blocked) {
-                    self.on_app_event(reply);
-                }
-                return;
-            }
-        }
-        // one grant of rights in flight per friend (world/friend_rights.rs):
-        // a newer choice waits for the server's answer to the one sent
-        if let NetCommand::GrantUserRights { friend, rights } = cmd
-            && !self.world.social.rights_sync.send(friend, rights, Instant::now())
-        {
-            return;
-        }
-        if let NetCommand::PickInfoRequest { creator, pick } = &cmd {
-            use crate::world::profiles::PickRead;
-            match self.world.profiles.pick_read(*creator, *pick, Instant::now()) {
-                PickRead::Wait => return,
-                // The synthetic simulator withholds exactly the first reply
-                // after each explicit move. The user's Retry gets the real fixture.
-                PickRead::FirstAfterMove if self.demo && crate::demo::slow_pick_reply() => return,
-                _ => {}
-            }
-        }
-        if self.demo
-            && let NetCommand::SetAlwaysRun(run) = cmd
-        {
-            log::info!("demo: SetAlwaysRun({run}) sent");
-        }
-        if let NetCommand::GroupTitleUpdate { group, role } = &cmd {
-            self.world.group_data.title_sent(*group, *role);
-            self.world.region_titles.title_sent(*group, *role);
-        }
-        if let NetCommand::Build(aurora_net::build::BuildCmd::Transform { handle, updates }) = &cmd {
-            self.world.objects.note_sent_transforms(*handle, updates, Instant::now());
-        }
-        self.world.rlva_note_sent(&mut cmd, actor, Instant::now());
-        self.world.rlva_filter_lure(&mut cmd);
-        let cmd = if let NetCommand::Chat {
-            message,
-            channel,
-            chat_type,
-        } = cmd
-        {
-            let mut outgoing = self.world.rlva.outgoing_chat(&message, channel, chat_type).into_iter();
-            let Some(first) = outgoing.next() else {
-                return;
-            };
-            for command in outgoing {
-                self.net.send(command);
-            }
-            first
-        } else {
-            cmd
-        };
-        if let Some(flags) = self.native_anchor.observe(&cmd, self.world.agent.seated, Instant::now()) {
-            let release = self.native_anchor.command(flags);
-            self.send(release);
-        }
-        if self.bridge_runtime.observe_command(&cmd, Instant::now()) {
-            let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
-            if prefs.mode == crate::world::bridge::LockMode::Bridge {
-                prefs.enabled = false;
-                if !self.demo {
-                    self.settings.save();
-                }
-            }
-        }
-        if self.demo && (self.rlva_selftest_demo_command(&cmd) || self.bridge_demo_command(&cmd)) {
-            return;
-        }
-        // AURORA_DEMO_TELEPORT_FAILED: the region refuses every teleport, an
-        // accepted lure included (a link to another region is refused in
-        // teleport_to_location_looking)
-        if self.demo
-            && matches!(
-                cmd,
-                NetCommand::TeleportTo { .. }
-                    | NetCommand::TeleportLandmark(_)
-                    | NetCommand::TeleportToRegion { .. }
-                    | NetCommand::TeleportHome
-                    | NetCommand::AcceptLure { .. }
-            )
-            && self.demo_teleport_refused()
-        {
-            return;
-        }
-        // LLAgent::startTeleportRequest: a teleport waits while the maturity
-        // preference is not in sync with the server (TELEPORT_PENDING)
-        self.named_teleport.observe(&cmd, actor);
-        if !self.world.maturity.synced()
-            && matches!(
-                cmd,
-                NetCommand::TeleportTo { .. }
-                    | NetCommand::TeleportLandmark(_)
-                    | NetCommand::TeleportToRegion { .. }
-                    | NetCommand::TeleportHome
-                    | NetCommand::AcceptLure { .. }
-            )
-        {
-            log::info!("teleport: waiting for the maturity preference");
-            self.world.maturity.hold(cmd, actor);
-            return;
-        }
-        // LLAgent::mTeleportRequest: what a refusal for the rating restarts
-        if matches!(
-            cmd,
-            NetCommand::TeleportTo { .. }
-                | NetCommand::TeleportLandmark(_)
-                | NetCommand::TeleportToRegion { .. }
-                | NetCommand::TeleportHome
-                | NetCommand::AcceptLure { .. }
-        ) {
-            let show_progress = self.world.tp_show_progress;
-            self.world.teleport_access.sent(&cmd, actor, self.tp_dest.clone(), show_progress);
-        }
-        // AURORA_DEMO_EXPERIENCE: the simulator and the capabilities
-        if self.demo
-            && let Some(reply) = self.experience_demo.as_mut().and_then(|demo| demo.reply(&cmd))
-        {
-            self.apply_experience_demo(reply);
-            return;
-        }
-        // AURORA_DEMO_HOME / AURORA_DEMO_USERINFO: the region's answers
-        if self.demo
-            && let NetCommand::SetHomeLocation { position, .. } = cmd
-        {
-            for ev in crate::demo::home::reply(position) {
-                self.world.apply(ev);
-            }
-            return;
-        }
-        if self.demo
-            && let Some(events) = crate::demo::home::user_info_reply(&cmd)
-        {
-            for ev in events {
-                self.world.apply(ev);
-            }
-            return;
-        }
-        // AURORA_DEMO_SIM_CONSOLE / AURORA_DEMO_VOICE_MODERATION: the
-        // region's answers
-        if self.demo
-            && let NetCommand::SimConsole(command) = &cmd
-        {
-            self.world.apply(crate::demo::sim_extras::console_reply(command));
-            return;
-        }
-        if self.demo
-            && let NetCommand::ModerateVoice { target, mute } = cmd
-        {
-            let peers: Vec<uuid::Uuid> = self.world.calls.voice_peers.iter().copied().collect();
-            crate::demo::sim_extras::moderate(target, mute, &peers);
-            return;
-        }
-        // AURORA_DEMO_MATURITY: the server agrees, keeps its value or fails
-        if self.demo
-            && let NetCommand::SetMaturityPreference(maturity) = cmd
-        {
-            let result = crate::demo::maturity_reply(maturity);
-            log::info!("demo maturity: asked {maturity}, answer {result:?}");
-            self.world.apply(NetEvent::MaturityPreference(result));
-            return;
-        }
-        // AURORA_DEMO_TELEPORT_ACCESS: the adult neighbour refuses the
-        // preference (TeleportFailed with its AlertInfo)
-        if self.demo {
-            let away = match &cmd {
-                NetCommand::TeleportTo { handle, .. } => Some(*handle) != self.world.main_region,
-                NetCommand::AcceptLure { .. } => true,
-                _ => false,
-            };
-            if away && let Some(blocked) = crate::demo::teleport_access_refusal(self.world.agent_access().preferred) {
-                log::info!("demo teleport refused for its rating: {}", blocked.code);
-                let code = blocked.code.clone();
-                self.world.apply(NetEvent::TeleportAccessBlocked(blocked));
-                // the prompt replaces the simulator's reason and its popup
-                self.world.apply(NetEvent::TeleportFailed {
-                    reason: String::new(),
-                    code: Some(code),
-                    region: String::new(),
-                });
-                return;
-            }
-        }
-        if self.demo && self.gesture_demo_command(&cmd) {
-            return;
-        }
-        // the demo server applies a grant of rights and answers it a little
-        // later, as the grid does (AURORA_DEMO_RIGHTS_DELAY_MS)
-        if self.demo && matches!(cmd, NetCommand::GrantUserRights { .. }) {
-            match crate::demo::rights_answer_delay() {
-                Some(delay) => {
-                    log::info!("demo rights: {cmd:?} answered in {delay:?}");
-                    self.demo_lookups.push((Instant::now() + delay, cmd));
-                }
-                None => log::info!("demo rights: {cmd:?} left without an answer"),
-            }
-            return;
-        }
-        // AURORA_DEMO_SLURLS: a region lookup answered a little later
-        if self.demo && crate::demo::slurls_scene() && matches!(cmd, NetCommand::MapNameRequest { .. }) {
-            self.demo_lookups.push((Instant::now() + crate::demo::SLURLS_LOOKUP_DELAY, cmd));
-            return;
-        }
-        if self.demo
-            && let NetCommand::SetHoverHeight { region, request, value } = &cmd
-        {
-            let success = !std::env::var("AURORA_DEMO_HOVER_HEIGHT").is_ok_and(|mode| mode == "failure");
-            log::info!("demo hover height: committed {value:.3}, success {success}");
-            self.world.hover_height.reply(*request, *region, success);
-            return;
-        }
-        if self.demo
-            && let NetCommand::UploadAsset { request, upload } = cmd
-        {
-            self.demo_asset_upload(request, upload);
-            return;
-        }
-        if self.demo {
-            if self.demo_inventory_offer(&cmd) {
-                return;
-            }
-            if let Some(demo) = &mut self.outfit_restore_demo
-                && demo.handle(&cmd, &mut self.world, Instant::now())
-            {
-                return;
-            }
-            if let NetCommand::QuoteMesh { request, .. } = &cmd {
-                self.on_app_event(NetEvent::MeshQuoted {
-                    request: *request,
-                    result: if self.imports.demo_mode == "bulk-mesh-denied" {
-                        Err(aurora_net::inventory::upload::Error::MeshPermission)
-                    } else {
-                        Ok(aurora_net::inventory::mesh_upload::Quote {
-                            token: uuid::Uuid::new_v4(),
-                            cost: 11,
-                            data: aurora_llsd::Llsd::new_map(),
-                        })
-                    },
-                });
-                return;
-            }
-            if let NetCommand::UploadMesh { request, .. } = &cmd {
-                if let Some(upload) = self.imports.demo_mesh_request() {
-                    self.demo_asset_upload(*request, upload);
-                }
-                return;
-            }
-            match &cmd {
-                NetCommand::Build(aurora_net::build::BuildCmd::SetTextures { local_id, .. })
-                    if ui::color_picker::demo::mode().is_some() =>
-                {
-                    log::info!("demo color ObjectImage: prim={local_id}");
-                }
-                NetCommand::TeleportTo { handle, position, look_at } => {
-                    if Some(*handle) == self.world.main_region {
-                        self.demo_unseat_on_teleport();
-                        self.world.apply(NetEvent::TeleportLocal {
-                            flying: self.world.agent.flying
-                                || (crate::demo::friend_join_flight_scenario()
-                                    && !crate::demo::friend_join_late_flight_scenario()
-                                    && !crate::demo::friend_join_custom_flight_scenario()),
-                        });
-                        if let Some(ev) = self.world.apply(NetEvent::AgentMovementComplete {
-                            handle: *handle,
-                            position: *position,
-                            look_at: *look_at,
-                        }) {
-                            self.on_app_event(ev);
-                        }
-                    } else {
-                        aurora_net::transition::begin(
-                            aurora_net::transition::Kind::Teleport,
-                            || "demo teleport started (offline: no simulator)".to_string(),
-                            &self.net.stats,
-                        );
-                        self.demo_tp_start = Some(Instant::now());
-                        self.demo_tp_dest = Some(*position);
-                        self.demo_tp_region = crate::demo::friend_join_scenario().then_some(*handle);
-                    }
-                }
-                NetCommand::ObjectGrab { local_id, surface, .. } => {
-                    log::info!("demo touch_start: prim={local_id}, face={}, uv={:?}", surface.face, surface.uv);
-                    self.world.system_message(aurora_i18n::tr!("app-demo-touch-start-simulated"));
-                }
-                NetCommand::ObjectGrabUpdate { surface, .. } => {
-                    log::info!(
-                        "demo touch / grab update: face={}, uv={:?}, st={:?}",
-                        surface.face,
-                        surface.uv,
-                        surface.st
-                    );
-                }
-                NetCommand::ObjectRelease { local_id, surface, .. } => {
-                    log::info!("demo touch_end: prim={local_id}, face={}", surface.face);
-                    self.world.system_message(aurora_i18n::tr!("app-demo-touch-end-simulated"));
-                }
-                NetCommand::AvatarTexturesRequest(id) => log::info!("demo avatartexturesrequest: {id}"),
-                NetCommand::IncrementCofVersion => {
-                    // the server's answer: the folder's version, one step on
-                    let version = self
-                        .world
-                        .inventory
-                        .folders
-                        .values()
-                        .find(|f| f.info.type_default == crate::world::outfit::FT_CURRENT_OUTFIT && !f.library)
-                        .map(|f| f.info.version + 1);
-                    log::info!("demo IncrementCOFVersion: {version:?}");
-                    let _ = self.world.apply(NetEvent::CofVersionIncremented(version));
-                }
-                _ => {}
-            }
-            let expense = match &cmd {
-                NetCommand::BuyObject { price, .. } => Some((*price, "achat")),
-                NetCommand::PayObject { amount, .. } | NetCommand::PayResident { amount, .. } => Some((*amount, "paiement")),
-                _ => None,
-            };
-            if let Some((amount, kind)) = expense {
-                log::info!("demo action: {kind} L$ {amount}");
-                let balance = self.world.balance.unwrap_or(250).saturating_sub(amount);
-                self.world.apply(NetEvent::Balance(balance));
-                self.pay_ui.on_balance(balance);
-                self.world.system_message(aurora_i18n::tr!(
-                    "app-demo-of-l-simulated",
-                    kind = kind.to_string(),
-                    amount = format!("{}", amount)
-                ));
-            }
-            // the simulator's MoneyBalanceReply names a gift (the money
-            // tracker, the card in the payee's conversation)
-            if let NetCommand::PayResident {
-                to,
-                group,
-                amount,
-                message,
-            } = &cmd
-            {
-                let item = if message.is_empty() { "Payment" } else { message.as_str() };
-                let reply = NetEvent::MoneyTransaction {
-                    id: uuid::Uuid::new_v4(),
-                    success: true,
-                    kind: 5001,
-                    source: self.world.agent_id,
-                    source_group: false,
-                    dest: *to,
-                    dest_group: *group,
-                    amount: *amount,
-                    item: item.to_owned(),
-                    description: String::new(),
-                };
-                self.record_money(&reply);
-                self.world.payment(&reply);
-            }
-            // a sit on any prim, and the stand up from it (app/own_motion.rs);
-            // the stand up's animations still come from demo::respond
-            let seated_on_demo_prim = self.demo_seat.is_some();
-            if self.demo_sit_command(&cmd) && matches!(cmd, NetCommand::RequestSit { .. }) {
-                return;
-            }
-            if matches!(&cmd, NetCommand::OneShotControl(f) if f & control::STAND_UP != 0)
-                && !seated_on_demo_prim
-                && std::env::var_os("AURORA_DEMO_ACTIONS").is_some()
-            {
-                self.world.apply(NetEvent::ObjectUpdates {
-                    handle: self.world.main_region.unwrap_or_default(),
-                    objects: vec![crate::demo::action_avatar(false)],
-                });
-            }
-            if let NetCommand::RequestObjects { handle, local_ids } = &cmd {
-                let objects = local_ids
-                    .iter()
-                    .filter_map(|local_id| {
-                        self.world
-                            .objects
-                            .index_of(&crate::world::objects::ObjKey {
-                                region: *handle,
-                                local_id: *local_id,
-                            })
-                            .and_then(|i| self.world.objects.get(i))
-                            .map(crate::build::replace::demo_update)
-                    })
-                    .collect();
-                self.world.apply(NetEvent::ObjectUpdates { handle: *handle, objects });
-                return;
-            }
-            if let NetCommand::Build(b) = &cmd {
-                for ev in self.build_demo.reply(&self.world, b) {
-                    if let Some(e) = self.world.apply(ev) {
-                        self.on_app_event(e);
-                    }
-                }
-                return;
-            }
-            if self.demo_script_command(&cmd)
-                || self.demo_currency_command(&cmd)
-                || self.demo_buy_land_command(&cmd)
-                || self.demo_marketplace_command(&cmd)
-            {
-                return;
-            }
-            if matches!(cmd, NetCommand::RequestInventoryMerchant) {
-                self.inventory_ui.merchant = true;
-                return;
-            }
-            if let NetCommand::EditInventory { request, change } = &cmd {
-                let result = crate::world::inventory::actions::demo_mutate(&mut self.world.inventory, self.world.agent_id, change.clone());
-                self.on_app_event(NetEvent::InventoryEdited { request: *request, result });
-                return;
-            }
-            if crate::world::received_items::demo_accept(&mut self.world, &cmd) {
-                return;
-            }
-            if let Some(ev) = crate::demo::task_offer_delivery(&cmd, self.world.agent_id) {
-                if let Some(e) = self.world.apply(ev) {
-                    self.on_app_event(e);
-                }
-                return;
-            }
-            if let NetCommand::UploadInventoryThumbnail {
-                request,
-                item,
-                folder,
-                parent,
-                data,
-            } = &cmd
-            {
-                let asset = uuid::Uuid::new_v4();
-                if let Ok(decoded) = aurora_assets::decode_j2k(data, 0) {
-                    let texture = self.egui_ctx.load_texture(
-                        format!("demo_thumbnail_{asset}"),
-                        egui::ColorImage::from_rgba_unmultiplied([decoded.width as usize, decoded.height as usize], &decoded.data),
-                        egui::TextureOptions::LINEAR,
-                    );
-                    self.ui_images.insert(asset, texture);
-                }
-                let change = aurora_net::inventory::thumbnail::patch(*item, *folder, *parent, asset);
-                let result = crate::world::inventory::actions::demo_mutate(&mut self.world.inventory, self.world.agent_id, change);
-                self.on_app_event(NetEvent::InventoryEdited { request: *request, result });
-                return;
-            }
-            if let NetCommand::CopyInventoryItems(copies) = &cmd {
-                let items = copies
-                    .iter()
-                    .filter_map(|c| {
-                        self.world.inventory.items.get(&c.item).cloned().map(|mut it| {
-                            it.id = uuid::Uuid::new_v4();
-                            it.parent = c.parent;
-                            it
-                        })
-                    })
-                    .collect();
-                self.world.inventory.add_items(items);
-                return;
-            }
-            // the server's copy: the default folder of its type for a nil parent
-            if let NetCommand::CopyInventoryItem { request, copy } = &cmd {
-                let inv = &self.world.inventory;
-                let result = inv
-                    .items
-                    .get(&copy.item)
-                    .cloned()
-                    .map(|mut it| {
-                        it.id = uuid::Uuid::new_v4();
-                        it.owner = self.world.agent_id;
-                        if !copy.name.is_empty() {
-                            it.name.clone_from(&copy.name);
-                        }
-                        it.parent = if copy.parent.is_nil() {
-                            crate::world::inventory::actions::system(inv, it.asset_type).unwrap_or(inv.root)
-                        } else {
-                            copy.parent
-                        };
-                        it
-                    })
-                    .ok_or_else(|| aurora_i18n::tr!("inventory-copy-unconfirmed").into());
-                if let Ok(it) = &result {
-                    self.world.inventory.add_items(vec![it.clone()]);
-                }
-                self.on_app_event(NetEvent::InventoryItemCopied { request: *request, result });
-                return;
-            }
-            if let NetCommand::FinishInventoryCopies { request, reply } = &cmd {
-                let items = reply
-                    .copies
-                    .iter()
-                    .filter_map(|c| {
-                        self.world.inventory.items.get(&c.item).cloned().map(|mut it| {
-                            it.id = uuid::Uuid::new_v4();
-                            it.parent = c.parent;
-                            it
-                        })
-                    })
-                    .collect();
-                self.world.inventory.add_items(items);
-                let change = aurora_net::inventory::operations::Mutation {
-                    refresh: reply.refresh.clone(),
-                    ..Default::default()
-                };
-                let result = crate::world::inventory::actions::demo_mutate(&mut self.world.inventory, self.world.agent_id, change).map(
-                    |mut completed| {
-                        completed.created.clone_from(&reply.created);
-                        completed
-                    },
-                );
-                self.on_app_event(NetEvent::InventoryEdited { request: *request, result });
-                return;
-            }
-            if let NetCommand::CreateInventoryWearable {
-                parent,
-                kind,
-                name,
-                permissions,
-                ..
-            } = &cmd
-            {
-                self.send(NetCommand::CreateInventoryItem {
-                    parent: *parent,
-                    kind: aurora_net::inventory::operations::NewItem::Wearable(*kind),
-                    name: name.clone(),
-                    permissions: *permissions,
-                });
-                return;
-            }
-            if let NetCommand::CreateNotecardItem {
-                request,
-                parent,
-                name,
-                data,
-                permissions,
-            } = &cmd
-            {
-                let item = aurora_net::inventory::InvItem {
-                    id: uuid::Uuid::new_v4(),
-                    parent: *parent,
-                    name: name.clone(),
-                    asset_type: 7,
-                    inv_type: 7,
-                    asset_id: uuid::Uuid::new_v4(),
-                    owner: self.world.agent_id,
-                    creator: self.world.agent_id,
-                    base_mask: 0x7fff_ffff,
-                    owner_mask: 0x7fff_ffff,
-                    next_owner_mask: permissions.unwrap_or_default().next_owner,
-                    group_mask: permissions.unwrap_or_default().group,
-                    everyone_mask: permissions.unwrap_or_default().everyone,
-                    ..Default::default()
-                };
-                self.demo_documents.insert(item.id, data.clone());
-                self.world.inventory.add_items(vec![item.clone()]);
-                self.on_app_event(NetEvent::InventoryContentSaved {
-                    request: *request,
-                    item: item.id,
-                    result: Ok(item),
-                });
-                return;
-            }
-            if let NetCommand::SaveInventoryContent { request, item, data, .. } = &cmd {
-                if std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| v == "note-error") {
-                    self.on_app_event(NetEvent::InventoryContentSaved {
-                        request: *request,
-                        item: *item,
-                        result: Err(aurora_i18n::tr!("notecard-demo-save-error").into()),
-                    });
-                    return;
-                }
-                let result = self
-                    .world
-                    .inventory
-                    .items
-                    .get(item)
-                    .cloned()
-                    .map(|mut it| {
-                        it.asset_id = uuid::Uuid::new_v4();
-                        self.demo_documents.insert(it.id, data.clone());
-                        it
-                    })
-                    .ok_or_else(|| aurora_i18n::tr!("common-item-not-found").to_owned());
-                // a saved settings item's new asset, as the simulator would serve it
-                if let Ok(it) = &result
-                    && it.asset_type == 56
-                    && let Some(map) = crate::world::eep::Settings::decode_asset(data)
-                    && let Some(s) = crate::world::eep::Settings::from_llsd(&map)
-                {
-                    self.scene.settings.insert_local(it.asset_id, s, Some(map));
-                }
-                self.on_app_event(NetEvent::InventoryContentSaved {
-                    request: *request,
-                    item: *item,
-                    result,
-                });
-                return;
-            }
-            if let NetCommand::CreateSettingsItem {
-                request,
-                parent,
-                name,
-                subtype,
-                next_owner_mask,
-                data,
-            } = &cmd
-            {
-                let item = aurora_net::inventory::InvItem {
-                    id: uuid::Uuid::new_v4(),
-                    parent: *parent,
-                    name: name.clone(),
-                    asset_type: 56,
-                    inv_type: 25,
-                    asset_id: uuid::Uuid::new_v4(),
-                    flags: u32::from(*subtype),
-                    owner: self.world.agent_id,
-                    creator: self.world.agent_id,
-                    base_mask: 0x7fffffff,
-                    owner_mask: 0x7fffffff,
-                    everyone_mask: 0x8000,
-                    next_owner_mask: next_owner_mask.unwrap_or(0x86000),
-                    ..Default::default()
-                };
-                self.demo_documents.insert(item.id, data.clone());
-                if let Some(map) = crate::world::eep::Settings::decode_asset(data)
-                    && let Some(s) = crate::world::eep::Settings::from_llsd(&map)
-                {
-                    self.scene.settings.insert_local(item.asset_id, s, Some(map));
-                }
-                self.world.inventory.add_items(vec![item.clone()]);
-                self.on_app_event(NetEvent::InventoryContentSaved {
-                    request: *request,
-                    item: item.id,
-                    result: Ok(item),
-                });
-                return;
-            }
-            if let NetCommand::CopyNotecardInventory {
-                editor,
-                notecard,
-                item,
-                open,
-                ..
-            } = &cmd
-            {
-                let mut copied = item.as_ref().clone();
-                copied.id = uuid::Uuid::new_v4();
-                copied.parent =
-                    crate::world::inventory::actions::system(&self.world.inventory, copied.asset_type).unwrap_or(self.world.inventory.root);
-                copied.owner = self.world.agent_id;
-                self.notecard_inventory_copied(*editor, *notecard, *open, Ok(copied));
-                return;
-            }
-            if let NetCommand::PreviewTaskNotecard { object, item, .. } = &cmd {
-                let data = self.demo_documents.get(&item.id).cloned().unwrap_or_else(|| {
-                    crate::world::inventory::demo::note_asset(
-                        std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| v == "note-task-embedded"),
-                    )
-                });
-                self.task_notecard_preview(*object, item.id, item.asset_id, Ok(data));
-                return;
-            }
-            if let NetCommand::SaveTaskNotecard {
-                request,
-                object,
-                item,
-                data,
-                ..
-            } = &cmd
-            {
-                let result = if std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| v == "note-task-error") {
-                    Err(aurora_i18n::tr!("notecard-demo-save-error").into())
-                } else {
-                    self.demo_documents.insert(*item, data.clone());
-                    Ok(uuid::Uuid::new_v4())
-                };
-                self.task_notecard_saved(*request, *object, *item, result);
-                return;
-            }
-            if let NetCommand::CreateScriptItem {
-                request,
-                parent,
-                name,
-                description,
-                source,
-            } = &cmd
-            {
-                self.demo_create_script(*request, *parent, name, description, source);
-                return;
-            }
-            if let NetCommand::CreateInventoryItem {
-                parent,
-                kind,
-                name,
-                permissions,
-            } = &cmd
-            {
-                let (asset, inventory, subtype) = kind.types();
-                // a landmark's asset is written by the server from where the
-                // agent stands (the demo region has no id: a version 1
-                // landmark, with the global position)
-                let asset_id = match (kind, self.world.agent_global()) {
-                    (aurora_net::inventory::operations::NewItem::Landmark, Some(g)) => {
-                        let id = uuid::Uuid::new_v4();
-                        let text = format!("Landmark version 1\nposition {} {} {}\n", g.x, g.y, g.z);
-                        self.world.landmarks.on_data(id, Some(text.as_bytes()));
-                        id
-                    }
-                    _ => uuid::Uuid::nil(),
-                };
-                let item = aurora_net::inventory::InvItem {
-                    asset_id,
-                    id: uuid::Uuid::new_v4(),
-                    parent: *parent,
-                    name: name.clone(),
-                    asset_type: asset as i32,
-                    inv_type: inventory as i32,
-                    flags: subtype as u32,
-                    owner: self.world.agent_id,
-                    creator: self.world.agent_id,
-                    base_mask: 0x7fffffff,
-                    owner_mask: 0x7fffffff,
-                    next_owner_mask: permissions.map_or(0x7fff_ffff, |p| p.next_owner),
-                    group_mask: permissions.map_or(0, |p| p.group),
-                    everyone_mask: permissions.map_or(0, |p| p.everyone),
-                    ..Default::default()
-                };
-                self.on_app_event(NetEvent::InventoryCreated(item));
-                return;
-            }
-            if let NetCommand::PreviewInventoryItem(it) = &cmd {
-                let library = (it.asset_type == 56).then(|| crate::demo::env::asset_bytes(it.asset_id)).flatten();
-                let bytes = self.demo_documents.get(&it.id).cloned().or(library).unwrap_or_else(|| match it.asset_type {
-                    56 => b"<?llsd/notation?>\n{'type':'sky'}".to_vec(),
-                    57 => aurora_llsd::to_binary(
-                        &aurora_llsd::llsd_map! { "version" => "1.1", "type" => "GLTF 2.0", "data" => "{\"asset\":{\"version\":\"2.0\"},\"materials\":[{}]}" },
-                    ),
-                    7 => crate::world::inventory::demo::note_asset(
-                        std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| matches!(v.as_str(), "note-embedded" | "note-image" | "note-landmark" | "note-copy" | "note-menu-right" | "note-rez")),
-                    ),
-                    _ => aurora_i18n::tr!("app-demo-content", value0 = it.name.to_string()).into_bytes(),
-                });
-                let result = Ok(bytes);
-                self.toolbar_notecard_preview(it.id, it.asset_id, &result);
-                self.inventory_preview(it.id, it.asset_id, result);
-                return;
-            }
-            if let NetCommand::UpdateOutfit { request, change } = &cmd {
-                let result = crate::world::appearance::demo_mutate(&mut self.world.inventory, self.world.agent_id, change);
-                self.on_app_event(NetEvent::OutfitUpdated { request: *request, result });
-                return;
-            }
-            if let NetCommand::SetInventoryFavorite { item, favorite } = &cmd {
-                let result = self
-                    .world
-                    .inventory
-                    .items
-                    .get(item)
-                    .cloned()
-                    .map(|mut it| {
-                        it.favorite = *favorite;
-                        it
-                    })
-                    .ok_or_else(|| aurora_i18n::tr!("common-item-not-found").into());
-                self.on_app_event(NetEvent::InventoryFavoriteUpdated { item: *item, result });
-                return;
-            }
-            if let NetCommand::UpdateOutfitCategory { request, change } = &cmd {
-                let result = crate::world::appearance::demo_category(&mut self.world.inventory, self.world.agent_id, change);
-                self.on_app_event(NetEvent::OutfitUpdated { request: *request, result });
-                return;
-            }
-            // the demo backpack comes back with its prims; other outfit
-            // objects are invisible placeholders
-            if let NetCommand::RezAttachments(items) = &cmd {
-                // the simulator refuses a coalesced object, with its own
-                // English alert (CantAttackMultipleObjOneSpot)
-                let (refused, items): (Vec<_>, Vec<_>) = items.iter().partition(|item| {
-                    self.world
-                        .inventory
-                        .items
-                        .get(&item.item_id)
-                        .is_some_and(crate::world::appearance::coalesced)
-                });
-                for _ in refused {
-                    self.world.apply(NetEvent::Alert {
-                        message: "You can't attach multiple objects to one spot.".into(),
-                    });
-                }
-                self.world.apply(NetEvent::ObjectUpdates {
-                    handle: self.world.main_region.unwrap_or_default(),
-                    objects: items
-                        .into_iter()
-                        .flat_map(|item| crate::demo::worn::rez(item).unwrap_or_else(|| vec![crate::demo::outfit_attachment(item)]))
-                        .collect(),
-                });
-                return;
-            }
-            // DetachAttachmentIntoInv names the item: the simulator kills the
-            // object worn from it, whatever its object id
-            if let NetCommand::DetachAttachments(items) = &cmd {
-                let local_ids = items
-                    .iter()
-                    .filter_map(|id| self.world.worn_attachment(id))
-                    .filter_map(|idx| self.world.objects.get(idx))
-                    .map(|o| o.key.local_id)
-                    .collect();
-                self.world.apply(NetEvent::ObjectsKilled {
-                    handle: self.world.main_region.unwrap_or_default(),
-                    local_ids,
-                });
-                return;
-            }
-            // ObjectDetach of a temporary attachment: there is no item to
-            // keep, the simulator kills the object
-            if let NetCommand::DetachObject { handle, local_id } = &cmd {
-                self.world.apply(NetEvent::ObjectsKilled {
-                    handle: *handle,
-                    local_ids: vec![*local_id],
-                });
-                return;
-            }
-            // the sample offer of the notification center is "already in the
-            // inventory", like a resident's offer on the grid
-            if let NetCommand::FetchItems { items, owner } = &cmd
-                && items.contains(&crate::demo::DEMO_OFFER)
-            {
-                let parent = crate::world::inventory::actions::system(&self.world.inventory, 6).unwrap_or(self.world.inventory.root);
-                self.world.inventory.add_items(vec![crate::demo::offered_item(parent, *owner)]);
-                return;
-            }
-            // the demo's dataserver creates the group and takes its fee from
-            // the balance, or refuses it (name taken, L$ or group limit)
-            if let NetCommand::CreateGroup { name, info } = &cmd {
-                let fee = ui::group_profile::create::fee(&self.world);
-                let can_join = ui::group_profile::create::can_join_groups(&self.world);
-                let balance = self.world.balance.unwrap_or(250);
-                for ev in crate::demo::group::create(name, info, balance, fee, can_join) {
-                    if let Some(e) = self.world.apply(ev) {
-                        self.on_app_event(e);
-                    }
-                }
-                return;
-            }
-            // a new classified is paid when it is published, as the
-            // simulator does on the grid
-            if let Some(price) = crate::demo::classifieds::price_of_new(&cmd)
-                && let Some(balance) = self.world.balance
-            {
-                self.world.apply(NetEvent::Balance(balance - price));
-            }
-            let mut events = match self.demo_fetch.as_ref() {
-                Some(source) => crate::world::inventory::demo::fetch_reply(&cmd, &self.world.inventory, source, &mut self.demo_faults)
-                    .unwrap_or_else(|| crate::demo::demo_reply(&cmd)),
-                None => crate::demo::demo_reply(&cmd),
-            };
-            if matches!(
-                cmd,
-                NetCommand::Call {
-                    method: aurora_net::CallMethod::StartConference { .. },
-                    ..
-                }
-            ) && crate::demo::calls::mode() == Some(crate::demo::calls::Mode::ConferenceFocus)
-            {
-                self.call_demo.delay_conference_start(&mut events, Instant::now());
-            }
-            for mut ev in events {
-                crate::demo::saved_profile_picks(&self.world.profiles, self.world.agent_id, &mut ev);
-                crate::ao::demo::preserve_custom_motions(&self.world, &cmd, &mut ev);
-                if matches!(cmd, NetCommand::ObjectRelease { .. }) {
-                    crate::demo::hud::preserve_touch_transform(&self.world, &mut ev);
-                }
-                if let NetEvent::InventoryContents(contents) | NetEvent::InventoryTreeFetched { result: Ok(contents), .. } = &mut ev {
-                    for c in contents {
-                        // the synthetic listing of its folder keeps the offered item
-                        if let Some(offer) = self.world.inventory.items.get(&crate::demo::DEMO_OFFER)
-                            && offer.parent == c.folder_id
-                            && c.items.iter().all(|it| it.id != offer.id)
-                        {
-                            c.items.push(offer.clone());
-                        }
-                        crate::world::inventory::demo::keep_live_listing(&self.world.inventory, c);
-                    }
-                }
-                if let Some(e) = self.world.apply(ev) {
-                    self.on_app_event(e);
-                }
-            }
-            return;
-        }
-        let mut cmd = cmd;
-        self.world.prepare_inventory_command(&mut cmd);
-        // (nor an item already on its way: one read an item at a time,
-        // claimed only as it is really sent)
-        let attachment = matches!(cmd, NetCommand::FetchAttachmentItems { .. });
-        if let NetCommand::FetchItems { items, .. } | NetCommand::FetchAttachmentItems { items } = &mut cmd {
-            self.world.inventory.claim_item_reads(items, attachment, std::time::Instant::now());
-            if items.is_empty() {
-                return;
-            }
-        }
-        self.net.send(cmd);
     }
 
     fn in_world(&self) -> bool {
@@ -4469,6 +3530,7 @@ impl App {
         self.script_editors.disconnected();
         // the editor sync's server ends with the session
         self.editor_sync.stop();
+        self.mcp = Default::default();
         self.demo_script_sources.clear();
         self.hud_drag = None;
         self.media.clear();
@@ -4700,7 +3762,7 @@ impl App {
             return;
         }
         if let NetEvent::MeshQuoted { request, result } = ev {
-            self.imports.mesh_quoted(request, result);
+            self.mcp.route_mesh_quote(&mut self.imports, request, result);
             return;
         }
         if let NetEvent::AssetUploaded { request, result } = ev {
@@ -8566,7 +7628,7 @@ impl App {
 
     fn pump_network_events(&mut self, t_ev: Instant) {
         let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
-        while let Ok((sent, ev)) = self.net.events.try_recv() {
+        while let Ok((sent, ev)) = self.net.inbound().events.try_recv() {
             // Bind this account's transcript folder before `world.apply_received`
             // opens `chat_log` or runs auto-import: the account on this grid,
             // the grid of its folders (`sync_chat_log` gives the same one to
@@ -8589,10 +7651,7 @@ impl App {
             if folder_reply {
                 let items = self.world.inventory.take_accepted_snapshot_items();
                 if !items.is_empty() {
-                    self.net.send(NetCommand::InventoryItemsKnown {
-                        items,
-                        owner: self.world.agent_id,
-                    });
+                    self.net.inventory_known(items, self.world.agent_id);
                 }
             }
             let now = Instant::now();
@@ -8617,7 +7676,7 @@ impl App {
             self.send(cmd);
         }
         for (friend, rights) in self.world.social.rights_sync.take_waiting() {
-            self.net.send(NetCommand::GrantUserRights { friend, rights });
+            self.net.resume_rights_grant(friend, rights);
         }
         // and the give-backs the server confirmed are written now
         self.world.status.save_confirmed(Instant::now(), true);
@@ -8641,7 +7700,7 @@ impl App {
             self.want_scene_capture = true;
             self.release_bridge();
             self.send_waiting_rights();
-            self.net.send(NetCommand::Logout);
+            self.net.logout();
         }
     }
 
@@ -8680,7 +7739,7 @@ impl App {
         if self.in_world() {
             self.release_bridge();
             self.send_waiting_rights();
-            self.net.send(NetCommand::Logout);
+            self.net.logout();
             std::thread::sleep(Duration::from_millis(300));
         }
         // the last viewer statistics report, posted before the LogoutRequest
@@ -8721,6 +7780,7 @@ impl App {
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
         self.editor_sync.stop();
+        self.mcp = Default::default();
         crate::ui::scripts::backup::flush(Duration::from_secs(2));
         // the conversation log as it is now (LLConversationLog::cache), then
         // the last lines of the conversations reach their files
@@ -10513,7 +9573,7 @@ impl App {
             if !self.world.agent.flying {
                 self.toggle_fly();
             }
-            let mut controls = *self.net.controls.lock();
+            let mut controls = self.net.controls();
             controls.control_flags |= control::FLY;
             self.net.set_controls(controls);
             log::info!(
@@ -11217,6 +10277,7 @@ impl App {
         self.joystick_avatar(&mut i);
         self.game_control_keyboard(&i);
         self.game_control_avatar(&mut i);
+        self.mcp.apply_movement(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
             i = MoveInput::default();
         }
@@ -12072,7 +11133,7 @@ impl App {
             }
         } else if let Some(base) = self.world.viewer_asset_url() {
             for (key, asset) in self.world.landmarks.take_wanted() {
-                self.net.fetcher.request(aurora_net::FetchRequest {
+                self.net.fetcher().request(aurora_net::FetchRequest {
                     key,
                     url: crate::scene::textures::asset_url(&base, "landmark_id", &asset),
                     range: None,
@@ -12351,6 +11412,11 @@ impl App {
         self.world.map.overlays.retain(|h, _| regions.contains_key(h));
     }
 
+    /// The side-by-side glasses mode is on in this session.
+    fn sbs_on(&self) -> bool {
+        self.sbs.active()
+    }
+
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         if self.demo_shirts.is_some()
             && let Some(g) = &mut self.gfx
@@ -12408,7 +11474,9 @@ impl App {
         aurora_render::frame_priority::apply();
         aurora_render::frame_priority::frame_thread_turn();
         self.world.anti_spam.configure(self.settings.anti_spam);
+        // Advance once even when the interface is hidden or a photo skips drawing it.
         self.update_rlva();
+        self.update_mcp();
         if self.demo && self.frame_count == 700 && std::env::var_os("AURORA_DEMO_ANTI_SPAM").is_some() {
             for event in crate::demo::anti_spam::events(self.world.agent_id) {
                 if let Some(event) = self.world.apply(event) {
@@ -12795,7 +11863,7 @@ impl App {
         }
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
-        self.net_profile.events_left(self.net.events.len());
+        self.net_profile.events_left(self.net.inbound().events.len());
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {
             aurora_net::transition::step(|| format!("position of our avatar corrected by {:.2} m", corrections.largest));
@@ -13015,7 +12083,7 @@ impl App {
             let refuse = self.settings.no_neighbour_regions && self.world.agent_inside_main_region();
             if self.neighbours_refused != refuse {
                 self.neighbours_refused = refuse;
-                self.net.send(NetCommand::RefuseNeighbourRegions(refuse));
+                self.net.refuse_neighbours(refuse);
             }
             // FSRestoreOpenIMs, extended to groups: wait for membership and
             // display names now; joining still waits for the mute reply.
@@ -13158,6 +12226,7 @@ impl App {
             return;
         };
         self.options_ui.vr_default_resolution = gfx.renderer.vr_default_resolution();
+        self.sbs_frame(&mut gfx.renderer);
         if let Some(pose) = gfx.renderer.vr_head_pose() {
             if self.vr_reference_generation.is_some_and(|previous| previous != pose.generation) {
                 self.vr_rebase_reference(false);
@@ -13195,7 +12264,8 @@ impl App {
         self.update_blender_live(&mut gfx.renderer);
         self.update_fit_clip();
         let t_up = Instant::now();
-        let (w, h) = gfx.renderer.size();
+        let (window_w, window_h) = gfx.renderer.surface_size();
+        let [w, h] = sbs_mode::eye_size([window_w, window_h], self.sbs.active());
         // a photo drawn at its own size this frame: its proportions, the
         // part of it this frame draws, the height its details are chosen for
         // a 360° snapshot's face this frame: its camera swapped in, the
@@ -13213,7 +12283,8 @@ impl App {
         self.director_pointer(&gfx.window);
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
-        let photo = self.photo_frame(&mut gfx.renderer);
+        let mut photo = self.photo_frame(&mut gfx.renderer);
+        let mcp_view = self.mcp_photo_frame(&mut gfx.renderer, &mut photo);
         let window_aspect = w as f32 / h.max(1) as f32;
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
@@ -13766,7 +12837,8 @@ impl App {
                 focus,
             );
             self.grow_geometry_ahead(&mut gfx.renderer, covered);
-            self.scene.process_results(&mut gfx.renderer, &self.net, results_budget);
+            self.scene
+                .process_results(&mut gfx.renderer, self.net.inbound().results, results_budget);
             self.frame_profile.lap(Lap::Results);
             if self.demo
                 && let Some(mode) = &self.ao_demo
@@ -13927,13 +12999,14 @@ impl App {
                 },
             );
             self.frame_profile.lap(Lap::Complexity);
-            let hud_size = gfx.window.inner_size();
-            self.world.hud_area = self.hud_area([hud_size.width, hud_size.height]);
+            let window_size = gfx.window.inner_size();
+            let hud_size = sbs_mode::eye_size([window_size.width, window_size.height], self.sbs.active());
+            self.world.hud_area = self.hud_area(hud_size);
             self.world.hud_aspect = match (self.snapshots.capturing, self.world.hud_area) {
                 // the HUD laid out for the photo's proportions
                 (Some(spec), _) => spec.width as f32 / spec.height.max(1) as f32,
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
-                (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
+                (None, None) => hud_size[0] as f32 / hud_size[1].max(1) as f32,
             };
             if self.build.hud_selected(&self.world) && !self.huds_shown() {
                 self.build.deselect_all(&self.world);
@@ -13944,7 +13017,7 @@ impl App {
                 .scene
                 .lists
                 .hud_view
-                .map(|view| self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x));
+                .map(|view| self.world.hud_view(hud_size, view.min_x, view.max_x));
             self.update_hud_drag(drag_view);
             if let Some(view) = drag_view {
                 self.keep_scaled_huds_accessible(view);
@@ -13954,14 +13027,13 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = crate::build::geom::Cam::for_world(
+            self.set_build_cams(
                 render_eye,
                 studio_view.map_or(self.camera.target, |v| v.target),
                 view,
                 proj,
                 render_fov,
                 [w as f32, h as f32],
-                self.egui_ctx.pixels_per_point(),
             );
             if self.build.tool == crate::build::Tool::Edit
                 && self.build.hud_selected(&self.world)
@@ -13979,14 +13051,13 @@ impl App {
                 };
             let panned = self.camera.pan_edit(pan, &mut self.world.agent, &self.settings.camera);
             if panned {
-                self.build.cam = crate::build::geom::Cam::for_world(
+                self.set_build_cams(
                     self.camera.position,
                     self.camera.target,
                     self.camera.view(),
                     self.camera.proj(aspect),
                     self.camera.fov_y,
                     [w as f32, h as f32],
-                    self.egui_ctx.pixels_per_point(),
                 );
             }
             let over_ui = self.ui_takes_pointer();
@@ -14113,13 +13184,13 @@ impl App {
             }
             // a turn made on purpose leaves with the controls just handed over
             if std::mem::take(&mut self.force_agent_update) {
-                self.net.send(NetCommand::ForceAgentUpdate);
+                self.net.force_update();
             }
             // every change of the viewing angle goes to the simulator, as
             // LLViewerCamera::setView (the end of a zoom's easing excepted)
             if self.studio_photo_session.is_none() && (self.camera.fov_y - self.sent_fov).abs() > FOV_SEND_EPSILON {
                 self.sent_fov = self.camera.fov_y;
-                self.net.send(NetCommand::SetFov(self.sent_fov));
+                self.net.set_fov(self.sent_fov);
             }
             if camera_changed && (studio_view.is_none() || self.studio_photo_session.is_some()) {
                 view = if gfx.renderer.vr_engaged() {
@@ -14149,15 +13220,25 @@ impl App {
                     cull.planes = [glam::Vec4::W; 6];
                 }
                 self.scene.fov_y = self.camera.fov_y;
-                self.build.cam = crate::build::geom::Cam::for_world(
+                self.set_build_cams(
                     self.camera.position,
                     self.camera.target,
                     view,
                     proj,
                     self.camera.fov_y,
                     [w as f32, h as f32],
-                    self.egui_ctx.pixels_per_point(),
                 );
+            }
+            // Only the offscreen photo sees this pose. Input, build picking
+            // and the agent update above all keep the user's own camera.
+            if let Some(shot) = &mcp_view {
+                render_eye = shot.eye;
+                render_fov = shot.fov;
+                view = shot.view;
+                proj = shot.proj;
+                vp = proj * view;
+                cull = CullView::new(vp, render_eye, lod_height as f32, render_fov).with_texture_camera(shot.forward, aspect, true);
+                self.scene.fov_y = render_fov;
             }
             self.scene.update_beacons(&mut self.world, &self.settings.beacons, &cull);
             if studio_view.is_some() {
@@ -14447,10 +13528,9 @@ impl App {
             // still needs (and while it is paused: the tab is still shown)
             self.build.mesh_physics.apply(&mut self.scene.meshes);
             let huds_shown = self.huds_shown();
-            self.scene
-                .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
-                    gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
-                });
+            self.scene.build_huds(&self.world, hud_size, huds_shown, |id| {
+                gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
+            });
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);
@@ -14492,8 +13572,13 @@ impl App {
                 gfx.renderer.info.shared_mb,
                 gfx.renderer.info.integrated,
             );
-            self.scene
-                .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget * 1024 * 1024, frame_time);
+            self.scene.stream(
+                &mut gfx.renderer,
+                self.net.stream_inputs(),
+                &self.world,
+                texture_budget * 1024 * 1024,
+                frame_time,
+            );
             texture_frame = Some(frame_time);
         }
         self.perf.update_ms = t_up.elapsed().as_secs_f32() * 1000.0;
@@ -14648,7 +13733,7 @@ impl App {
             );
             self.demo_tp_start = None;
             self.world.give_up_arrival();
-            self.net.send(NetCommand::ArrivalGivenUp);
+            self.net.give_up_arrival();
         }
         let tp = self.world.teleporting && self.world.tp_show_progress && matches!(self.screen, Screen::World);
         if tp && !self.was_teleporting {
@@ -14935,10 +14020,10 @@ impl App {
         }
         let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
             let view = crate::scene::lights::LightView {
-                eye: self.camera.position,
-                forward: self.camera.forward(),
+                eye: render_eye,
+                forward: mcp_view.as_ref().map_or_else(|| self.camera.forward(), |shot| shot.forward),
                 // the frame's own view, even when the culling is frozen
-                frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
+                frustum: CullView::new(vp, render_eye, lod_height as f32, render_fov),
                 range: self.settings.draw_distance,
                 dt,
                 projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
@@ -15093,6 +14178,8 @@ impl App {
                 .filter(|_| self.snapshots.capturing.is_none())
                 .filter(|_| self.cursor_pos.0 >= 0.0 && self.cursor_pos.1 >= 0.0)
                 .map(|_| [self.cursor_pos.0 as u32, self.cursor_pos.1 as u32]),
+            // (set with the frame's cursor, below)
+            sbs_pointer: None,
             // softer than a selection: the alpha scales the halo, its dark
             // edge and the tint inside (PART_TINT)
             part_color: {
@@ -15262,15 +14349,6 @@ impl App {
             snow_prints_epoch: self.scene.snow_trails.epoch,
             snow_fallen: self.scene.snow_trails.fallen,
             rain_look: aurora_render::RainLook {
-                // (made at the first frame with the weather on: its three
-                // images were decoded at start and kept in video memory with
-                // the weather off, where nothing of the snow is drawn)
-                snow_detail: if self.weather_now.enabled {
-                    self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0)
-                } else {
-                    0
-                },
-                snow_rough: self.scene.snow_detail.rough().unwrap_or(0),
                 // (made at the first frame with enhanced water on, decoded
                 // on a worker: with it off nothing draws the foam)
                 water_foam: if self.settings.water_effects.enabled {
@@ -15359,8 +14437,24 @@ impl App {
                     .unwrap_or(0),
             ),
         };
+        let ground = crate::weather::GroundWeather::new(
+            self.weather_now.enabled,
+            fp.rain,
+            &fp.rain_look,
+            gfx.renderer.wet_ground(),
+            gfx.renderer.snow_lying(),
+        );
+        // Sand uses the snow shader too. Rain, fog and wind need none of
+        // the three PNGs or their mip chains.
+        if ground.snow_detail {
+            fp.rain_look.snow_detail = self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0);
+            fp.rain_look.snow_rough = self.scene.snow_detail.rough().unwrap_or(0);
+        }
         // the Director's fades and titles, drawn into the picture
         fp.rlva_overlays.extend(self.director_finish_overlays((w, h)));
+        self.sbs_tag_shift = self
+            .sbs_params()
+            .map(|params| sbs_mode::LeftEyeShift::new(fp.view, fp.proj, fp.near, params, w));
         if let Some(view) = studio_view {
             self.studio_render(&mut gfx.renderer, &mut fp, view);
         } else {
@@ -15417,6 +14511,9 @@ impl App {
         ui::fonts::preview::release_unused(&self.egui_ctx);
         let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
         let mut raw = gfx.egui_state.take_egui_input(&gfx.window);
+        if self.sbs.active() {
+            sbs_mode::narrow_input(&mut raw, [window_w, window_h]);
+        }
         if let Some(release) = tearoff_release {
             // End the old press before processing any new pointer input.
             raw.events.splice(..0, [release, egui::Event::PointerGone]);
@@ -16114,6 +15211,13 @@ impl App {
                 self.plate_hover,
             );
         }
+        // the glasses would show the system cursor in one eye only: it stays
+        // hidden, and the eyes draw the pointer into both pictures
+        if self.sbs.active() {
+            fp.sbs_pointer = self.sbs_pointer(&ctx, &full.platform_output);
+            full.platform_output.cursor_icon = egui::CursorIcon::None;
+            full.platform_output.cursor_image = None;
+        }
         // a picture is sent from `cursor_shown`, once: egui-winit would send
         // it again at every frame (cursors.rs)
         let picture = full
@@ -16142,12 +15246,16 @@ impl App {
         let mut textures = self.outside.take_textures();
         textures.append(std::mem::take(&mut full.textures_delta));
         let textures_changed = !textures.set.is_empty();
-        if gpu_recovery::shadow_kept() {
+        if gpu_recovery::shadow_kept() || self.sbs_on() {
             self.egui_shadow.note(&textures);
         }
+        if gfx.renderer.take_sbs_ui_replay() {
+            self.egui_replay = true;
+        }
         if std::mem::take(&mut self.egui_replay) {
-            log::info!("GPU recovery: egui's textures sent again ({} KB)", self.egui_shadow.bytes() >> 10);
+            log::info!("egui's textures sent again ({} KB)", self.egui_shadow.bytes() >> 10);
             textures = self.egui_shadow.replay(textures);
+            gfx.renderer.mark_ui_full_set();
         }
         self.studio_fade(&ctx, &mut full.shapes);
         let egui_frame = self
@@ -16269,6 +15377,9 @@ impl App {
         }
         if std::mem::take(&mut self.vr_toggle) {
             let engaged = gfx.renderer.vr_engaged();
+            if !engaged {
+                self.sbs_leave_for_vr(&mut gfx.renderer);
+            }
             // the headset anchors on the view of the frame VR starts in: from
             // the avatar's eyes by default (mouselook, its head hidden),
             // which first has to be drawn; the desktop camera's place
@@ -16392,18 +15503,10 @@ impl App {
         // capture is waited for, its pixels are read in the tail below.
         // (nothing of the scene while the 3D drawing is paused behind,
         // texture_budget::Background, busy_pause.rs)
-        // rain prototype: while it rains, and while the ground dries after
-        // (the renderer's wetness memory: about 8 minutes), the terrain
-        // heights and the G-buffer stay
-        // (rain or snow: snow lies and melts for longer, about 15 minutes)
-        if self.weather_now.fall() > 0.0 {
-            self.rain_last = Some(Instant::now());
-        }
-        let raining = self.rain_last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1500));
         // (the terrain under the weather: not while the 3D drawing is paused,
         // which draws none of it, `FrameParams::scene_paused`)
         if !fp.scene_paused {
-            self.scene.update_rain_ground(&self.world, fp.camera_pos, raining);
+            self.scene.update_rain_ground(&self.world, fp.camera_pos, ground.surfaces);
             self.scene
                 .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
         }
@@ -16420,7 +15523,7 @@ impl App {
         // and rain there would compile a pipeline set the closing renderer
         // has to wait for)
         if !self.exit_prompt.quitting() {
-            gfx.renderer.set_rain_surfaces(raining);
+            gfx.renderer.set_rain_surfaces(ground.surfaces);
         }
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
@@ -16441,6 +15544,7 @@ impl App {
         self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);
+        self.mcp_photo_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
         self.last_render = stats;
         self.busy_pause_frame(gfx.renderer.vr_engaged());
@@ -17255,7 +16359,7 @@ impl App {
         self.perf
             .frame(paced.as_secs_f32().min(0.1) * 1000.0, net, &self.last_render, &self.scene.stats);
         self.frame_profile.lap(Lap::Tail);
-        self.end_profile_frame(w, h);
+        self.end_profile_frame(window_w, window_h);
         // before the deep profile, which takes the frame's upload bytes
         self.crash_frame();
         self.end_deep_profile(&gfx.renderer);
@@ -18722,7 +17826,7 @@ impl App {
         self.frame_profile.settings(|| {
             format!(
                 "{width}x{height} vsync={} present={present} screen_hz={screen_hz:.0} fps_cap={} draw_distance={:.0} lod_factor={:.2} \
-                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} {:?}",
+                 max_avatars={} shadows={} shadow_quality={} probes={} mirrors={} pbr_enabled={} weather_enabled={} precipitation={} weather_surfaces={} {:?}",
                 s.vsync,
                 if s.fps_cap { s.fps_limit } else { 0 },
                 s.draw_distance,
@@ -18733,6 +17837,15 @@ impl App {
                 s.reflection_probes,
                 s.mirrors,
                 s.pbr_enabled,
+                self.weather_now.enabled,
+                self.weather_now.precipitation_on,
+                // Saved settings alone never include the weather's G-buffer
+                // request. A pending pipeline has no applied settings yet.
+                match self.last_render.settings {
+                    Some(settings) if settings.rain_surfaces => "on",
+                    Some(_) => "off",
+                    None => "pending",
+                },
                 s.render_settings(),
             )
         });
@@ -19306,7 +18419,7 @@ impl App {
                 self.want_scene_capture = true;
                 self.release_bridge();
                 self.send_waiting_rights();
-                self.net.send(NetCommand::Logout);
+                self.net.logout();
                 self.world.system_message(aurora_i18n::tr!("app-logging-out"));
             }
             BarAction::Quit => {
@@ -19514,6 +18627,7 @@ impl App {
             }
             BarAction::ToggleImmersive => self.toggle_immersive(),
             BarAction::ToggleGamingMode => self.toggle_gaming_mode(),
+            BarAction::ToggleSbs => self.toggle_sbs(),
             BarAction::ImmersiveHuds(visible) => self.set_immersive_huds(visible),
             BarAction::HoverTips(menu) => {
                 let tips = &mut self.settings.hover_tips;
@@ -20947,6 +20061,7 @@ impl App {
                 .collect();
         }
         self.options_ui.rlva_restrictions = self.world.rlva.restrictions();
+        self.options_ui.mcp_listening = self.mcp.listening();
         self.options_ui.rlva_waits = self.rlva_switch.waiting(self.settings.rlva_enabled, self.rlva_can_enable());
         crate::world::rlva::modifiers::hide_texture_ids(&mut self.options_ui.rlva_restrictions, || {
             crate::world::inventory::asset_ids::AssetIds::per_frame(&self.world)
@@ -20961,6 +20076,7 @@ impl App {
         self.options_ui.joystick = self.joystick.snapshot.clone();
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
+        self.options_ui.sbs_wanted = self.sbs.wanted();
         let before_camera = self.settings.camera.clone();
         let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
@@ -20973,6 +20089,9 @@ impl App {
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before_camera);
         if res.toggle_flycam {
             self.toggle_flycam_from_input(false);
+        }
+        if res.toggle_sbs {
+            self.toggle_sbs();
         }
         // the panels hold the time of day shown and write it back to the
         // settings later in the frame: a choice made here (or by a reset)
@@ -21022,7 +20141,7 @@ impl App {
             self.world.parcel_env.saves.clear();
         }
         self.world.anti_spam.configure(self.settings.anti_spam);
-        self.update_rlva();
+        self.rlva_sync_settings();
         if let Some(change) = res.account
             && let Some(cmd) = self.world.change_user_info(change)
         {
@@ -21060,7 +20179,7 @@ impl App {
         }
         if res.clear_cache {
             self.disk_cache.clear();
-            self.net.send(NetCommand::ClearObjectCache);
+            self.net.clear_object_cache();
         }
         #[cfg(any(windows, target_os = "linux"))]
         if res.restart_for_dlss {
@@ -21229,6 +20348,7 @@ impl App {
         ui.ctx().data_mut(|data| {
             data.insert_temp(ui::bars::fly_locked_id(), fly_locked);
             data.insert_temp(ui::bars::rlva_env_locked_id(), env_locked);
+            data.insert_temp(ui::bars::rlva_windows_id(), rlva::closed_windows(&self.world.rlva));
         });
         self.world.refresh_rlva_privacy();
         self.notif_ui.privacy = self.world.rlva_privacy.clone();
@@ -21990,6 +21110,7 @@ impl App {
                         water_walk: self.toolbar_ui.water_walk_active,
                         chat_bar: self.chat_ui.bar_shown(),
                         gaming_mode: self.gaming_mode.on,
+                        sbs_3d: self.sbs.wanted(),
                         photo_roll_empty: self.snapshots.reel.reel.is_empty(),
                     },
                     double_click: self.double_click_action(),
@@ -22435,10 +21556,6 @@ impl App {
                 // what the bars leave: where the windows are laid out and
                 // snapped this frame (above the dock with the islands)
                 let mut area = ui::layout::bars_room(ui.available_rect_before_wrap(), bottom_top, classic_bars);
-                // the favourites' row under the islands keeps the windows under it
-                if let Some(row) = ui::bars::islands::favorites_row_bottom(ui.ctx()) {
-                    area.min.y = area.min.y.max(row + ui::bars::islands::MARGIN);
-                }
                 // the left and right toolbars, and the windows beside them
                 let sides = self.interface.sides(
                     &ui::interface::Frame {
@@ -22496,6 +21613,10 @@ impl App {
                     if classic_bars {
                         area.min.y = area.min.y.max(ui.available_rect_before_wrap().top());
                     }
+                }
+                // The top row keeps both side bars and windows below it.
+                if let Some(row) = ui::bars::islands::favorites_row_bottom(ui.ctx()) {
+                    area.min.y = area.min.y.max(row + ui::bars::islands::MARGIN);
                 }
                 tb = crate::frame_profile::step("bars_top", tb);
                 let mut shown_sides = if self.toolbar_ui.open { [true, true] } else { sides };
@@ -22570,9 +21691,6 @@ impl App {
                         chat = out;
                     }
                     chat_width_set |= resized;
-                    if let Some(bottom) = ui::bars::islands::favorites_row_bottom(ui.ctx()) {
-                        area.min.y = area.top().max(bottom + ui::bars::islands::MARGIN);
-                    }
                 }
                 tb = crate::frame_profile::step("bars_chat", tb);
                 // the floating blocks, the quick import bar's included
@@ -24599,6 +23717,7 @@ impl App {
                 self.toolbar_ui.photo_roll_empty = self.snapshots.reel.reel.is_empty();
                 self.toolbar_ui.photo_roll_active = self.snapshots.reel.quick.is_open();
                 self.toolbar_ui.gaming_mode_active = self.gaming_mode.on;
+                self.toolbar_ui.sbs_active = self.sbs.wanted();
                 self.toolbar_ui.shown = ui::toolbar::Shown {
                     profile: self.profile_ui.mine_shown(self.world.agent_id),
                     build: self.build.lit(None),
@@ -29010,6 +28129,8 @@ impl ApplicationHandler for App {
             outside::Went::Outside => return,
             outside::Went::On => true,
         };
+        // the right eye's half of the window points where the left's does
+        let event = self.sbs_cursor_event(event, from_outside);
         // before the windows and the world: both see the same button
         let event = self.read_command_click(event);
         self.typing_pointer.window_event(&event);
@@ -29244,10 +28365,11 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(s) => {
                 ui::menu::window_geometry_changed(&self.egui_ctx);
                 if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
-                    g.renderer.apply_settings(crate::snapshot::light::render_settings(
+                    g.renderer.apply_settings(sbs_mode::render_settings(
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.sbs,
                     ));
                 }
                 g.renderer.resize(s.width, s.height);
@@ -29259,10 +28381,11 @@ impl ApplicationHandler for App {
                 // the automatic world resolution before the Resized event that
                 // winit sends next.
                 if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
-                    g.renderer.apply_settings(crate::snapshot::light::render_settings(
+                    g.renderer.apply_settings(sbs_mode::render_settings(
                         &self.settings,
                         &self.snapshots.ui.light,
                         self.panels.snapshot,
+                        self.sbs,
                     ));
                 }
             }
@@ -29372,6 +28495,12 @@ impl ApplicationHandler for App {
                     let pressed = ke.state == ElementState::Pressed;
                     let mods = self.key_mods(ke);
                     let altgr_text = self.altgr_text_input(ke);
+                    // Like Firestorm's toggle_run, Ctrl+R changes speed without
+                    // interrupting a walk. Do not let a repeating W turn into
+                    // Close Window (or S into Resync) when Ctrl goes down.
+                    if pressed && self.settings.keybinds.direction_repeat(&self.down, code, mods, ke.repeat) {
+                        return;
+                    }
                     // The spinning cat watches for its code (crate::oiia):
                     // the keys go on to do what they do.
                     if pressed && !ke.repeat {

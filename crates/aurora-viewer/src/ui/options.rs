@@ -114,6 +114,7 @@ pub enum Page {
     Privacy,
     Protections,
     Rlva,
+    Mcp,
     Layout,
     Appearance,
     Accessibility,
@@ -130,7 +131,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 25] = [
+    pub const ALL: [Page; 26] = [
         Page::Aurora,
         Page::Graphics,
         Page::Camera,
@@ -143,6 +144,7 @@ impl Page {
         Page::Privacy,
         Page::Protections,
         Page::Rlva,
+        Page::Mcp,
         Page::Layout,
         Page::Appearance,
         Page::Accessibility,
@@ -173,6 +175,7 @@ impl Page {
             Page::Privacy => "privacy",
             Page::Protections => "protections",
             Page::Rlva => "rlva",
+            Page::Mcp => "mcp",
             Page::Layout => "layout",
             Page::Appearance => "appearance",
             Page::Accessibility => "accessibility",
@@ -203,6 +206,7 @@ impl Page {
             Page::Privacy => aurora_i18n::tr!("ui-options-privacy"),
             Page::Protections => aurora_i18n::tr!("ui-options-protections"),
             Page::Rlva => aurora_i18n::tr!("ui-options-rlva"),
+            Page::Mcp => aurora_i18n::tr!("mcp-title"),
             Page::Layout => aurora_i18n::tr!("ui-options-layout"),
             Page::Appearance => aurora_i18n::tr!("ui-options-page-appearance"),
             Page::Accessibility => aurora_i18n::tr!("ui-options-accessibility"),
@@ -234,6 +238,7 @@ impl Page {
             Page::Privacy => aurora_i18n::tr!("ui-options-about-privacy"),
             Page::Protections => aurora_i18n::tr!("ui-options-about-protections"),
             Page::Rlva => aurora_i18n::tr!("ui-options-about-rlva"),
+            Page::Mcp => aurora_i18n::tr!("mcp-about"),
             Page::Layout => aurora_i18n::tr!("ui-options-about-layout"),
             Page::Appearance => aurora_i18n::tr!("ui-options-about-appearance"),
             Page::Accessibility => aurora_i18n::tr!("ui-options-about-accessibility"),
@@ -265,6 +270,7 @@ impl Page {
             Page::Privacy => "lock-filled",
             Page::Protections => "shield-filled",
             Page::Rlva => "lock-square-rounded-filled",
+            Page::Mcp => "square-rounded-chevron-right-filled",
             Page::Layout => "layout-filled",
             Page::Appearance => "palette-filled",
             Page::Accessibility => "accessible-filled",
@@ -488,6 +494,7 @@ pub struct OptionsUi {
     /// RLVa's switch differs from what runs and waits for the next start
     /// (world/rlva/switch.rs): its row says so.
     pub rlva_waits: bool,
+    pub mcp_listening: Option<u16>,
     pub rlva_camera_preset_locked: bool,
     pub rlva_camera_fov_locked: bool,
     /// RLVa `@sendim`: the Do Not Disturb response is an IM, its field greyed.
@@ -506,6 +513,9 @@ pub struct OptionsUi {
     /// Auto calibrate under way (sampled by the app).
     pub game_control_calibration: Option<pages::game_controls::Calibration>,
     pub vr_default_resolution: Option<[u32; 2]>,
+    /// The side-by-side glasses mode is on in this session, or waiting for
+    /// VR View to stop (set by the app): its switch shows it.
+    pub sbs_wanted: bool,
     pub flycam_active: bool,
     pub anti_spam_blocks: Vec<(crate::world::anti_spam::Queue, uuid::Uuid, String)>,
     pub anti_spam_version: u64,
@@ -969,6 +979,8 @@ pub struct OptionsResult {
     pub restart_for_dlss: bool,
     pub setting_unavailable: bool,
     pub toggle_flycam: bool,
+    /// The side-by-side glasses mode's switch was pressed.
+    pub toggle_sbs: bool,
     pub reset_anti_spam: bool,
     pub unblock_anti_spam: Option<(crate::world::anti_spam::Queue, uuid::Uuid)>,
     /// The environment saved for this parcel (region UUID, local id) is

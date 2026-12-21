@@ -111,6 +111,7 @@ impl Rlva {
             // they were stored, so two objects redirecting to one channel
             // hear the line twice.
             let channels: Vec<i32> = self
+                .view()
                 .issued_order
                 .iter()
                 .filter(|(_, r)| r.behaviour == redirect)
@@ -179,7 +180,7 @@ impl Rlva {
     }
 
     fn has_options(&self, name: &str) -> bool {
-        self.enabled && self.rules.values().any(|rs| rs.iter().any(|r| r.behaviour == name))
+        self.enabled && self.view().rules.values().any(|rs| rs.iter().any(|r| r.behaviour == name))
     }
 }
 
@@ -254,6 +255,162 @@ fn filtered_chat(text: &str, filter_emote: bool, allow_long_emote: bool, allow_o
 }
 
 impl crate::world::World {
+    /// Aurora option. Keep the real object identity and select candidates
+    /// on receipt. A later arrival cannot claim an earlier line.
+    pub(crate) fn relay_speaker(&self, line: &crate::world::ChatLine) -> Option<crate::world::Speaker> {
+        use crate::world::{ChatKind, Origin, Speaker};
+        // Attachments can relay speech privately via llOwnerSay or
+        // llRegionSayTo (CHAT_TYPE_DIRECT). Match the resident near us,
+        // independently of where the sending object is or who owns it.
+        let ChatKind::Object(volume) = line.kind else { return None };
+        if !matches!(
+            volume,
+            ChatType::Whisper | ChatType::Normal | ChatType::Shout | ChatType::OwnerSay | ChatType::Other(9)
+        ) {
+            return None;
+        }
+        let from = line.from.trim();
+        if !self.relay_links_enabled() || from.is_empty() || line.source.is_nil() || line.blocked || line.origin != Origin::Live {
+            return None;
+        }
+
+        // Audible local speech can precede avatar/object updates, especially
+        // on arrival or above the coarse altitude ceiling. Only a fresh,
+        // visible resident line is evidence, never another object's link.
+        let previous = self.chat.back().filter(|prev| {
+            matches!(prev.kind, ChatKind::Local(ChatType::Normal | ChatType::Whisper))
+                && prev.origin == Origin::Live
+                && prev.speaker == Speaker::Named
+                && !prev.blocked
+                && !prev.beyond_range
+                && !prev.source.is_nil()
+                && line
+                    .time
+                    .duration_since(prev.time)
+                    .is_ok_and(|age| age <= std::time::Duration::from_secs(5))
+        });
+        let candidate = previous.map(|prev| prev.source);
+        let mut matches = self.relay_matches(line, candidate);
+        if let Some(id) = matches.next() {
+            return matches.next().is_none().then_some(Speaker::Relayed(id));
+        }
+        let id = candidate?;
+        self.social
+            .avatar_names
+            .raw(&id)
+            .is_none_or(|name| name.temporary)
+            .then_some(Speaker::AwaitingRelayName(id))
+    }
+
+    fn relay_matches<'a>(&'a self, line: &'a crate::world::ChatLine, candidate: Option<Uuid>) -> impl Iterator<Item = Uuid> + 'a {
+        use crate::world::{ChatKind, radar};
+        let from = line.from.trim();
+        let ranges = radar::chat_ranges();
+        let range = if line.kind == ChatKind::Object(ChatType::Shout) {
+            ranges.shout
+        } else {
+            ranges.say
+        };
+        let nearby = radar::sightings(self).into_iter().filter_map(move |s| {
+            (Some(s.id) != candidate && s.altitude_known && s.position.distance_squared(self.agent.position) <= range * range)
+                .then_some(s.id)
+        });
+        let names = &self.social.avatar_names;
+        std::iter::once(self.agent_id)
+            .chain(candidate.filter(|id| *id != self.agent_id))
+            .chain(nearby)
+            .filter(move |id| {
+                if id.is_nil() {
+                    return false;
+                }
+                if let Some(name) = names.raw(id) {
+                    name.display_name.eq_ignore_ascii_case(from)
+                        || name.username.eq_ignore_ascii_case(from)
+                        || name.has_user_name(from)
+                        || (from.ends_with(')') && name.complete(&names.options).eq_ignore_ascii_case(from))
+                } else {
+                    // Never queue network lookups because an object spoke.
+                    self.social.names.get(id).is_some_and(|name| name.eq_ignore_ascii_case(from))
+                        || self.scene_name(id).is_some_and(|name| name.eq_ignore_ascii_case(from))
+                }
+            })
+    }
+
+    /// Finish a pending match once, on the normal display-name response.
+    /// No extra lookups, no matching against history or later renames.
+    pub(crate) fn resolve_relay_names(&mut self, names: &[aurora_net::AvatarNameData]) {
+        use crate::world::Speaker;
+        let now = std::time::SystemTime::now();
+        for index in (self.chat.len().saturating_sub(64)..self.chat.len()).rev() {
+            let line = &self.chat[index];
+            let Speaker::AwaitingRelayName(id) = line.speaker else { continue };
+            if !names.iter().any(|name| name.id == id) {
+                continue;
+            }
+            let matched = self.relay_links_enabled()
+                && now
+                    .duration_since(line.time)
+                    .is_ok_and(|age| age <= std::time::Duration::from_secs(30))
+                && self.relay_matches(line, Some(id)).eq([id]);
+            self.chat[index].speaker = if matched { Speaker::Relayed(id) } else { Speaker::Named };
+            if matched {
+                self.chat_clock.edited();
+            }
+        }
+    }
+
+    fn relay_links_enabled(&self) -> bool {
+        // Follow nearby chat name completion (ui::chat::suggest::nearby).
+        // @shownearby hides the people list. @shownames hides chat identities.
+        self.rlva.preferences.link_relayed_chat && self.rlva.enabled() && !self.rlva.has("shownames")
+    }
+
+    /// Recheck privacy at display time too. The match is never a sender
+    /// identity for muting, reporting, logging or RLVa filtering.
+    pub(crate) fn relayed_resident(&self, line: &crate::world::ChatLine) -> Option<Uuid> {
+        match line.speaker {
+            crate::world::Speaker::Relayed(id) if self.relay_links_enabled() => Some(id),
+            _ => None,
+        }
+    }
+
+    /// A nearby resident followed by a different owner's object repeating
+    /// the line. Both enter through the ordinary receive path.
+    pub(crate) fn rlva_demo_relay(&mut self) {
+        let Some(region) = self.main_region else { return };
+        let resident = Uuid::from_u128(0x726c76616563686f);
+        let object = Uuid::from_u128(0x726c766172656c79);
+        let position = self.agent.position + glam::Vec3::X;
+        self.coarse.entry(region).or_default().push((resident, position));
+        self.social.avatar_names.on_display_names(
+            &[aurora_net::AvatarNameData {
+                id: resident,
+                username: "echo.example".into(),
+                display_name: "Echo".into(),
+                legacy_first: "Echo".into(),
+                legacy_last: "Example".into(),
+                ..Default::default()
+            }],
+            &[],
+            None,
+        );
+        for (source_id, source_type, chat_type) in [
+            (resident, ChatSourceType::Agent, ChatType::Normal),
+            (object, ChatSourceType::Object, ChatType::OwnerSay),
+        ] {
+            self.apply(aurora_net::NetEvent::Chat(ChatMessage {
+                source_id,
+                from_name: "Echo".into(),
+                owner_id: self.agent_id,
+                source_type,
+                chat_type,
+                region: Some(region),
+                position,
+                message: aurora_i18n::tr!("demo-bubbles-local-1").into(),
+            }));
+        }
+    }
+
     pub(crate) fn rlva_demo_chat(&mut self) {
         let source = Uuid::from_u128(0x726c766163686174);
         for (source_type, chat_type, text) in [
@@ -309,6 +466,139 @@ mod tests {
         command.chat_type = ChatType::OwnerSay;
         r.receive(&command);
         r
+    }
+
+    #[test]
+    fn relayed_chat_accepts_only_fresh_local_speech_without_radar() {
+        use crate::world::{Origin, Speaker, World};
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.main_region = Some(crate::demo::HANDLE);
+        world.agent.position = glam::Vec3::splat(30.0);
+        world.rlva_configure(true);
+        world.rlva.preferences.link_relayed_chat = true;
+        world.rlva_demo_relay();
+        let mut relay = world.chat.pop_back().unwrap();
+        let previous = world.chat.back().unwrap().clone();
+        world.coarse.clear();
+        relay.speaker = Speaker::Named;
+        assert_eq!(world.relay_speaker(&relay), Some(Speaker::Relayed(previous.source)));
+        for change in 0..5 {
+            let mut line = previous.clone();
+            match change {
+                0 => line.origin = Origin::Log,
+                1 => line.speaker = Speaker::Hidden,
+                2 => line.blocked = true,
+                3 => line.beyond_range = true,
+                _ => line.time -= std::time::Duration::from_secs(6),
+            }
+            *world.chat.back_mut().unwrap() = line;
+            assert_eq!(world.relay_speaker(&relay), None);
+        }
+    }
+
+    #[test]
+    fn relayed_chat_matches_a_unique_nearby_name_only_at_arrival() {
+        use crate::world::{ChatKind, Origin, World};
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.main_region = Some(crate::demo::HANDLE);
+        world.agent.position = glam::Vec3::splat(30.0);
+        world.rlva_configure(true);
+        world.rlva_demo_relay();
+        let mut line = world.chat.back().unwrap().clone();
+        let resident = world.chat.iter().rev().nth(1).unwrap().source;
+        assert_eq!(line.kind, ChatKind::Object(ChatType::OwnerSay));
+        assert_ne!(world.chat_object(&line).unwrap().owner, resident);
+        assert_eq!(world.relay_speaker(&line), None);
+        world.rlva.preferences.link_relayed_chat = true;
+        assert_eq!(world.relayed_resident(&line), None, "no retroactive links");
+        for name in ["Echo", "echo.example", "Echo Example"] {
+            line.from = name.into();
+            assert_eq!(world.relay_speaker(&line), Some(crate::world::Speaker::Relayed(resident)));
+        }
+        line.from = "Echo's relay".into();
+        assert_eq!(world.relay_speaker(&line), None);
+        line.from = "Echo".into();
+        for kind in [
+            ChatKind::ObjectIm,
+            ChatKind::Object(ChatType::Debug),
+            ChatKind::Object(ChatType::Region),
+        ] {
+            line.kind = kind;
+            assert_eq!(world.relay_speaker(&line), None);
+        }
+        line.kind = ChatKind::Object(ChatType::Normal);
+        line.origin = Origin::Log;
+        assert_eq!(world.relay_speaker(&line), None);
+        line.origin = Origin::Live;
+        let mut relay = chat("Relayed speech");
+        relay.source_type = ChatSourceType::Object;
+        relay.source_id = line.source;
+        relay.owner_id = world.agent_id;
+        relay.from_name = line.from.clone();
+        for volume in [
+            ChatType::Normal,
+            ChatType::Whisper,
+            ChatType::Shout,
+            ChatType::Other(9),
+            ChatType::OwnerSay,
+        ] {
+            relay.chat_type = volume;
+            world.apply(aurora_net::NetEvent::Chat(relay.clone()));
+            let received = world.chat.back().unwrap();
+            assert_eq!(received.kind, ChatKind::Object(volume));
+            assert_eq!(received.source, line.source);
+            assert_eq!(world.relayed_resident(received), Some(resident));
+        }
+        let matched = world.chat.back().unwrap().clone();
+        world.rlva.preferences.debug_commands = true;
+        relay.message = "@fly=n".into();
+        world.apply(aurora_net::NetEvent::Chat(relay));
+        let diagnostic = world.chat.back().unwrap();
+        assert!(diagnostic.text.contains("@fly=n"));
+        assert_eq!(world.relayed_resident(diagnostic), None);
+        let other = Uuid::from_u128(77);
+        world.social.avatar_names.on_legacy(other, "Echo", "Resident");
+        let region = crate::demo::HANDLE;
+        world
+            .coarse
+            .entry(region)
+            .or_default()
+            .push((other, world.agent.position + glam::Vec3::X * 200.0));
+        assert_eq!(world.relay_speaker(&line), Some(crate::world::Speaker::Relayed(resident)));
+        world.coarse.get_mut(&region).unwrap().last_mut().unwrap().1 = world.agent.position;
+        assert_eq!(world.relay_speaker(&line), None, "ambiguous display and account names");
+        assert_eq!(world.relayed_resident(&matched), Some(resident));
+        world.coarse.get_mut(&region).unwrap().pop();
+        world.rlva = restricted("@shownearby=n");
+        world.rlva.preferences.link_relayed_chat = true;
+        assert!(world.rlva.has("shownearby"));
+        assert_eq!(world.relayed_resident(&matched), Some(resident));
+        let mut private = chat("Relayed speech with the nearby list hidden");
+        private.source_type = ChatSourceType::Object;
+        private.source_id = line.source;
+        private.owner_id = world.agent_id;
+        private.from_name = line.from.clone();
+        private.chat_type = ChatType::OwnerSay;
+        world.apply(aurora_net::NetEvent::Chat(private));
+        let received = world.chat.back().unwrap().clone();
+        assert_eq!(received.source, line.source);
+        assert_eq!(world.relayed_resident(&received), Some(resident));
+
+        world.rlva = restricted("@shownames=n");
+        world.rlva.preferences.link_relayed_chat = true;
+        assert!(world.rlva.has("shownames"));
+        assert_eq!(world.relay_speaker(&line), None);
+        assert_eq!(world.relayed_resident(&received), None);
+        assert_eq!(world.relayed_resident(&matched), None);
+        world.rlva = restricted("@clear");
+        world.rlva.preferences.link_relayed_chat = true;
+        assert_eq!(world.relayed_resident(&matched), Some(resident));
+        world.coarse.clear();
+        assert_eq!(world.relay_speaker(&line), None, "a cached name alone is insufficient");
+        world.rlva.configure(false);
+        assert_eq!(world.relayed_resident(&matched), None);
     }
 
     #[test]

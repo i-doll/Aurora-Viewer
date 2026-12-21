@@ -596,12 +596,17 @@ fn camera_and_vr_page_resets_are_independent() {
     s.camera.vr.resolution = Some([2560, 2560]);
     s.camera.vr.gamma = 1.5;
     s.camera.vr.vibrancy = 0.7;
+    s.camera.sbs.enabled = true;
+    s.camera.sbs.separation_mm = 70.0;
+    s.camera.sbs.convergence_m = 5.0;
     s.camera.smoothing = 8.0;
     reset_page_settings(Page::Camera, &mut s);
     assert!(s.camera.vr.mouse_look);
     assert_eq!(s.camera.vr.resolution, Some([2560, 2560]));
     assert_eq!(s.camera.vr.gamma, 1.5);
     assert_eq!(s.camera.vr.vibrancy, 0.7);
+    assert!(s.camera.sbs.enabled);
+    assert_eq!((s.camera.sbs.separation_mm, s.camera.sbs.convergence_m), (70.0, 5.0));
     assert_eq!(s.camera.smoothing, Settings::default().camera.smoothing);
     s.camera.smoothing = 8.0;
     reset_page_settings(Page::Vr, &mut s);
@@ -609,6 +614,7 @@ fn camera_and_vr_page_resets_are_independent() {
     assert_eq!(s.camera.vr.resolution, None);
     assert_eq!(s.camera.vr.gamma, 1.0);
     assert_eq!(s.camera.vr.vibrancy, 1.0);
+    assert_eq!(s.camera.sbs, Settings::default().camera.sbs);
     assert_eq!(s.camera.smoothing, 8.0);
 }
 
@@ -3816,4 +3822,21 @@ fn a_close_outside_while_the_interface_is_hidden_saves_once() {
     assert!(!panel);
     assert!(!watch.closed(&ctx, panel, true), "saved already");
     assert!(!watch.closed(&ctx, panel, false));
+}
+
+#[test]
+fn mcp_is_an_independent_opt_in() {
+    let mut s = Settings::default();
+    assert!(!s.mcp.purge_enabled && !s.mcp.enabled && !s.mcp.money_enabled && !s.mcp.upload_enabled && !s.mcp.bridge_chat);
+    assert_eq!(s.mcp.port, 33777);
+    s.mcp.enabled = true;
+    s.mcp.purge_enabled = true;
+    s.mcp.money_enabled = true;
+    s.mcp.money_max_amount = 5;
+    s.mcp.port = 33999;
+    s.rlva_enabled = true;
+    assert!(counts(&mut s, "MCP").hits(Page::Mcp) > 0);
+    reset_page_settings(Page::Mcp, &mut s);
+    assert_eq!(s.mcp, crate::settings::McpSettings::default());
+    assert!(s.rlva_enabled);
 }

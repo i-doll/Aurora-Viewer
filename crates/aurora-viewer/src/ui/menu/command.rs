@@ -36,11 +36,18 @@ impl<K: AsRef<str>> Named<'_, K> {
         toolbar_command_keys(id: &'static str, keys: &str);
         toolbar_command_keys_if(id: &'static str, label: &str, enabled: bool, keys: &str);
         toolbar_command_check(id: &'static str, checked: bool);
+        toolbar_command_check_if(id: &'static str, checked: bool, enabled: bool);
         toolbar_command_tip(id: &'static str, enabled: bool, tip: &str);
     }
 
     pub fn submenu(self, icon: &str, label: &str, enabled: bool, body: impl FnOnce(&mut Ui)) {
         let Self { ui, palette, key } = self;
         identified(ui, key, |ui| super::submenu(ui, palette, icon, label, enabled, body));
+    }
+
+    /// Group existing siblings without changing their persistent command IDs.
+    pub fn group(self, icon: &str, label: &str, body: impl FnOnce(&mut Ui)) {
+        let Self { ui, palette, key } = self;
+        crate::ui::toolbar::commands::with_key(ui, key.as_ref(), true, |ui| super::submenu(ui, palette, icon, label, true, body));
     }
 }

@@ -44,9 +44,8 @@ fn contact_visuals_chat_colours_are_independent_and_reset_to_original() {
             false,
             look,
         )
-        .job
     };
-    let baseline = job(&world, &line, JobLook::Pill(&family));
+    let baseline = job(&world, &line, JobLook::Pill(&family)).job;
     let sets = &mut world.contact_sets;
     sets.add_set("Names");
     sets.add_set("Messages");
@@ -75,7 +74,7 @@ fn contact_visuals_chat_colours_are_independent_and_reset_to_original() {
     for kind in [ChatKind::Local(ChatType::Normal), ChatKind::Im] {
         line.kind = kind;
         for look in [JobLook::Line, JobLook::Pill(&family)] {
-            let rendered = job(&world, &line, look);
+            let rendered = job(&world, &line, look).job;
             assert_eq!(rendered.sections.first().unwrap().format.color, name);
             assert_eq!(rendered.sections.last().unwrap().format.color, text);
         }
@@ -87,11 +86,80 @@ fn contact_visuals_chat_colours_are_independent_and_reset_to_original() {
     line.kind = ChatKind::Object(ChatType::Normal);
     assert_eq!(crate::ui::colors::contact_chat_color(&line, &world), None);
     assert_eq!(crate::ui::colors::contact_sender_color(&line, &world), None);
+    world.rlva_configure(true);
+    world.rlva.preferences.link_relayed_chat = true;
+    // Exercise the actual OwnerSay receive path. Pre-marking this as a
+    // relay would miss a failure to match privately repeated speech.
+    world.agent_id = uuid::Uuid::from_u128(1);
+    world.main_region = Some(crate::demo::HANDLE);
+    world.agent.position = glam::Vec3::splat(30.0);
+    // A resident can speak before radar has loaded and before the display
+    // name arrives. The object repeats a transformed line under that name.
+    world.social.avatar_names.on_legacy(id, "Account", "Resident");
+    world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+        source_type: aurora_net::ChatSourceType::Agent,
+        source_id: id,
+        owner_id: id,
+        from_name: "Account Resident".into(),
+        chat_type: ChatType::Normal,
+        region: world.main_region,
+        position: world.agent.position,
+        message: "Original speech".into(),
+    }));
+    let object = uuid::Uuid::from_u128(12);
+    world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+        source_type: aurora_net::ChatSourceType::Object,
+        source_id: object,
+        owner_id: world.agent_id,
+        from_name: line.from.clone(),
+        chat_type: ChatType::OwnerSay,
+        region: world.main_region,
+        position: world.agent.position,
+        message: "A transformed message".into(),
+    }));
+    assert_eq!(world.relayed_resident(world.chat.back().unwrap()), None);
+    world.apply(aurora_net::NetEvent::DisplayNames {
+        names: vec![aurora_net::AvatarNameData {
+            id,
+            username: "account".into(),
+            display_name: line.from.clone(),
+            legacy_first: "Account".into(),
+            legacy_last: "Resident".into(),
+            ..Default::default()
+        }],
+        bad_ids: vec![],
+        max_age: None,
+    });
+    let relay = world.chat.back().unwrap();
+    assert_eq!(relay.kind, ChatKind::Object(ChatType::OwnerSay));
+    assert_eq!(world.relayed_resident(relay), Some(id));
+    assert_eq!(world.chat_object(relay).unwrap().id, object);
+    assert_eq!(crate::ui::colors::contact_sender_color(relay, &world), Some(name));
+    assert_eq!(message_color(relay, &p, &world), text);
+    for look in [JobLook::Line, JobLook::Pill(&family)] {
+        let rendered = job(&world, relay, look);
+        if matches!(look, JobLook::Line) {
+            assert!(matches!(rendered.sender, Some((_, Sender::Avatar(avatar))) if avatar == id));
+        }
+        assert_eq!(rendered.links, vec![(0..7, Link::Agent(id))]);
+        let tag = rendered.object_tag.unwrap();
+        assert_eq!(tag.start, 7);
+        assert_eq!(
+            rendered.job.text.chars().skip(tag.start).take(tag.len()).collect::<String>(),
+            aurora_i18n::tr!("ui-chat-tag-object")
+        );
+        assert_eq!(rendered.job.sections.first().unwrap().format.color, name);
+        assert_eq!(rendered.job.sections.last().unwrap().format.color, text);
+    }
+    world.rlva.preferences.link_relayed_chat = false;
+    let unlinked = job(&world, relay, JobLook::Line);
+    assert!(matches!(unlinked.sender, Some((_, Sender::Object))));
+    assert!(unlinked.links.is_empty());
     world.contact_sets.set_visuals("Names", Visuals::default());
     world.contact_sets.set_visuals("Messages", Visuals::default());
     assert_eq!(crate::ui::colors::tag_color(&world, &id, "Example", false), classic);
     line.kind = ChatKind::Local(ChatType::Normal);
-    let reset = job(&world, &line, JobLook::Pill(&family));
+    let reset = job(&world, &line, JobLook::Pill(&family)).job;
     assert_eq!(reset.text, baseline.text);
     assert_eq!(
         reset.sections.iter().map(|s| s.format.color).collect::<Vec<_>>(),

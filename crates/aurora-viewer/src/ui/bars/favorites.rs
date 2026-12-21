@@ -182,8 +182,13 @@ fn fav_menu(resp: &egui::Response, p: &Palette, fav: &Favorite, out: &mut Option
         if menu::item(ui, p, "location-filled", aurora_i18n::tr!("common-teleport-3")) {
             *out = Some(FavAction::Teleport(fav.asset));
         }
-        if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map"), fav.global.is_some())
-            && let Some(g) = fav.global
+        if menu::item_if(
+            ui,
+            p,
+            "map",
+            aurora_i18n::tr!("common-show-on-map"),
+            fav.global.is_some() && !super::rlva_windows(ui.ctx()).world_map,
+        ) && let Some(g) = fav.global
         {
             *out = Some(FavAction::ShowOnMap(g));
         }
@@ -424,7 +429,9 @@ fn menu_row(
                 map,
                 "map",
                 aurora_i18n::tr!("common-show-on-map"),
-                fav.global.map(FavAction::ShowOnMap),
+                fav.global
+                    .filter(|_| !super::rlva_windows(ui.ctx()).world_map)
+                    .map(FavAction::ShowOnMap),
             ),
             (
                 edit,
@@ -583,10 +590,17 @@ const PILL_H: f32 = 26.0;
 const PILL_THUMB: f32 = 16.0;
 
 /// Placement shared by the glass-island and Classic top bars.
-pub fn row_bounds(under: Rect, folded: bool) -> Rect {
+fn row_bounds(under: Rect, folded: bool, top_screen: Option<Rect>) -> Rect {
     let top = under.bottom() + super::islands::MARGIN;
     if folded {
         Rect::from_min_size(Pos2::new(under.left(), top), Vec2::new(PAD * 2.0 + SLOT + 14.0, ROW_HEIGHT))
+    } else if let Some(screen) = top_screen {
+        // Match the top toolbar's margins independently of the address field.
+        let margin = super::islands::MARGIN.min(screen.width() / 2.0);
+        Rect::from_min_max(
+            Pos2::new(screen.left() + margin, top),
+            Pos2::new(screen.right() - margin, top + ROW_HEIGHT),
+        )
     } else {
         Rect::from_min_max(Pos2::new(under.left() - 1.0, top), Pos2::new(under.right() + 1.0, top + ROW_HEIGHT))
     }
@@ -601,19 +615,23 @@ fn pill_width(ui: &egui::Ui, fav: &Favorite) -> f32 {
     5.0 + PILL_THUMB + 6.0 + w.ceil() + 9.0
 }
 
+pub(super) fn placement(ctx: &egui::Context, under: Rect, folded: bool, top_bar: bool) -> Rect {
+    // A moved navigation block keeps its favourites inside the viewport.
+    let screen = crate::ui::bar_scale::screen(ctx);
+    let (anchor, above, _) = crate::ui::widgets::popup_vertical(screen, under, ROW_HEIGHT, super::islands::MARGIN);
+    let top = if above { anchor - ROW_HEIGHT } else { anchor };
+    let bounds = row_bounds(under, folded, top_bar.then_some(screen));
+    bounds.translate(Vec2::new(0.0, top - bounds.top()))
+}
+
 /// The row of favourites under the place island (F2): one pill per
 /// favourite while they fit, "n more" (the menu with the rest), and the
 /// button that folds it; folded, a tab that unfolds it. Returns its
 /// rectangle.
-pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: Rect) -> (Rect, Option<BarAction>) {
+pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: Rect, top_bar: bool) -> (Rect, Option<BarAction>) {
     let mut out = None;
     let editing = crate::ui::toolbar::ToolbarUi::intercepting(ctx);
-    // A moved navigation block keeps its favourites inside the viewport.
-    let (anchor, above, _) =
-        crate::ui::widgets::popup_vertical(crate::ui::bar_scale::screen(ctx), under, ROW_HEIGHT, super::islands::MARGIN);
-    let top = if above { anchor - ROW_HEIGHT } else { anchor };
-    let bounds = row_bounds(under, view.folded);
-    let rect = bounds.translate(Vec2::new(0.0, top - bounds.top()));
+    let rect = placement(ctx, under, view.folded, top_bar);
     if view.folded {
         // a tab under the place island's left end
         area(ctx, p, "favorites_tab", rect, |ui| {
@@ -957,12 +975,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn row_bounds_follow_the_top_bar_and_fold_to_a_tab() {
+    fn top_favorites_span_the_scaled_viewport_when_navigation_is_narrow() {
+        let nav = Rect::from_min_max(Pos2::new(210.0, 8.0), Pos2::new(520.0, 46.0));
+        for right in [860.0, 1660.0] {
+            let screen = Rect::from_min_max(Pos2::new(60.0, 0.0), Pos2::new(right, 600.0));
+            let row = row_bounds(nav, false, Some(screen));
+            assert_eq!(row.min, Pos2::new(68.0, 54.0));
+            assert_eq!(row.max, Pos2::new(right - 8.0, 88.0));
+            assert_eq!(row_bounds(nav, true, Some(screen)), row_bounds(nav, true, None));
+        }
+    }
+
+    #[test]
+    fn floating_row_follows_navigation_and_folds_to_a_tab() {
         let under = Rect::from_min_max(Pos2::new(10.0, 8.0), Pos2::new(990.0, 46.0));
-        let row = row_bounds(under, false);
+        let row = row_bounds(under, false, None);
         assert_eq!(row.min, Pos2::new(9.0, 54.0));
         assert_eq!(row.max, Pos2::new(991.0, 88.0));
-        let folded = row_bounds(under, true);
+        let folded = row_bounds(under, true, None);
         assert_eq!(folded.min, Pos2::new(10.0, 54.0));
         assert_eq!(folded.height(), ROW_HEIGHT);
         assert!(folded.width() < row.width());

@@ -49,6 +49,63 @@ fn menu_catalogue_collection_has_no_actions_and_contains_stable_distinct_command
 }
 
 #[test]
+fn wolf_menu_groups_keep_saved_commands_and_short_flyouts() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let mut st = super::islands::tests::status(true, true);
+    st.marketplace = true;
+    st.destinations = true;
+    st.linden_home = true;
+    st.avatar_welcome = true;
+    ctx.run_ui(Default::default(), |ui| collect_menu(ui, &p, &mut panels, &st))
+        .textures_delta
+        .clear();
+    let menu = commands::catalogue(&ctx);
+    let mut layout = std::collections::BTreeMap::new();
+    let world = "menu:common-world";
+    let photos = "menu:common-world/photos-video";
+    for parent in [
+        world,
+        "menu:common-me",
+        "menu:ui-bars-communicate",
+        "menu:common-build",
+        "menu:common-help",
+    ] {
+        let rows = menu.children(parent, &layout);
+        let count = rows.iter().filter(|row| !row.separator).count();
+        assert!((1..=15).contains(&count), "{parent} has {count} rows");
+        assert!(!rows.first().unwrap().separator && !rows.last().unwrap().separator);
+        assert!(!rows.windows(2).any(|pair| pair[0].separator && pair[1].separator));
+    }
+    for (command, parent) in [
+        ("menu:common-world/common-places", world),
+        ("menu:common-world/common-world-map", world),
+        ("menu:common-world/common-environment", world),
+        ("menu:common-world/photo-title", photos),
+        ("menu:common-world/photo_roll", photos),
+        ("menu:common-world/ui-options-hover-tips", "menu:common-world/display"),
+        ("menu:common-me/fly", "menu:common-me/movement-options"),
+        ("menu:common-build/build_focus", "menu:common-build/build-tools"),
+    ] {
+        assert_eq!(menu.find(command).expect(command).parent, parent);
+    }
+    // A profile that already placed all photo commands directly in World
+    // keeps their order, without an empty Photos and video submenu.
+    let saved: Vec<_> = menu
+        .children(photos, &layout)
+        .iter()
+        .filter(|row| !row.separator)
+        .map(|row| row.button.command.clone())
+        .collect();
+    layout.insert(world.into(), saved.clone());
+    let rows = menu.children(world, &layout);
+    assert!(rows.iter().take(saved.len()).map(|row| &row.button.command).eq(&saved));
+    assert!(!rows.iter().any(|row| row.button.command == photos));
+    assert!(!menu.can_place("menu:common-world/display", "menu:common-world/ui-options-hover-tips", &layout));
+}
+
+#[test]
 fn moved_menu_commands_use_their_native_handlers_and_current_enabled_guards() {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
@@ -77,6 +134,11 @@ fn moved_menu_commands_use_their_native_handlers_and_current_enabled_guards() {
     assert!(matches!(invoke("menu:common-me/common-go-home", &st), BarAction::None));
     st.home_entry = true;
     assert!(matches!(invoke("menu:common-me/common-go-home", &st), BarAction::TeleportHome));
+    assert!(matches!(invoke("menu:common-world/photo-title", &st), BarAction::PhotoWindow));
+    st.toggles.photo_roll_empty = true;
+    assert!(matches!(invoke("menu:common-world/photo_roll", &st), BarAction::None));
+    st.toggles.photo_roll_empty = false;
+    assert!(matches!(invoke("menu:common-world/photo_roll", &st), BarAction::PhotoRoll));
     st.hover_tips.enabled = false;
     let land_tips = "menu:common-world/ui-options-hover-tips/ui-options-hover-tips-land";
     assert!(matches!(invoke(land_tips, &st), BarAction::None));
@@ -518,6 +580,7 @@ fn toolbar_only_commands_have_a_menu_row() {
         ("common-world", "snapshot_to_disk"),
         ("common-world", "360capture"),
         ("common-world", "photo_roll"),
+        ("common-world", "sbs_3d"),
         ("common-advanced", "quickprefs"),
         ("common-advanced", "gaming_mode"),
         ("common-contents", "inventory_dual"),

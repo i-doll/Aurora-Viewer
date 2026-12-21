@@ -4,14 +4,9 @@ The `rlva` task implements the Legacy Viewer's RLVa 2.4.2 command families,
 targeting RLV protocol 3.4.3, referenced by issue #687. Human grid validation
 is pending. Preferences > RLVa > Enable RLVa is
 off by default, including settings written before the option existed.
-RLVa starts when a login starts with it on, and once it runs it never stops
-before the viewer quits, as in the Legacy Viewer (RlvHandler::setEnabled at
-STATE_LOGIN_CLEANUP, RlvSettings::onChangedSettingMain;
-`world/rlva/switch.rs`, #1866): turning it off shows "RLVa will be disabled
-after you restart" and the restrictions stay for the whole session. On the
-login screen, before RLVa has started, the switch applies at once both ways;
-turning it on during a session waits for the next login. Starting with it
-off releases all restrictions and discards queued commands.
+Aurora reads the switch at the start of each login (#5936). Turning it
+off keeps restrictions in force until logout (#1866). Both enabling and
+disabling apply on the next login without quitting the viewer.
 The preference persists; object locks never do. The native next-login flag
 persists separately by avatar UUID after tploc or a locked sitting session,
 forcing the last position while RLVa remains enabled. It initially defaults
@@ -26,12 +21,36 @@ Legacy Viewer (originally LGPL 2.1, Kitty Barnett). The upstream
 [command documentation](https://docs.catznip.com/rlva/allinone/) is useful for
 script authors; the command lists below describe this branch specifically.
 
-The rule is the Legacy Viewer's behaviour, neither stricter nor looser, with
-two exceptions: a control the Legacy Viewer does not have follows the
-restriction of its nearest neighbour, and an asset id is never shown where
-the creators' permission rule hides it. (RLVa could be turned off during a
-session until #1866; it now waits for the next start, as in the Legacy
-Viewer.)
+Aurora follows the reference command behavior. The login switch above and
+the optional Mouselook lock below are Aurora choices. Additional controls
+follow the restriction of their nearest equivalent. Asset IDs remain hidden
+where the creators' permission rule requires it.
+
+## Relayed speech in nearby chat
+
+**Preferences > RLVa > Link relayed chat to nearby residents** is an Aurora
+option, off by default. With RLVa active, new object speech uses a resident’s
+profile picture, profile link and chat colors when the object name matches
+exactly one known nearby resident. Aurora checks display names, usernames
+and legacy names at arrival. Normal speech, whispers, owner-only messages
+(`llOwnerSay`) and directed speech (`llRegionSayTo`) match residents within
+say range. Shouts use shout range. The match includes yourself and is
+independent of object ownership.
+
+If radar is still loading, a visible resident who just spoke or whispered
+in local chat can also match the next object line within five seconds.
+If their display name is still loading, Aurora checks that same resident
+when the name arrives, for up to 30 seconds or 64 recent lines. A name
+match is still required. The message text can differ.
+
+Click the name or picture to open the resident’s profile. Click **Object** to
+inspect or block the actual sender. Anyone can rename an object, so the name
+and picture cannot establish who wrote the message.
+Ambiguous names, IMs, RLVa command diagnostics and script errors keep
+their usual presentation. As with nearby chat name completion, `@shownearby`
+hides the nearby people list but allows chat names. While `@shownames` is
+active, Aurora skips new matches and hides existing relay links, pictures
+and contact colors. No profile match is saved to disk.
 
 ## Current command families
 
@@ -212,7 +231,9 @@ Viewer.)
   offsets, fov, focus and camera mode, with distance/FOV queries.
   camdistmin/max, camzoommin/max, camunlock and touchfar compatibility names
   preserve independent removal; adjustheight and getheightoffset use the
-  native hover-height path.
+  native hover-height path. The extended `@adjustheight` forms use the
+  avatar’s shaped pelvis-to-foot length, including loaded joint overrides.
+  The single value remains a distance in centimetres.
   Inactive camera limits reply with an empty string; active numeric replies
   use three decimals. UUID focus fits the object's scale by default, targets
   an avatar's posed head and retains object tracking; position focus defaults
@@ -228,7 +249,14 @@ Viewer.)
   head, the origin's from the place the avatar's own view gives the camera,
   and one of the two holds the camera at a time: the avatar's when its two
   ends are equal (`camdistmax:0` alone is such a lock), else the origin's
-  when there is one. Nothing forces mouselook.
+  when there is one. By default a zero distance limit only pins the view.
+  In Preferences → RLVa, **Lock Mouselook at zero camera distance** makes
+  `@camdistmax:0=n` (also `@setcam_avdistmax:0=n`) enter and hold desktop
+  Mouselook while the effective maximum is zero. Mouselook must be enabled
+  and allowed by RLVa. Removing the last limit or turning off the option
+  restores the previous zoom after automatic entry. If you were already in
+  Mouselook, you stay there and can leave normally. A one-shot
+  `@setcam_mode:mouselook=force` does not establish a lock.
 - Vision: per-object setsphere blend, fixed/variable blur, chromatic
   aberration and pixelation; avatar/camera origins, distance/value extension
   and tweened local modifiers. At most six sphere effects run in order on
@@ -556,6 +584,6 @@ are delivered once per rendered frame, even when native updates repeat.
 `AURORA_DEMO_RLVA=enabled|disabled|released|restart` opens the native
 preference page and delivers synthetic object commands through `World::apply`.
 Capture after frame 800. The modes show active locks, ignored commands, locks
-released at the next start with RLVa off (the demo stops it in place), and
-the switch turned off in the session with its restart alert and the locks
+released at the next login with RLVa off (the demo stops it in place), and
+the switch turned off in the session with its next-login alert and the locks
 kept. These fixtures do not establish grid parity.

@@ -175,7 +175,7 @@ pub(super) fn wearer(world: &World, idx: usize) -> Option<usize> {
     None
 }
 
-fn prepare(
+pub(super) fn prepare(
     world: &World,
     id: Uuid,
     eye: Vec3,

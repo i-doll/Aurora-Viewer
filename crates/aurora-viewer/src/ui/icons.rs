@@ -363,6 +363,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "edit",
     "external-link",
     "eye",
+    "eyeglass-2",
     "file-description",
     "file-download",
     "file-info",

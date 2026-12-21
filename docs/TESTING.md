@@ -201,7 +201,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 
-`AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World > Avatar render settings
+`AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World › Display › Avatar render settings
 with one nearby Always entry and two distant Never / Always entries.
 Check live silhouette changes, filtering, Ctrl/Shift selection, changing full
 detail, removing exceptions and adding residents from the shared picker.
@@ -241,7 +241,7 @@ gift and teleport offer are restricted to `AURORA_DEMO_NOTIF=1`.
 `AURORA_DEMO_DIALOG` adds only the requested dialog;
 `AURORA_DEMO_INVENTORY=offer|offer-reject|offer-card…` adds only the received item.
 
-`AURORA_DEMO_PORTALS=1` opens World > Portals with our portal four metres
+`AURORA_DEMO_PORTALS=1` opens World › Travel and landmarks › Portals with our portal four metres
 ahead and its destination label. `near` opens it around our avatar: standing
 inside and moving across it before leaving the 1 m clearance must never
 teleport. `no-build` makes the plaza someone else's land without building:
@@ -651,6 +651,7 @@ rate.
 | `AURORA_OPENXR_LOADER=<path>` | Explicit macOS OpenXR loader dylib for runtime tests |
 | `AURORA_DEMO_XR_WORLD=1` | Sends the native demo world to OpenXR for a short stereo test |
 | `AURORA_DEMO_VR_CLOSED=<frame>` | As if the VR software (SteamVR) closed at that frame: the renderer is made again without it |
+| `AURORA_SBS=1` | Starts in the side-by-side glasses mode, for this run only |
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
 | `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or sent by e-mail, the photo quality on a card short of video memory |
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
@@ -4555,7 +4556,7 @@ To check with these scenarios:
   the new instance must restore the saved size. Verify after restarting too.
 - Demo inventory linked to the current outfit, to test detaching and
   the display in the inventory.
-- World › HUDs menu: show / hide, zoom out / zoom in and normal
+- World › Display › HUDs menu: show / hide, zoom out / zoom in and normal
   size.
 
 ## Avatars and animations
@@ -5134,7 +5135,7 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
   error before (frame 720) and after (780 and 900, expected below 0.001 rad,
   including later sequence changes). Capture at 740 and 800. On the grid, start
   a group dance, press Ctrl+S and check the local restart/alignment; repeat
-  from World › Resync animations and the corresponding toolbar button.
+  from World › Sound and animation › Resync animations and the corresponding toolbar button.
   HUD script permissions, seating and other viewers must remain unchanged.
   Ctrl+S in a notecard or script editor must save without restarting dances.
 - **`AURORA_DEMO_ANIM_LOOP=sync`**: enables Synchronized clock in the demo
@@ -5350,11 +5351,11 @@ tests do not establish that this report uses an invalid joint or index.
   vanishes; the window lists it as a permanent object (written to the demo
   account's `asset_blacklist.xml`), removed at frame 900, which brings it
   back. By hand: blacklist something, quit and relaunch the demo: it stays
-  away until removed in World › Asset blacklist. Screenshots with
+  away until removed in World › Display › Asset blacklist. Screenshots with
   `AURORA_FPS_LIMIT=60`, `AURORA_DEMO_CAMERA=close,830,330,40` (on the
   avatar) and `AURORA_CAPTURE_FRAMES=720,780,830,950`.
-- **`AURORA_DEMO_FRIENDS_ONLY`**: Show Friends Only (toolbar `RFO`, World
-  menu), switched on by the scenario at frame 700: Violet Wolf, who is not a
+- **`AURORA_DEMO_FRIENDS_ONLY`**: Show friends only (toolbar `RFO`, World
+  › Display), switched on by the scenario at frame 700: Violet Wolf, who is not a
   friend, vanishes with its hat, orb and name plate while our avatar stays;
   at frame 900 it is switched off and they all come back at once.
   `friend` makes the wolf a friend at frame 650: it stays when the mode
@@ -5436,7 +5437,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_TRAIL_FULL=1\|alt` | The footprints' map drawn afresh whenever its prints change, as before #6118 (`alt`: ten seconds each way) |
 | `AURORA_RT_SNOW=0\|alt` | The lying snow left off what the traced reflections and bounced light hit, as before (`alt`: ten seconds each way) |
 | `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
-| `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
+| `AURORA_DEMO_SNOW_ROOF=1\|edge` | Four canopies in the snow, or a close view of a canopy over a raised platform |
 | `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
@@ -5591,6 +5592,13 @@ both open states and the selection count. Capture at frame 620.
   under it). The rain's shelter map holds what is seen from above: a face
   turned down is left out, unless it is two-sided or has alpha (masked or
   blended).
+  `AURORA_DEMO_SNOW_ROOF=edge` with `AURORA_SNOW=0.7`,
+  `AURORA_SNOW_LYING=1`, `AURORA_SNOW_DEEP=1`, `AURORA_SHADOWS=3`
+  and `AURORA_WEATHER_QUALITY=high` frames a translucent canopy projecting
+  beyond a raised platform. At frame 700, inspect the front of the platform
+  below the right edge of the canopy. The ground snow should end at the
+  platform without a spike climbing its face. Compare with
+  `AURORA_SNOW_DEEP=0` to see the supports.
   `AURORA_DEMO_SNOW_DRIFTS=1` (with `AURORA_SNOW`, `AURORA_SNOW_LYING` and
   `AURORA_SNOW_DEEP=1`) sets a pitched roof at 35° north of the arrival
   (its ridge 4 m up, its eaves 2.6 m, nothing under it) and a 3 m wall west
@@ -8357,7 +8365,8 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PEOPLE_FILTER=<text>` | Initial name filter for a People demo scenario |
 | `AURORA_DEMO_ANTI_SPAM=1\|off\|global\|text\|burst` | Synthetic offer, script prompt and sound floods with Protections controls; `burst` many sources at once, one grouped notice |
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
-| `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
+| `AURORA_DEMO_RLVA=chat-relay` | A nearby resident and an object repeating their speech |
+| `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the next-login alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
 | `AURORA_DEMO_CACHE_MOVE=<folder>` | At frame 600, that folder chosen as the cache's: the "cache will be moved" notice and the pending folder in Preferences; that scripted choice is never saved |
@@ -8473,7 +8482,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_LURE=<case>` | Teleport offers and requests received |
 | `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Maturity rating changed, the server's answer |
 | `AURORA_DEMO_TELEPORT_ACCESS=entry\|region\|lure[:accept]` | A teleport refused for its content rating, and its prompt |
-| `AURORA_DEMO_HOME=<outcome>[:set]` | World › Set Home to Here and the region's answer |
+| `AURORA_DEMO_HOME=<outcome>[:set]` | World › Land and region › Set home to here and the region's answer |
 | `AURORA_DEMO_USERINFO=hidden\|liaison\|opensim\|fail\|savefail` | Preferences › Privacy › Visibility, the account settings the grid keeps |
 | `AURORA_DEMO_SLURLS=1\|offer` | Place links with their region rating badges, one region looked up |
 | `AURORA_DEMO_APPLINKS=1\|actions\|preview\|<command>[:restore]` | URI examples, visible action markers, their previews or a minimize/reopen scenario |
@@ -8606,10 +8615,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 - **`AURORA_DEMO_RLVA`**: `enabled` opens Preferences > RLVa and
   applies synthetic object restrictions at frame 700. `disabled` delivers
   the same commands while the global opt-in stays off; `released` enables
-  them, then stops RLVa at frame 760 as the next start of the viewer would.
+  them, then stops RLVa at frame 760 as the next login would.
   Capture after frame 800 in EN and FR: verify the switch, the active list
   and the empty released list. `restart` turns the switch off at frame 760
-  as the user would: the "RLVa will be disabled after you restart" alert
+  as the user would: the "RLVa will be disabled the next time you log in" alert
   shows, the page says the same under the switch, and the restrictions stay
   (the log's `restrictions kept=true` at frame 800); capture after frame 800.
   This scenario never saves the opt-in to the normal viewer's preferences.
@@ -8634,11 +8643,18 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   `interact` and `fartouch` apply that restriction with the panels closed: with
   `AURORA_DEMO_CLICKS=<ms>,x,y,menu`, a right click on an object in the distance
   opens no menu; on the avatar itself it still does.
+  `chat-relay` enables relayed chat for the demo and opens nearby chat.
+  At frame 740 Echo speaks and an object with the same name repeats the line
+  via `llOwnerSay`. Both rows should show the same picture or initials and
+  text color. Click either name or picture to open Echo’s profile. Click
+  Object to inspect the relay. Turn off the relay setting and the second
+  line should return to the object icon and Owner color.
   `chat` shows synthetic OOC, restricted ordinary/emote and directed-object
   messages in nearby chat. The log reports `ooc=true, direct=true,
   filtered_rows=2`; `chat-silent` disables ellipses and reports zero filtered
   rows while OOC and directed chat remain visible. `version` logs legacy/new
   handshakes with numeric `3040300` and implementation `2040213` at frame 740.
+  `version-order` checks camera and two issuers’ numeric replies at frame 740.
   `version-compat` seeds an owned attachment matching a creator compatibility
   entry and logs numeric `2092800`, retaining the same implementation number.
   `chat-home` enables the native `tph` shortcut, applies tplm and invokes the
@@ -8847,7 +8863,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   off; `classic`: the Legacy look for this run (the shared settings are not
   changed by any of them). An object's payment is
   `AURORA_DEMO_ACTIONS=pay`.
-- **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money tracker on twelve
+- **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money and sales › Money tracker on twelve
   made-up transactions of the last 75 minutes (tips through an object,
   gifts, a sale and a purchase, an upload fee, a group's joining fee).
   `aurora`: the Aurora look (totals, filter, newest first). `legacy`: the
@@ -8947,7 +8963,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 - **`AURORA_DEMO_BUY_CURRENCY=<mode>`**: gives a balance of L$ 479 and opens
   "Buy L$". The purchase service is simulated (made-up rate): no real L$,
   no request sent. `click` opens nothing: click the balance in the top
-  bar, or Me › Buy L$…. `empty`: empty amount, "approx. US$ 0.00", Buy
+  bar, or Me › Money and sales › Buy L$…. `empty`: empty amount, "approx. US$ 0.00", Buy
   greyed out. A number (`1000` by default): amount entered and estimated
   cost; when an amount is typed again, "Estimating…" stays for 2 s after
   the last keystroke. `confirm` and `password`: confirmation open, plain or
@@ -9915,7 +9931,7 @@ Viewer's upload window.
   'object returned' messages" on for the run: that line is not shown and
   the log has `object return message hidden`. Capture around frame 1000.
 - **`AURORA_DEMO_OMNIFILTER=1`**: the Omnifilter (Communicate ›
-  Omnifilter) on for this run with five rules of its own in the Default
+  Chat tools › Omnifilter) on for this run with five rules of its own in the Default
   set, kept in memory only (`omnifilter.xml` is not touched; the switch
   is saved in the demo's own profile only). The Rules Editor opens at frame 640; at 60
   frames a second, from frame 700: a resident "Shouty McShout" whose line
@@ -12356,7 +12372,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (the log shows `demo: the rating prompt accepted`); capture after about
   frame 1000 to see the arrival and its notice.
 - **`AURORA_DEMO_HOME=ok|refused|region|fail|udp|forbidden[:set]`**: the
-  demo region answers World › Set Home to Here (also the right click of the
+  demo region answers World › Land and region › Set home to here (also the right click of the
   home button). `ok` (the default): the capability keeps the place in whole
   metres, then "Home position set." (a notification and a nearby chat line;
   the log shows `home: set in region`). `refused`: not our land
@@ -13334,7 +13350,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   say "(copied)". "Clear selection" unticks every group.
 - **`AURORA_DEMO_WEARABLE_FAVORITES=1|evening|recent|custom|create|import|import-done`**: the
   Favorite Wearables window (the toolbar's Favorite wearables command, Me ›
-  Favorite wearables) opens at frame 300 on the outfit of the Appearance demo (seeded
+  Avatar tools › Favorite wearables) opens at frame 300 on the outfit of the Appearance demo (seeded
   unless `AURORA_DEMO_APPEARANCE` is set) and `#Aurora/#Wearable Favorites`
   with seven links (worn clothing and attachments in bold with their worn
   tag, a spare shirt, a spare attachment, the hair body part) and an
@@ -13528,13 +13544,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (`history:n=2385,unmapped,classic`), whose list looks up the region of
   every row at every frame.
 - **`AURORA_DEMO_LANDMARK=create|favorite|landmark`**: once the avatar
-  stands on its parcel, `create` opens World › Create landmark…: the
+  stands on its parcel, `create` opens World › Travel and landmarks › Create landmark…: the
   landmark is created at once, named after the parcel; OK renames it,
   gives it its notes and moves it to the chosen folder, Cancel deletes it.
   `favorite` / `landmark` make a landmark of the plaza in Favorites /
   Landmarks, as the star's menu does: the star at the right end of the
   location field turns amber (its tooltip names the folder and the
-  landmark), and a click on it edits that landmark. World › Create landmark…
+  landmark), and a click on it edits that landmark. World › Travel and landmarks › Create landmark…
   and the Places creation entries stay available: save several
   landmarks without moving, including from a Places folder, and check that
   each creates a separate inventory item. Without the variable the star is
@@ -13602,7 +13618,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   a page opens in the same window; a SLURL acts in the viewer; a link that
   asks for a new window (`target="_blank"`) does nothing.
 - **`AURORA_DEMO_AVATAR_WELCOME=<page>|sl`**: the Avatar Welcome Pack
-  (toolbar `avatar`, Me › Avatar Welcome Pack… after Experiences,
+  (toolbar `avatar`, Me › Avatar tools › Avatar Welcome Pack…,
   LLFloaterAvatarWelcomePack) stands for this page in demo and opens at
   start; `sl` gives the Second Life page's address
   (`https://lecs-viewer-web-components.s3.amazonaws.com/v3.0/agni/vawp/index.html`,
@@ -13645,7 +13661,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   this run, the guide's web page (below). When the window closes, the log
   says how many pictures it let go (`destination guide: window closed`).
 - **`AURORA_DEMO_DESTINATIONS=<page>|sl`**: the Destination Guide
-  (toolbar `destinations`, World › Destinations after Places,
+  (toolbar `destinations`, World › Travel and landmarks › Destinations,
   LLFloaterDestinations) stands for this page in demo and opens at start;
   `sl` gives the Second Life guide's address
   (`https://lecs-viewer-web-components.s3.amazonaws.com/v3.0/agni/guide.html`,
@@ -13668,7 +13684,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   moving the avatar. Clicking outside, minimizing or closing releases focus;
   clicking the page again restores it. Repeat text entry in Search's Web tab.
 - **`AURORA_DEMO_MARKETPLACE_LISTINGS=merchant|not-merchant|error|audit|menu-listing|menu-version|menu-item`**:
-  Me › Marketplace listings open at start, answered by an SLM server
+  Me › Money and sales › Marketplace listings open at start, answered by an SLM server
   simulated in the viewer (nothing is sent). `merchant` (any other
   value too) adds sample listings to the inventory: a listed hoodie with
   two versions, an unlisted poster sold from a stock folder of three
@@ -15825,7 +15841,7 @@ What the inventory must show with these scenarios:
   parcel's radio changes title every 6 seconds, one title too long for the
   window (it slides to show its end, waits, comes back), after five titles
   played during the loading, so the history is filled. At frame 600
-  World › Stream title opens: the window (`window`, the default), the
+  World › Sound and animation › Stream title opens: the window (`window`, the default), the
   window and its history (`history`: newest first, Ctrl / Shift to choose,
   Clear, Maximum entries, Copy), or the title alone over the
   world (`text`: drag it anywhere, right click for the history, the copy
@@ -16886,7 +16902,8 @@ What the inventory must show with these scenarios:
   and the floating texts are no longer compared with the scene's depth
   (`aurora-render/src/label_depth.rs`): egui-wgpu draws them over the scene,
   as before, and they show through walls. The image only differs where the
-  scene is in front of a label. Scene: `AURORA_DEMO_TAGS=wall`; cost:
+  scene is in front of a label. In the side-by-side glasses mode the labels
+  then stay at the screen's depth in both eyes. Scene: `AURORA_DEMO_TAGS=wall`; cost:
   `r_egui`, `gpu=` and `draws=` of `perf summary` in a crowd
   (`AURORA_DEMO_CROWD=40`, `AURORA_DEMO_POS="129,134"`).
 - **`AURORA_MAP_PRIMS=shapes`**: the outlines of the objects of the
@@ -19759,9 +19776,19 @@ thread.
 The weather's cost, feature by feature: `scripts/weather-profile.py` runs
 the release viewer in demo mode once per scene (no weather, light and heavy
 rain at each quality, a held strike, snow falling, lying and deep, a night
-with and without the northern lights), 20 s each with `AURORA_PROFILE=1`,
-and prints a Markdown table of the medians: frame, GPU, `g_weather` and its
-parts, against the scene without weather. `--scenes` picks some,
+with and without the northern lights, fog, leaves, windblown leaves, dust
+storm and broken clouds), 20 s each with `AURORA_PROFILE=1`. The table reports median
+frame and GPU times, weather passes and clouds separately. Use
+`--scenes base,rain-heavy,snow-deep,weather-off,falling-off --seconds 32`
+with `AURORA_SSR=0` to isolate the weather's G-buffer request.
+The last two scenes lay the same trail, then turn off the main switch
+or only precipitation at frame 360. Check `weather_surfaces` on the
+`perf settings` lines after the switch. It should settle at `off` for the
+first and stay `on` while snow melts for the second. A transition needs a fresh\nsettings line after the switch, even if the surface state stays the same. The script skips
+six summaries after startup, a switch or pipeline compilation, excludes missing
+GPU timings and rejects a run with a renderer failure, a panic or no usable
+samples. The trail and
+cloud cameras differ from the base, so their delta is omitted.
 `--parse-only` reads the last runs' logs again.
 
 - `fps`, `frame` (average time of a frame, in ms), `p95`, `max` and `slow`:
@@ -21164,7 +21191,7 @@ Fix the reader, add a unit test with the minimized input as bytes, and
 replay the file. `--timeout` and `--max-alloc-mb` change the limits.
 
 The Fuzz workflow (`.github/workflows/fuzz.yml`) runs the coverage-guided
-version every night on Linux: libFuzzer through `cargo fuzz` on nightly
+version on Linux when started manually: libFuzzer through `cargo fuzz` on nightly
 Rust, with AddressSanitizer, 10 minutes per target (`workflow_dispatch`
 takes another duration). `cargo fuzz` instruments the Rust only: the
 workflow builds the C of the crates (OpenJPEG) with clang and
@@ -21192,6 +21219,8 @@ their original folder. No credentials or grid actions are automated.
 `AURORA_DEMO_XR_DEVICE`: Linux/Windows/macOS offline demo only. With the active OpenXR runtime running and the headset connected, initializes the actual viewer graphics device through OpenXR Vulkan-enable2, requesting Aurora's normal bindless and rendering features. Desktop output remains on the window; combine with `AURORA_DEMO_RENDER_TEXTURE=1` and a capture to validate the full world-rendering output. This does not start an XR session or send the world to the headset. Runtime initialization errors fail this explicit experiment rather than silently testing another device.
 
 `AURORA_DEMO_VR_CLOSED=<frame>`: at that frame of the first renderer, takes the VR runtime as closing, as SteamVR announces it when the user quits it (`xr_frame::runtime_leaving`). No runtime or headset is needed. The viewer makes a new window and renderer without the runtime, as after a GPU recovery, and shows the "VR software closed" notice; the log says `VR runtime closed: new window and renderer without it in … ms`. The text of the notice also names Preferences › Camera › VR › Set up VR at startup when that setting is on. Only one replacement per run.
+
+`AURORA_SBS=1`: the window opens split into a left and a right eye, as with the 3D glasses switch on, without saving the switch; the next start without the variable follows Preferences › VR. Works on every system, with or without `AURORA_DEMO`.
 
 `AURORA_DEMO_XR_WORLD`: Linux/Windows/macOS offline experiment only, with an OpenXR runtime running and
 the headset connected. Implies the compatible XR device path. After frame 600,

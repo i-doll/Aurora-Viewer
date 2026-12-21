@@ -1,34 +1,8 @@
 name: Review slots
 
-# An outside contributor has at most 10 pull requests in review at a time
-# (HUMANS.md "Review slots", AGENTS.md section 9). The others get the
-# waiting-for-slot label and a comment (a label, not a draft: this token may
-# not turn someone else's PR into a draft), and come back on their own,
-# oldest first, when one of the author's PRs in review is merged, closed or
-# turned into a draft. A maintainer who removes the label by hand gives that
-# PR a slot: the author's newest other PR waits instead. The team's PRs
-# never wait: this token cannot see a private organisation membership, so
-# the script also asks each author's access to the repository (write and
-# above is the team) and drops a label a team member's PR still carries.
-# The daily sweep catches what an event missed.
-#
-# pull_request_target, so that it runs at once on an outside contributor's
-# PR with a token that may label and comment. It runs main's script and
-# never checks out nor runs the PR's code: the script reads the PRs through
-# the API. Changes made with this token start no workflow, so its own label
-# changes never come back here as events. Pull requests that change the
-# slots run their fixture tests (pull_request).
-#
-# From 2026-12-02 GitHub blocks pull_request_target by default on public
-# repositories. An Actions policy of the repository allows it for this
-# workflow (Settings > Actions > Policies; HUMANS.md "Actions policy"). The
-# policy is an allow-list: only the four events below start this workflow,
-# and an event added here does not until an admin adds it to the policy.
+# Manual on this fork. GitHub rejected pull_request_target runs at startup.
+# Pull requests that change this automation still run read-only fixtures.
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, converted_to_draft, closed, unlabeled]
-  schedule:
-    - cron: '41 6 * * *'
   workflow_dispatch:
     inputs:
       author:
@@ -57,12 +31,7 @@ concurrency:
 
 jobs:
   balance:
-    # an unlabeled event counts only for this label (removed by a maintainer)
-    if: >-
-      github.event_name != 'pull_request' &&
-      (github.event_name != 'pull_request_target' ||
-        (github.event.pull_request.user.type != 'Bot' &&
-          (github.event.action != 'unlabeled' || github.event.label.name == 'waiting-for-slot')))
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

@@ -1,31 +1,8 @@
 name: PR description
 
-# Checks that a pull request's description follows
-# .github/pull_request_template.md (HUMANS.md "PR description check",
-# AGENTS.md section 9): an incomplete one gets a "## Changes requested"
-# comment and the needs-description label, which go away once it is
-# complete; the daily sweep closes an outside contributor's PR still
-# incomplete 3 days later, never the team's. Its freeze job puts a PR that is
-# not a bugfix on hold while the bugfix freeze is on (HUMANS.md "Bugfix
-# freeze").
-#
-# pull_request_target, so that it runs at once on an outside contributor's
-# PR (their CI waits for a maintainer's approval) with a token that may
-# comment. It runs main's script and never checks out nor runs the PR's
-# code: the script reads the description through the API, and the text
-# never reaches a command line. Pull requests that change the check run its
-# fixture tests (pull_request, read-only).
-#
-# From 2026-12-02 GitHub blocks pull_request_target by default on public
-# repositories. An Actions policy of the repository allows it for this
-# workflow (Settings > Actions > Policies; HUMANS.md "Actions policy"). The
-# policy is an allow-list: only the four events below start this workflow,
-# and an event added here does not until an admin adds it to the policy.
+# Manual on this fork. GitHub rejected pull_request_target runs at startup.
+# Pull requests that change this automation still run read-only fixtures.
 on:
-  pull_request_target:
-    types: [opened, edited, reopened, synchronize, ready_for_review]
-  schedule:
-    - cron: '23 6 * * *'
   workflow_dispatch:
     inputs:
       pr:
@@ -53,7 +30,7 @@ concurrency:
 
 jobs:
   check:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -75,13 +52,9 @@ jobs:
           if ($env:PR) { ./scripts/check-pr-description.ps1 -Pr $env:PR }
           else { ./scripts/check-pr-description.ps1 -Sweep }
 
-  # The bugfix freeze (HUMANS.md "Bugfix freeze"): a PR that is not a bugfix
-  # gets the on-hold label and one comment. Here rather than in a workflow of
-  # its own, so that the Actions policy that allows pull_request_target for
-  # this file covers it. On until the repository variable BUGFIX_FREEZE is set
-  # to off (Settings > Secrets and variables > Actions > Variables).
+  # A manual run for a single PR also applies the configured bugfix freeze.
   freeze:
-    if: vars.BUGFIX_FREEZE != 'off' && (github.event_name == 'pull_request_target' || (github.event_name == 'workflow_dispatch' && inputs.pr != ''))
+    if: vars.BUGFIX_FREEZE != 'off' && github.event_name == 'workflow_dispatch' && inputs.pr != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

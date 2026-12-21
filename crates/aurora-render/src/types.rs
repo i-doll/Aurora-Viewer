@@ -1919,6 +1919,8 @@ pub enum DlssDrawing {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderSettings {
+    /// Side-by-side glasses mode; None is off.
+    pub sbs: Option<crate::sbs::SbsParams>,
     /// Requested per-eye XR size, bounded by runtime limits.
     pub vr_resolution: Option<[u32; 2]>,
     pub vr_gamma: f32,
@@ -2063,6 +2065,7 @@ impl RenderSettings {
 impl Default for RenderSettings {
     fn default() -> Self {
         RenderSettings {
+            sbs: None,
             vr_resolution: None,
             vr_gamma: 1.0,
             vr_vibrancy: 1.0,
@@ -2725,6 +2728,9 @@ pub struct FrameParams {
     /// The pixel whose visible part of `part_faces` to read back
     /// (part_pick.rs): the cursor while Ctrl hovers the subject.
     pub part_pick: Option<[u32; 2]>,
+    /// The pointer the side-by-side glasses mode draws into both eyes (the
+    /// system cursor is hidden); None: none drawn.
+    pub sbs_pointer: Option<crate::sbs::SbsPointer>,
     pub view: Mat4,
     /// VR pivot policy; ignored by the desktop renderer.
     pub vr_rig: crate::stereo_view::RigMode,
@@ -3196,6 +3202,8 @@ pub struct RenderStats {
     /// Aurora Weather: snow lies on the ground (local or the region's), as
     /// the footprints' map and the snow cover read it.
     pub snow_lying: bool,
+    /// Rain still wets the ground or leaves puddles, including frozen ones.
+    pub wet_ground: bool,
     /// DLSS drew this frame (a skipped frame: the last one that reached
     /// the upscale), and in which mode; None when FSR or another
     /// anti-aliasing did (the setting alone cannot tell: FSR stands in

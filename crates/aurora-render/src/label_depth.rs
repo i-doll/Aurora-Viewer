@@ -125,15 +125,27 @@ pub fn clip_world_line(a: glam::Vec4, b: glam::Vec4) -> Option<[glam::Vec4; 2]> 
     })
 }
 
-fn line_plane(a: Vec3, b: Vec3, view: &LabelView) -> Option<[Vec3; 2]> {
-    let ends = clip_world_line(view.view_proj * a.extend(1.0), view.view_proj * b.extend(1.0))?;
+/// The segment on the screen through `view_proj`, in points, with
+/// `depth` of each clipped end.
+fn screen_line(a: Vec3, b: Vec3, view_proj: Mat4, view: &LabelView, depth: fn(glam::Vec4) -> f32) -> Option<[Vec3; 2]> {
+    let ends = clip_world_line(view_proj * a.extend(1.0), view_proj * b.extend(1.0))?;
     Some(ends.map(|c| {
         Vec3::new(
             (c.x / c.w * 0.5 + 0.5) * view.size[0] as f32 / view.pixels_per_point,
             (0.5 - c.y / c.w * 0.5) * view.size[1] as f32 / view.pixels_per_point,
-            c.z / c.w,
+            depth(c),
         )
     }))
+}
+
+fn line_plane(a: Vec3, b: Vec3, view: &LabelView) -> Option<[Vec3; 2]> {
+    screen_line(a, b, view.view_proj, view, |c| c.z / c.w)
+}
+
+/// The segment as the centre camera shows it, with the inverse of each
+/// end's distance: what the eye's shift of a vertex is interpolated from.
+fn centre_line(a: Vec3, b: Vec3, view: &LabelView) -> Option<[Vec3; 2]> {
+    screen_line(a, b, view.centre_view_proj, view, |c| c.w.recip())
 }
 
 fn depth_along(line: [Vec3; 2], at: egui::Pos2) -> f32 {
@@ -152,8 +164,11 @@ fn depth_along(line: [Vec3; 2], at: egui::Pos2) -> f32 {
 #[cfg(test)]
 #[test]
 fn beacon_line_depth_tracks_both_ends_and_clips_the_near_plane() {
+    let view_proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1);
     let view = LabelView {
-        view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1),
+        view_proj,
+        centre_view_proj: view_proj,
+        eye_shift: None,
         pixels_per_point: 1.5,
         size: [900, 900],
         jitter: Vec2::ZERO,
@@ -181,8 +196,11 @@ fn beacon_line_depth_tracks_both_ends_and_clips_the_near_plane() {
 #[cfg(test)]
 #[test]
 fn move_guide_depth_stays_accurate_across_the_camera_plane_in_both_directions() {
+    let view_proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 1.0, 0.1);
     let view = LabelView {
-        view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 1.0, 0.1),
+        view_proj,
+        centre_view_proj: view_proj,
+        eye_shift: None,
         pixels_per_point: 1.5,
         size: [900, 900],
         jitter: Vec2::ZERO,
@@ -420,11 +438,29 @@ struct Draw {
     label: u32,
 }
 
+/// One eye of the side-by-side mode: how far it moves what stands at a
+/// distance from where the centre camera, which the interface is laid out
+/// for, shows it.
+#[derive(Clone, Copy, Debug)]
+pub struct EyeShift {
+    /// 0 for the left.
+    pub eye: usize,
+    pub params: crate::sbs::SbsParams,
+    pub focal_px: f32,
+    pub near: f32,
+}
+
 /// The camera and the surface of a frame.
 #[derive(Clone, Copy)]
 pub(crate) struct LabelView {
     /// Without the jitter of temporal anti-aliasing: the labels do not shake.
     pub view_proj: Mat4,
+    /// The camera the interface placed the labels for: `view_proj`, except
+    /// in an eye of the side-by-side mode.
+    pub centre_view_proj: Mat4,
+    /// Some in an eye of the side-by-side mode: each label moves by its
+    /// distance, what stands nowhere stays at the screen's depth.
+    pub eye_shift: Option<EyeShift>,
     pub pixels_per_point: f32,
     pub size: [u32; 2],
     /// From a pixel of the surface to where the scene's depth has it.
@@ -440,6 +476,30 @@ pub(crate) struct LabelView {
     /// The last frame showed another view (a teleport, a camera jump, the
     /// scene moved as a whole): the keyed labels' last places do not count.
     pub cut: bool,
+}
+
+impl LabelView {
+    /// The eye's move, in points, of what stands `distance` m in front of
+    /// the centre camera; 0 outside the side-by-side mode.
+    fn shift_at(&self, distance: f32) -> f32 {
+        self.eye_shift.map_or(0.0, |e| {
+            crate::sbs::eye_shift_px(e.eye, distance, e.near, e.params, e.focal_px) / self.pixels_per_point
+        })
+    }
+
+    /// The eye's move of the label marked at `at`.
+    fn shift_of_mark(&self, at: Option<Vec3>) -> f32 {
+        at.filter(|_| self.eye_shift.is_some())
+            .map(|at| (self.centre_view_proj * at.extend(1.0)).w)
+            .filter(|w| *w > 1e-6)
+            .map_or(0.0, |w| self.shift_at(w))
+    }
+
+    /// The eye's move of the vertex at `at` of a line marked with
+    /// `centre_line`: the inverse distance is linear on the screen.
+    fn shift_along(&self, line: [Vec3; 2], at: egui::Pos2) -> f32 {
+        self.shift_at(depth_along(line, at).recip())
+    }
 }
 
 /// `clip` in whole pixels of a surface of `size`, as egui-wgpu's
@@ -504,6 +564,9 @@ fn collect(
     // the label being collected, one more at each mark
     let mut label = 0u32;
     let whole = [0, 0, view.size[0], view.size[1]];
+    // the side-by-side eye's own move, in points
+    let mut eye_dx = 0.0;
+    let mut eye_line = None;
     for p in primitives {
         match &p.primitive {
             Primitive::Callback(c) => {
@@ -519,6 +582,8 @@ fn collect(
                 }
                 if let Some(&At { at, key }) = mark {
                     along = None;
+                    eye_line = None;
+                    eye_dx = view.shift_of_mark(at);
                     // (behind the camera: its label is not on screen)
                     let clip = at.map(|at| view.view_proj * at.extend(1.0)).filter(|clip| clip.w > 1e-6);
                     depth = clip.map_or(NEVER_HIDDEN, |clip| clip.z / clip.w);
@@ -532,6 +597,8 @@ fn collect(
                     };
                 } else if let Some(Along(a, b)) = line {
                     along = line_plane(*a, *b, view);
+                    eye_dx = 0.0;
+                    eye_line = view.eye_shift.and_then(|_| centre_line(*a, *b, view));
                 }
             }
             Primitive::Mesh(mesh) => {
@@ -546,7 +613,7 @@ fn collect(
                             None => (depth, shift),
                         };
                         Vertex {
-                            pos: [v.pos.x, v.pos.y],
+                            pos: [v.pos.x + eye_line.map_or(eye_dx, |line| view.shift_along(line, v.pos)), v.pos.y],
                             uv: [v.uv.x, v.uv.y],
                             color: v.color.to_array(),
                             depth,
@@ -1252,6 +1319,8 @@ mod tests {
             .create_view(&Default::default());
         let view = LabelView {
             view_proj: Mat4::IDENTITY,
+            centre_view_proj: Mat4::IDENTITY,
+            eye_shift: None,
             pixels_per_point: 1.0,
             size: [8, 8],
             jitter: Vec2::ZERO,
@@ -1323,11 +1392,20 @@ mod tests {
         gpu_upload_growth(true);
     }
 
-    fn view() -> LabelView {
+    /// Projection and view of the tests' camera, at the origin looking
+    /// along +X: a point's distance is its x.
+    fn centre_camera() -> (Mat4, Mat4) {
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 800.0 / 600.0, 0.1);
         let look = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
+        (proj, look)
+    }
+
+    fn view() -> LabelView {
+        let (proj, look) = centre_camera();
         LabelView {
             view_proj: proj * look,
+            centre_view_proj: proj * look,
+            eye_shift: None,
             pixels_per_point: 1.0,
             size: [800, 600],
             jitter: Vec2::ZERO,
@@ -1367,9 +1445,62 @@ mod tests {
     }
 
     fn collected(primitives: &mut [ClippedPrimitive]) -> (Vec<Vertex>, Vec<u32>, Vec<Draw>) {
+        collected_in(primitives, &view())
+    }
+
+    fn collected_in(primitives: &mut [ClippedPrimitive], view: &LabelView) -> (Vec<Vertex>, Vec<u32>, Vec<Draw>) {
         let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
-        collect(primitives, &view(), &mut Places::default(), &mut vertices, &mut indices, &mut draws);
+        collect(primitives, view, &mut Places::default(), &mut vertices, &mut indices, &mut draws);
         (vertices, indices, draws)
+    }
+
+    fn sbs_params() -> crate::sbs::SbsParams {
+        crate::sbs::SbsParams {
+            separation_m: 0.064,
+            convergence_m: 3.0,
+        }
+    }
+
+    /// An eye of the side-by-side mode around the camera of [`view`],
+    /// whose labels the interface placed.
+    fn eye_view(eye: usize, pixels_per_point: f32) -> LabelView {
+        let (proj, look) = centre_camera();
+        let eyes = crate::sbs::eye_views(look, proj, sbs_params());
+        LabelView {
+            view_proj: eyes[eye].projection * eyes[eye].view,
+            eye_shift: Some(EyeShift {
+                eye,
+                params: sbs_params(),
+                focal_px: crate::sbs::focal_px(proj, 800.0),
+                near: 0.1,
+            }),
+            pixels_per_point,
+            ..view()
+        }
+    }
+
+    /// How far each vertex of `labels(marks)` moves in `view` from where
+    /// the interface placed it.
+    fn moves(marks: &[Option<Vec3>], view: &LabelView) -> Vec<(usize, f32)> {
+        let (placed, _, _) = collected(&mut labels(marks));
+        let (shown, _, _) = collected_in(&mut labels(marks), view);
+        assert_eq!(placed.len(), shown.len());
+        placed
+            .iter()
+            .zip(&shown)
+            .map(|(p, s)| {
+                assert_eq!(p.pos[1], s.pos[1], "only across");
+                (square_of(p), s.pos[0] - p.pos[0])
+            })
+            .collect()
+    }
+
+    /// The one move of the vertices of square `k`.
+    fn move_of(moves: &[(usize, f32)], k: usize) -> f32 {
+        let mut of = moves.iter().filter(|(square, _)| *square == k).map(|(_, dx)| *dx);
+        let first = of.next().expect("the square is drawn");
+        assert!(of.all(|dx| (dx - first).abs() < 1e-4), "square {k} moves as one");
+        first
     }
 
     /// The square of `labels` a vertex belongs to.
@@ -1529,13 +1660,17 @@ mod tests {
     /// screen segment marked with its world ends, as `world_line_at` marks
     /// a hitbox edge (a beacon, a build guide).
     fn line(a: Vec3, b: Vec3) -> Vec<Vertex> {
+        line_in(a, b, &view())
+    }
+
+    /// [`line`], collected in `view`; placed by its centre camera.
+    fn line_in(a: Vec3, b: Vec3, view: &LabelView) -> Vec<Vertex> {
         let ctx = egui::Context::default();
-        let view = view();
         let mut output = ctx.run_ui(Default::default(), |_| {
             let painter = ctx.layer_painter(egui::LayerId::background());
             // the screen points of the world ends, as `line_plane` maps them
             let at = |p: Vec3| {
-                let c = view.view_proj * p.extend(1.0);
+                let c = view.centre_view_proj * p.extend(1.0);
                 pos2(400.0 * (1.0 + c.x / c.w), 300.0 * (1.0 - c.y / c.w))
             };
             world_line_at(&ctx, a, b);
@@ -1546,7 +1681,7 @@ mod tests {
         let mut primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
         let end = crate::ui_world::take_end(&mut primitives);
         primitives.truncate(end);
-        let (vertices, _, _) = collected(&mut primitives);
+        let (vertices, _, _) = collected_in(&mut primitives, view);
         vertices
     }
 
@@ -2061,5 +2196,93 @@ mod tests {
             assert!(end_shift(end).distance(want) < 0.5, "{at}: {} against {want}", end_shift(end));
         }
         assert!(end_shift(pa).length() > 2.0 * end_shift(pb).length(), "the near end moves more");
+    }
+
+    #[test]
+    fn label_at_convergence_does_not_move() {
+        let at = Vec3::new(3.0, 0.5, 1.0);
+        for eye in 0..2 {
+            for (square, dx) in moves(&[Some(at)], &eye_view(eye, 1.0)) {
+                assert!(dx.abs() < 1e-3, "eye {eye}, square {square}: {dx}");
+            }
+        }
+    }
+
+    #[test]
+    fn far_label_moves_opposite_ways_in_each_eye() {
+        let far = Vec3::new(1000.0, 0.0, 1.0);
+        let [left, right] = [0, 1].map(|eye| move_of(&moves(&[Some(far)], &eye_view(eye, 1.0)), 1));
+        assert!(left < 0.0 && right > 0.0, "{left} {right}");
+        assert!((left + right).abs() < 1e-4);
+        // where the eye's own camera shows the point it stands at
+        let x_px = |view_proj: Mat4| {
+            let c = view_proj * far.extend(1.0);
+            (c.x / c.w * 0.5 + 0.5) * 800.0
+        };
+        let expected = x_px(eye_view(0, 1.0).view_proj) - x_px(view().view_proj);
+        assert!((left - expected).abs() < 1e-2, "{left} vs {expected}");
+    }
+
+    #[test]
+    fn none_label_stays_at_screen_depth() {
+        for eye in 0..2 {
+            let unmarked = moves(&[None], &eye_view(eye, 1.0));
+            assert!(unmarked.iter().all(|(_, dx)| *dx == 0.0), "{unmarked:?}");
+            // nor what precedes the first mark, next to a label that moves
+            let far = moves(&[Some(Vec3::new(1000.0, 0.0, 1.0))], &eye_view(eye, 1.0));
+            assert_eq!(move_of(&far, 0), 0.0);
+            assert_ne!(move_of(&far, 1), 0.0);
+        }
+    }
+
+    #[test]
+    fn oblique_line_midpoint_takes_its_interpolated_depth() {
+        let (a, b) = (Vec3::new(3.0, -1.0, 0.0), Vec3::new(100.0, 2.0, 0.0));
+        let view = eye_view(0, 1.0);
+        let line = centre_line(a, b, &view).expect("in view");
+        let at = |p: Vec3| egui::pos2(p.x, p.y);
+        assert!((view.shift_along(line, at(line[0])) - view.shift_at(3.0)).abs() < 1e-4);
+        assert!((view.shift_along(line, at(line[1])) - view.shift_at(100.0)).abs() < 1e-4);
+        // half way on the screen: half way in inverse distance, not in metres
+        let middle = view.shift_along(line, at((line[0] + line[1]) * 0.5));
+        let inverse = (1.0 / 3.0 + 1.0 / 100.0) / 2.0;
+        assert!((middle - view.shift_at(1.0 / inverse)).abs() < 1e-4, "{middle}");
+        assert!((middle - view.shift_at((3.0 + 100.0) / 2.0)).abs() > 0.1);
+        // every vertex of the stroke between its ends' moves
+        let placed = line_in(a, b, &LabelView { eye_shift: None, ..view });
+        let shown = line_in(a, b, &view);
+        assert!(!shown.is_empty() && placed.len() == shown.len());
+        let (near, far) = (view.shift_at(3.0), view.shift_at(100.0));
+        for (p, s) in placed.iter().zip(&shown) {
+            let dx = s.pos[0] - p.pos[0];
+            assert!(dx >= far - 1e-3 && dx <= near + 1e-3, "{dx} outside {far}..{near}");
+        }
+    }
+
+    #[test]
+    fn line_crossing_the_near_plane_stays_finite() {
+        let (a, b) = (Vec3::new(5.0, -1.0, 0.0), Vec3::new(-5.0, 1.0, 0.5));
+        for eye in 0..2 {
+            let view = eye_view(eye, 1.0);
+            let vertices = line_in(a, b, &view);
+            assert!(!vertices.is_empty());
+            for v in &vertices {
+                assert!(v.pos.iter().all(|c| c.is_finite()) && v.depth.is_finite(), "{v:?}");
+            }
+            // cut where the camera's near W is, its move bounded by the near plane
+            let line = centre_line(a, b, &view).expect("half of it in front");
+            assert!((line[1].z - WORLD_OVERLAY_NEAR_W.recip()).abs() < 1e-2);
+            assert!(view.shift_along(line, egui::pos2(line[1].x, line[1].y)).is_finite());
+        }
+    }
+
+    #[test]
+    fn shift_is_in_points_at_ppp_1_5() {
+        let far = [Some(Vec3::new(1000.0, 0.0, 1.0))];
+        let one = move_of(&moves(&far, &eye_view(0, 1.0)), 1);
+        let one_and_a_half = move_of(&moves(&far, &eye_view(0, 1.5)), 1);
+        assert!((one_and_a_half * 1.5 - one).abs() < 1e-3, "{one_and_a_half} {one}");
+        let px = crate::sbs::eye_shift_px(0, 1000.0, 0.1, sbs_params(), crate::sbs::focal_px(centre_camera().0, 800.0));
+        assert!((one_and_a_half - px / 1.5).abs() < 1e-3);
     }
 }

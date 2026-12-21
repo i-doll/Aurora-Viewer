@@ -317,6 +317,8 @@ const MODE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Bridge {
+    /// Keep an existing Firestorm chat bridge only with explicit MCP permission.
+    pub keep_chat_bridge: bool,
     agent: Uuid,
     region: Option<u64>,
     folder: Uuid,
@@ -1032,10 +1034,13 @@ impl Bridge {
                 candidate,
                 since: Some(now),
                 disabled: self.disabled,
+                keep_chat_bridge: self.keep_chat_bridge,
                 ..Default::default()
             };
         }
-        self.detach_firestorm(world, now);
+        if !self.keep_chat_bridge {
+            self.detach_firestorm(world, now);
+        }
         if self.disabled {
             self.hold_off(now);
             self.detach_own(world, now);

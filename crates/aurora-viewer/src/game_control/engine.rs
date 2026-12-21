@@ -451,12 +451,19 @@ impl Engine {
         }
     }
 
+    /// Share the sequence number without consuming the physical controller's
+    /// pending changes or rescheduling its resends for a synthetic packet.
+    pub(crate) fn next_packet_number(&mut self) -> u8 {
+        let packet = self.packet;
+        self.packet = self.packet.wrapping_add(1);
+        packet
+    }
+
     /// The message of a due frame (sendGameControlData): the next packet
     /// number, the packing, then updateResendPeriod.
     pub fn packet(&mut self, now: Instant) -> Packet {
         let s = self.state;
-        let packet = self.packet;
-        self.packet = self.packet.wrapping_add(1);
+        let packet = self.next_packet_number();
         let mut n = NUM_AXES;
         while n > 0 && s.axes[n - 1] == 0 {
             n -= 1;

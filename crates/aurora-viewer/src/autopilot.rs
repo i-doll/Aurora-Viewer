@@ -343,6 +343,9 @@ pub struct FlightResponse {
 }
 
 impl AutoPilot {
+    pub(crate) fn set_mcp_stop_distance(&mut self, distance: f32) {
+        self.stop_distance = distance;
+    }
     pub fn set_follow_distance(&mut self, distance: f32, position: Vec3) {
         let distance = FollowSettings {
             distance,

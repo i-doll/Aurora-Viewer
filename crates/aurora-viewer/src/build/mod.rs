@@ -1320,6 +1320,10 @@ pub struct BuildTool {
     /// ObjectProperties of selected objects.
     pub props: HashMap<Uuid, ObjectProps>,
     pub cam: Cam,
+    /// In the side-by-side glasses mode, the centre camera the world guides
+    /// are projected with: each eye moves them to its own view, as it does
+    /// every world label. None otherwise (`cam`).
+    pub guide_cam: Option<Cam>,
     /// Commands to send (drained by the app).
     pub out: Vec<NetCommand>,
     /// Materials saved from the PBR panel, waiting for their upload's answer.
@@ -1456,6 +1460,7 @@ impl Default for BuildTool {
             pending_unlink: None,
             props: HashMap::new(),
             cam: Cam::default(),
+            guide_cam: None,
             out: Vec::new(),
             material_uploads: Default::default(),
             worn_item_edits: Vec::new(),
@@ -3832,7 +3837,8 @@ impl BuildTool {
         if !self.open || self.tool != Tool::Edit || self.cam.hud.is_some() || self.replacement_active() || self.ui.color_picker.pipette {
             return;
         }
-        let p = draw::Painter3d::new(crate::ui::hud::world_painter(ctx), &self.cam, *pal);
+        let cam = self.guide_cam.as_ref().unwrap_or(&self.cam);
+        let p = draw::Painter3d::new(crate::ui::hud::world_painter(ctx), cam, *pal);
         self.manip
             .draw_world_guides(&p, world, s, &self.selection, self.selection_linked, self.effective_mode(mods));
     }

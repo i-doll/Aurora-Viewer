@@ -72,8 +72,18 @@ fn demo_action() -> Option<PlateClick> {
 }
 
 /// The plate under `pointer`: the last drawn (the nearest) wins.
-pub(super) fn plate_at(tags: &[ui::hud::NameTag], pointer: egui::Pos2) -> Option<Uuid> {
-    tags.iter().rev().find(|t| t.rect.contains(pointer)).map(|t| t.id)
+/// `shift`: in the side-by-side mode, the plates are found where the left
+/// eye draws them, whose picture the pointer is on.
+pub(super) fn plate_at(
+    tags: &[ui::hud::NameTag],
+    pointer: egui::Pos2,
+    shift: Option<&super::sbs_mode::LeftEyeShift>,
+    pixels_per_point: f32,
+) -> Option<Uuid> {
+    tags.iter()
+        .rev()
+        .find(|t| super::sbs_mode::left_eye_rect(t.rect, t.at, shift, pixels_per_point).contains(pointer))
+        .map(|t| t.id)
 }
 
 /// Candidates captured at the press, frontmost first. Compare with the
@@ -186,10 +196,11 @@ impl App {
         let Some(ray) = ray else { return Vec::new() };
         let ppp = self.egui_ctx.pixels_per_point().max(0.1);
         let pointer = egui::pos2(self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp);
+        let shift = self.sbs_tag_shift.as_ref();
         self.name_tags
             .iter()
             .rev()
-            .filter(|t| t.rect.contains(pointer))
+            .filter(|t| super::sbs_mode::left_eye_rect(t.rect, t.at, shift, ppp).contains(pointer))
             .filter_map(|t| Some((t.id, t.point(ray)?)))
             .collect()
     }
@@ -227,7 +238,10 @@ impl App {
     /// Before the plates are drawn: the one under the pointer, from the
     /// rectangles of the last frame, and the settings they follow.
     pub(super) fn update_plate_hover(&mut self, ctx: &egui::Context) {
-        self.plate_hover = self.plate_pointer(ctx).and_then(|pointer| plate_at(&self.name_tags, pointer));
+        let ppp = ctx.pixels_per_point().max(0.1);
+        self.plate_hover = self
+            .plate_pointer(ctx)
+            .and_then(|pointer| plate_at(&self.name_tags, pointer, self.sbs_tag_shift.as_ref(), ppp));
         self.plates.hovered = self.plate_hover;
         self.plates.expand_on_hover = self.settings.plates_hover_expand;
         self.plates.friend_tint = self.settings.plates_friend_tint;
@@ -429,9 +443,9 @@ mod tests {
         let far = tag(1, egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 60.0)));
         let near = tag(2, egui::Rect::from_min_size(egui::pos2(150.0, 120.0), egui::vec2(200.0, 60.0)));
         let tags = [far, near];
-        assert_eq!(plate_at(&tags, egui::pos2(160.0, 130.0)), Some(Uuid::from_u128(2)));
-        assert_eq!(plate_at(&tags, egui::pos2(110.0, 105.0)), Some(Uuid::from_u128(1)));
-        assert_eq!(plate_at(&tags, egui::pos2(10.0, 10.0)), None);
+        assert_eq!(plate_at(&tags, egui::pos2(160.0, 130.0), None, 1.0), Some(Uuid::from_u128(2)));
+        assert_eq!(plate_at(&tags, egui::pos2(110.0, 105.0), None, 1.0), Some(Uuid::from_u128(1)));
+        assert_eq!(plate_at(&tags, egui::pos2(10.0, 10.0), None, 1.0), None);
     }
 
     #[test]

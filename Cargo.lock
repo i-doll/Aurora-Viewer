@@ -781,6 +781,7 @@ dependencies = [
  "gilrs-core",
  "glam 0.34.3",
  "hidapi",
+ "httparse",
  "iana-time-zone",
  "image",
  "keyring",

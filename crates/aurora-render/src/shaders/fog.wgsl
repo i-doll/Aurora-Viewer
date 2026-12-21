@@ -102,39 +102,22 @@ fn fog_column_dir(uv: vec2<f32>) -> vec3<f32> {
 
 // The terrain or the water under `xy` (fog_ground.rs, its raw heights,
 // bilinear between its 4 m cells): far below everything away from the map.
-fn fog_ground_raw(xy: vec2<f32>) -> f32 {
+fn fog_ground_levels(xy: vec2<f32>) -> vec2<f32> {
+    // Raw floor and smoothed pooling level share the same four texels.
+    let outside = vec2<f32>(-1e9, frame.fog_look[0].z);
     let side = fp.ground.z;
-    if (side <= 0.0) { return -1e9; }
+    if (side <= 0.0) { return outside; }
     let uv = (xy - fp.ground.xy) / side;
-    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return -1e9; }
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return outside; }
     let size = i32(textureDimensions(fog_ground).x);
     let pos = clamp(uv * f32(size) - 0.5, vec2<f32>(0.0), vec2<f32>(f32(size - 1)));
     let i = vec2<i32>(floor(pos));
     let j = min(i + vec2<i32>(1), vec2<i32>(size - 1));
     let f = fract(pos);
-    let a = textureLoad(fog_ground, i, 0).x;
-    let b = textureLoad(fog_ground, vec2<i32>(j.x, i.y), 0).x;
-    let c = textureLoad(fog_ground, vec2<i32>(i.x, j.y), 0).x;
-    let d = textureLoad(fog_ground, j, 0).x;
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-// The ground the fog pools on under `xy` (fog_ground.rs): its smoothed
-// level, or the camera's away from the map.
-fn fog_ground_level(xy: vec2<f32>) -> f32 {
-    let side = fp.ground.z;
-    if (side <= 0.0) { return frame.fog_look[0].z; }
-    let uv = (xy - fp.ground.xy) / side;
-    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return frame.fog_look[0].z; }
-    let size = i32(textureDimensions(fog_ground).x);
-    let pos = clamp(uv * f32(size) - 0.5, vec2<f32>(0.0), vec2<f32>(f32(size - 1)));
-    let i = vec2<i32>(floor(pos));
-    let j = min(i + vec2<i32>(1), vec2<i32>(size - 1));
-    let f = fract(pos);
-    let a = textureLoad(fog_ground, i, 0).y;
-    let b = textureLoad(fog_ground, vec2<i32>(j.x, i.y), 0).y;
-    let c = textureLoad(fog_ground, vec2<i32>(i.x, j.y), 0).y;
-    let d = textureLoad(fog_ground, j, 0).y;
+    let a = textureLoad(fog_ground, i, 0).xy;
+    let b = textureLoad(fog_ground, vec2<i32>(j.x, i.y), 0).xy;
+    let c = textureLoad(fog_ground, vec2<i32>(i.x, j.y), 0).xy;
+    let d = textureLoad(fog_ground, j, 0).xy;
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
@@ -170,19 +153,20 @@ fn fog_sun_shadow(p: vec3<f32>, dist: f32) -> f32 {
 // past it the shelter map's (open sky or not), blended over its last
 // metres.
 fn fog_open(p: vec3<f32>) -> f32 {
-    let sky = 1.0 - fog_sheltered(p);
     let cell = fp.flow.w;
-    if (cell <= 0.0) { return sky; }
+    if (cell <= 0.0) { return 1.0 - fog_sheltered(p); }
     let size = vec3<f32>(fp.flow_dims.xyz) * cell;
     // (half a cell up: a floor's cell is solid, and read at the point the
     // fog lying on it took half of that; a ceiling lets it a quarter of a
     // metre further down)
     let c = (p + vec3<f32>(0.0, 0.0, cell * 0.5) - fp.flow.xyz) / size;
-    if (any(c <= vec3<f32>(0.0)) || any(c >= vec3<f32>(1.0))) { return sky; }
+    if (any(c <= vec3<f32>(0.0)) || any(c >= vec3<f32>(1.0))) { return 1.0 - fog_sheltered(p); }
     let flow = textureSampleLevel(fog_flow, lin_clamp, c, 0.0).x;
     // within 2 m of the grid's sides, toward the shelter map's
     let edge = min(min(c, vec3<f32>(1.0) - c) * size, vec3<f32>(2.0));
-    return mix(sky, flow, min(min(edge.x, edge.y), edge.z) * 0.5);
+    let weight = min(min(edge.x, edge.y), edge.z) * 0.5;
+    if (weight >= 1.0) { return flow; }
+    return mix(1.0 - fog_sheltered(p), flow, weight);
 }
 
 // The fog's density at `p` (1/m): its ground density, thinning with the
@@ -192,8 +176,8 @@ fn fog_open(p: vec3<f32>) -> f32 {
 // read at the level as coarse as it (fog.rs `noise_levels`), so that far
 // froxels, metres wide, see its wisps averaged and not one point of them
 // that slides as the camera turns.
-fn fog_density(p: vec3<f32>, open: f32, footprint: f32) -> f32 {
-    let base = fog_ground_level(p.xy);
+fn fog_density(p: vec3<f32>, open: f32, footprint: f32, base: f32) -> f32 {
+    if (open == 0.0) { return 0.0; }
     let share = fog_height_share(p.z, base);
     let q = p + fp.noise.xyz;
     let texels = f32(textureDimensions(fog_noise).x);
@@ -331,10 +315,10 @@ fn inject(@builtin(global_invocation_id) id: vec3<u32>) {
     // the ground is never seen, and counted as none it thinned the froxels
     // the ground cuts through, more or less as it cut each slice, in bands
     // across the ground at the slices' distances
-    let ground = fog_ground_raw(p.xy);
-    let at = vec3<f32>(p.xy, max(p.z, ground + 0.25));
+    let ground = fog_ground_levels(p.xy);
+    let at = vec3<f32>(p.xy, max(p.z, ground.x + 0.25));
     let open = fog_open(at);
-    let sigma = fog_density(at, open, footprint);
+    let sigma = fog_density(at, open, footprint, ground.y);
     var scatter = vec3<f32>(0.0);
     if (sigma > 1e-7) {
         let g = frame.fog_look[1].w;
@@ -423,7 +407,7 @@ fn flow_step(@builtin(global_invocation_id) id: vec3<u32>) {
     let solid = (textureLoad(fog_solid, c, 0).x >> 1u) == fp.flow_dims.w;
     // (a metre of slack: the map's cells are 4 m, a slope between them is
     // not a plane, and the air just over the ground is where fog lies)
-    let under = p.z < fog_ground_raw(p.xy) - 1.0;
+    let under = p.z < fog_ground_levels(p.xy).x - 1.0;
     if (!solid && !under) {
         if (fog_sheltered(p) < 0.5) {
             v = 1.0;

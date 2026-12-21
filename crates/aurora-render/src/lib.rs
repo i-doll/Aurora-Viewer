@@ -204,6 +204,8 @@ mod rt_light_changes;
 mod rt_lights_debug;
 mod rt_noise;
 mod rt_shadows;
+pub mod sbs;
+mod sbs_present;
 pub mod second_view;
 mod selection;
 mod setup_work;
@@ -616,6 +618,11 @@ mod shader_tests {
     #[test]
     fn dlss_fg_ui_shader_is_valid() {
         validate(include_str!("shaders/dlss_fg_ui.wgsl"));
+    }
+
+    #[test]
+    fn dlss_fg_labels_shader_is_valid() {
+        validate(include_str!("shaders/dlss_fg_labels.wgsl"));
     }
 
     #[test]

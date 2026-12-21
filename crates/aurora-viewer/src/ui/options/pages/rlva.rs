@@ -22,12 +22,10 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("rlva-title"), |cx| {
         cx.keywords("RLVa RLV RestrainedLove")
             .toggle(tr!("rlva-enable"), tr!("rlva-enable-hint"), &field!(rlva_enabled));
-        // once RLVa runs, a change waits for the next start (the Legacy
-        // Viewer's "(requires restart)" beside its checkbox)
         cx.note(match (cx.st.rlva_waits, cx.s.rlva_enabled) {
-            (true, true) => tr!("rlva-toggle-enabled-restart"),
-            (true, false) => tr!("rlva-toggle-disabled-restart"),
-            (false, _) => tr!("rlva-restart-hint"),
+            (true, true) => tr!("rlva-toggle-enabled-next-login"),
+            (true, false) => tr!("rlva-toggle-disabled-next-login"),
+            (false, _) => tr!("rlva-login-hint"),
         });
         cx.link_as("rlva.tools")
             .keywords("RLVa RLV console locks exceptions modifiers")
@@ -45,6 +43,11 @@ pub fn page(cx: &mut Cx) {
             tr!("rlva-redirect-typing-hint"),
             &field!(rlva.show_redirect_typing),
         );
+        cx.keywords("object chat relay impersonation redirchat").toggle(
+            tr!("rlva-link-relayed-chat"),
+            tr!("rlva-link-relayed-chat-hint"),
+            &field!(rlva.link_relayed_chat),
+        );
         cx.toggle(
             tr!("rlva-replace-unlocked"),
             tr!("rlva-replace-unlocked-hint"),
@@ -54,6 +57,11 @@ pub fn page(cx: &mut Cx) {
             tr!("rlva-experimental"),
             &read_at_login(tr!("rlva-experimental-hint")),
             &field!(rlva.experimental_commands),
+        );
+        cx.toggle(
+            tr!("rlva-lock-mouselook"),
+            tr!("rlva-lock-mouselook-hint"),
+            &field!(rlva.lock_mouselook),
         );
         cx.toggle(
             tr!("rlva-debug-commands"),

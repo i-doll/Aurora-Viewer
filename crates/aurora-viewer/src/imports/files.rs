@@ -307,12 +307,78 @@ pub(super) fn local_image(pixels: DecodedImage, name: String) -> LocalImage {
         stored: None,
     }
 }
+
+// A file picked in the viewer can refer to assets elsewhere. An MCP request
+// authorizes a narrower set of reads. Pass this through explicitly so a job
+// never changes the rights of a concurrent interactive import.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Viewer,
+    Scoped,
+}
+impl Access {
+    fn sidecar(root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
+        let decoded = decode_uri(uri)?;
+        if decoded.contains([':', '\\']) || decoded.starts_with('/') {
+            return Err(AssetError::invalid("non-local import resource"));
+        }
+        let mut path = root.to_path_buf();
+        for part in Path::new(&decoded).components() {
+            match part {
+                std::path::Component::Normal(name) => path.push(name),
+                std::path::Component::CurDir => continue,
+                _ => return Err(AssetError::invalid("resource outside import directory")),
+            }
+            let meta = path
+                .symlink_metadata()
+                .map_err(|_| AssetError::invalid("missing import resource"))?;
+            if meta.is_symlink() || (!meta.is_file() && !meta.is_dir()) {
+                return Err(AssetError::invalid("linked import resource"));
+            }
+        }
+        let resolved = path.canonicalize().map_err(|_| AssetError::invalid("missing import resource"))?;
+        let ext = resolved.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !resolved.starts_with(root)
+            || !matches!(
+                ext.as_str(),
+                "bin" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "webp" | "ktx2" | "j2c" | "jp2"
+            )
+            || !resolved.metadata().is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024 * 1024)
+        {
+            return Err(AssetError::invalid("invalid import resource"));
+        }
+        Ok(resolved)
+    }
+    fn relative(self, root: &Path, uri: &str) -> Result<Vec<u8>, AssetError> {
+        match self {
+            Self::Viewer => relative(root, uri),
+            Self::Scoped => read_document(&Self::sidecar(root, uri)?, true),
+        }
+    }
+    fn collada(self, root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
+        match self {
+            Self::Viewer => collada_image_path(root, uri),
+            Self::Scoped => Self::sidecar(root, uri),
+        }
+    }
+}
 pub(super) fn mesh_scene(
     path: &Path,
     data: &[u8],
     assume_meters: bool,
     document: Option<Document>,
     model_limit: u32,
+) -> Result<(aurora_assets::import_mesh::Scene, HashMap<usize, LocalImage>), AssetError> {
+    mesh_scene_with_access(path, data, assume_meters, document, model_limit, Access::Viewer)
+}
+
+fn mesh_scene_with_access(
+    path: &Path,
+    data: &[u8],
+    assume_meters: bool,
+    document: Option<Document>,
+    model_limit: u32,
+    access: Access,
 ) -> Result<(aurora_assets::import_mesh::Scene, HashMap<usize, LocalImage>), AssetError> {
     let root = path
         .parent()
@@ -333,7 +399,8 @@ pub(super) fn mesh_scene(
             if !used_images.contains(index) {
                 continue;
             }
-            match collada_image_path(&root, uri)
+            match access
+                .collada(&root, uri)
                 .and_then(|path| read(&path))
                 .and_then(|bytes| import_texture::decode_map(&bytes))
             {
@@ -347,7 +414,7 @@ pub(super) fn mesh_scene(
     } else {
         let doc = match document {
             Some(doc) => doc,
-            None => Document::parse_mesh(data, |uri| relative(&root, uri))?,
+            None => Document::parse_mesh(data, |uri| access.relative(&root, uri))?,
         };
         let mut scene = aurora_assets::import_mesh::gltf::parse_with_options(&doc, &skeleton, model_limit)?;
         for key in ["buffers", "images"] {
@@ -364,7 +431,7 @@ pub(super) fn mesh_scene(
             let material = &scene.materials[index];
             for index in material.images.iter().flatten() {
                 if !images.contains_key(index) {
-                    let result = doc.image(*index, |uri| relative(&root, uri)).and_then(|image| match image {
+                    let result = doc.image(*index, |uri| access.relative(&root, uri)).and_then(|image| match image {
                         Image::Bytes(bytes) => import_texture::decode_map(&bytes),
                         Image::Existing(_) => Err(AssetError::invalid("existing mesh texture")),
                     });
@@ -394,9 +461,25 @@ pub(super) fn load(
     prefs: &Preferences,
     local: bool,
 ) -> Result<Vec<Entry>, AssetError> {
+    load_with_access(path, choice, options, sound_limit, prefs, local, Access::Viewer)
+}
+
+pub(crate) fn load_scoped(path: &Path, choice: Choice, prefs: &Preferences) -> Result<Vec<Entry>, AssetError> {
+    load_with_access(path, choice, prefs.texture(), 10, prefs, false, Access::Scoped)
+}
+
+fn load_with_access(
+    path: &Path,
+    choice: Choice,
+    options: import_texture::Options,
+    sound_limit: u32,
+    prefs: &Preferences,
+    local: bool,
+    access: Access,
+) -> Result<Vec<Entry>, AssetError> {
     let started = std::time::SystemTime::now();
     // every file read, as it was just before its read
-    let (entries, before) = recording(|| load_read(path, choice, options, sound_limit, prefs, local));
+    let (entries, before) = recording(|| load_read(path, choice, options, sound_limit, prefs, local, access));
     let mut entries = entries?;
     let mut first: Option<Arc<Preferences>> = None;
     for entry in &mut entries {
@@ -444,6 +527,7 @@ fn load_read(
     sound_limit: u32,
     prefs: &Preferences,
     local: bool,
+    access: Access,
 ) -> Result<Vec<Entry>, AssetError> {
     let data = read(path)?;
     let extension = path
@@ -476,7 +560,7 @@ fn load_read(
             .ok_or_else(|| AssetError::invalid("asset directory"))?
             .canonicalize()
             .map_err(|_| AssetError::invalid("asset directory"))?;
-        Some(Document::parse_mesh(&data, |uri| relative(&root, uri))?)
+        Some(Document::parse_mesh(&data, |uri| access.relative(&root, uri))?)
     } else {
         None
     };
@@ -490,12 +574,13 @@ fn load_read(
             }));
     let source = match extension.as_str() {
         "dae" | "gltf" | "glb" if choice == Choice::Mesh || detected_mesh => {
-            let (scene, images) = mesh_scene(
+            let (scene, images) = mesh_scene_with_access(
                 path,
                 &data,
                 local && prefs.local_assume_meters,
                 document.take(),
                 prefs.mesh_model_limit,
+                access,
             )?;
             let mut draft = mesh::Draft::new(scene, images);
             draft.lod_suffixes = prefs.mesh_suffixes.clone();
@@ -509,7 +594,7 @@ fn load_read(
                 }
             }
             for (level, candidate) in lods::candidates(path, prefs) {
-                if candidate.is_file() {
+                if access == Access::Viewer && candidate.is_file() {
                     match read(&candidate)
                         .and_then(|data| mesh_scene(&candidate, &data, local && prefs.local_assume_meters, None, prefs.mesh_model_limit))
                     {
@@ -568,7 +653,7 @@ fn load_read(
                 .map_err(|_| AssetError::invalid("material directory"))?;
             let doc = match document {
                 Some(doc) => doc,
-                None => Document::parse(&data, |uri| relative(&root, uri))?,
+                None => Document::parse(&data, |uri| access.relative(&root, uri))?,
             };
             let mut cache = HashMap::<usize, LocalImage>::new();
             let mut entries = Vec::new();
@@ -583,7 +668,7 @@ fn load_read(
                         let image = if let Some(image) = cache.get(&index) {
                             image.clone()
                         } else {
-                            match doc.image(index, |uri| relative(&root, uri))? {
+                            match doc.image(index, |uri| access.relative(&root, uri))? {
                                 Image::Existing(_) => return Err(AssetError::invalid("unexpected existing image")),
                                 Image::Bytes(bytes) => {
                                     let pixels = Arc::new(import_texture::decode_map(&bytes)?);
@@ -633,7 +718,7 @@ fn load_read(
                     }
                 }
                 let occlusion = if let Some(occlusion) = material.occlusion.filter(|i| Some(*i) != material.images[2]) {
-                    match doc.image(occlusion, |uri| relative(&root, uri))? {
+                    match doc.image(occlusion, |uri| access.relative(&root, uri))? {
                         Image::Bytes(bytes) => Some(import_texture::decode_map(&bytes)?),
                         Image::Existing(_) => {
                             return Err(AssetError::Unsupported(
@@ -2811,5 +2896,36 @@ mod tests {
         }
         assert!(relative_path(&files.0, &without_prefix).is_err());
         assert_eq!(decode_uri("carte%20%C3%A9t%C3%A9+1.png").expect("UTF-8"), "carte été+1.png");
+    }
+}
+
+#[cfg(test)]
+mod scoped_resource_tests {
+    use super::*;
+    #[test]
+    fn rejects_paths_that_leave_the_model_directory() {
+        let root = std::env::temp_dir().join(format!("model-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("model.bin"), b"data").unwrap();
+        let root = root.canonicalize().unwrap();
+        assert_eq!(Access::Scoped.relative(&root, "model.bin").unwrap(), b"data");
+        for uri in [
+            "../model.bin",
+            "%2e%2e/model.bin",
+            "/model.bin",
+            "file:///model.bin",
+            "https://example.org/model.bin",
+            "%5c%5cserver/model.bin",
+        ] {
+            assert!(Access::Scoped.relative(&root, uri).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("model.bin"), root.join("link.bin")).unwrap();
+            assert!(Access::Scoped.relative(&root, "link.bin").is_err());
+            std::fs::remove_file(root.join("link.bin")).unwrap();
+        }
+        std::fs::remove_file(root.join("model.bin")).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 }

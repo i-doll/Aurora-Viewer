@@ -77,6 +77,9 @@ impl ExitPrompt {
         self.open = false;
         Some(action)
     }
+    pub(crate) fn leaving(&self) -> bool {
+        self.pending.is_some()
+    }
     /// Quit confirmed, the viewer waiting for the logout reply to close.
     pub fn quitting(&self) -> bool {
         matches!(self.pending, Some((Action::Quit, _)))

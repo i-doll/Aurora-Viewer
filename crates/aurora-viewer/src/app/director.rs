@@ -429,7 +429,7 @@ impl App {
         }
     }
 
-    /// Start a film of frames of `size`: through the ffmpeg found, in the
+    /// Start a film of the window's frames, `size`: through the ffmpeg found, in the
     /// format chosen, into a new file of the films' folder. With a track to
     /// play, the film is its playback (no start delay: nothing else films);
     /// without one, the live view until Record is pressed again.
@@ -458,7 +458,7 @@ impl App {
                 }
                 let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
                 let out = recorder::free_path(&folder, &stamp, format);
-                let crop = recorder::picture(size, self.director.d.format.aspect(), format);
+                let crop = recorder::picture(size, live_film_aspect(self.director.d.format.aspect(), self.sbs.active()), format);
                 sound = super::director_render::sound_for(&options, tool, self.audio_engine.is_some()).map(|e| (e, tool.path.clone()));
                 // (with sound, the picture alone first; both in `out` at the end)
                 let picture = if sound.is_some() {
@@ -524,7 +524,7 @@ impl App {
             if self.director.recording.is_some() {
                 self.director_record_stop();
             } else if self.director.finishing.is_none() && !self.director_films_finishing() && !self.director_rendering() {
-                self.director_record_start(renderer.size());
+                self.director_record_start(renderer.surface_size());
             }
             // the film's first frame is the next one: this frame was laid
             // out before the recording began (its HUDs, its transparency)
@@ -568,7 +568,7 @@ impl App {
     /// under its other camera rules the track is bounded like the avatar's
     /// view), or the view is a headset's.
     pub(super) fn director_restricted(&self) -> bool {
-        self.world.rlva.camera_view_held() || self.vr_camera.is_some()
+        self.world.rlva.camera_view_held() || self.camera.rlva_mouselook_locked() || self.vr_camera.is_some()
     }
 
     /// The current view, as a keyframe keeps it.
@@ -690,9 +690,15 @@ impl App {
         }
         let hide = self.director.d.playing() && self.director.d.hide_pointer && !self.exit_prompt.open;
         if hide != self.director.pointer_hidden {
-            window.set_cursor_visible(!hide);
+            // (the side-by-side mode keeps the system cursor hidden)
+            window.set_cursor_visible(!hide && !self.sbs.active());
             self.director.pointer_hidden = hide;
         }
+    }
+
+    /// A playback hides the pointer.
+    pub(super) fn director_pointer_hidden(&self) -> bool {
+        self.director.pointer_hidden
     }
 
     /// Escape ends a playback or a scrub, or the choosing in the scene the
@@ -1283,9 +1289,33 @@ impl App {
     }
 }
 
+/// The proportions a live film is cut to: the Director's format, except in
+/// the side-by-side glasses mode, whose frames hold both eyes side by side
+/// and are recorded whole.
+fn live_film_aspect(format: Option<f32>, sbs: bool) -> Option<f32> {
+    format.filter(|_| !sbs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_side_by_side_live_film_is_recorded_whole() {
+        let wide = Some(16.0 / 9.0);
+        for format in recorder::Format::ALL {
+            // both eyes of the glasses' screen, as they are shown
+            assert_eq!(
+                recorder::picture((3840, 1080), live_film_aspect(wide, true), format),
+                [3840, 1080, 0, 0]
+            );
+            // without the mode, the Director's format cuts the window
+            assert_eq!(
+                recorder::picture((3840, 1080), live_film_aspect(wide, false), format),
+                [1920, 1080, 960, 0]
+            );
+        }
+    }
 
     #[test]
     fn a_levelled_arrival_levels_the_roll_given_back_on_close() {

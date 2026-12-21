@@ -200,10 +200,10 @@ fn height_grad(hf: f32, t: f32, top: f32) -> f32 {
     return base_ramp * top_fall;
 }
 
-fn density(p: vec3f, w: vec4f, off: vec2f, full: bool) -> f32 {
+fn density_and_shade(p: vec3f, w: vec4f, off: vec2f, full: bool) -> vec2f {
     let h = height_of(p);
     let hf = (h - u.layer.x) / (top_km() - u.layer.x);
-    if hf <= 0.0 || hf >= 1.0 || w.r < 0.01 { return 0.0; }
+    if hf <= 0.0 || hf >= 1.0 || w.r < 0.01 { return vec2f(0.0); }
     let t = u.layer.z;
     let q = vec3f(p.x + off.x, h, p.z + off.y);
     let n = textureSampleLevel(base_t, samp, vec3f(q.x, q.y * BASE_Y, q.z) / BASE_KM, 0.0);
@@ -230,7 +230,7 @@ fn density(p: vec3f, w: vec4f, off: vec2f, full: bool) -> f32 {
     // A shape that only just passes the cut is a speck, not a cloud: the
     // soft edge starts a little above it (heaps only).
     base *= mix(smoothstep(0.04, 0.24, base), 1.0, w.g) * mix(0.55, 1.0, cov);
-    if !full || base <= 0.0 { return base; }
+    if !full || base <= 0.0 { return vec2f(base, n.g); }
     let c = textureSampleLevel(curl_t, samp, q.xz / CURL_KM, 0.0).xy * 2.0 - 1.0;
     let qd = q + vec3f(c.x, 0.0, c.y) * 0.12 * (1.0 - hf);
     let d = textureSampleLevel(detail_t, samp, qd / DETAIL_KM, 0.0);
@@ -239,7 +239,19 @@ fn density(p: vec3f, w: vec4f, off: vec2f, full: bool) -> f32 {
     // detail eats the thin edges of the shape and leaves its core.
     let m = mix(df, 1.0 - df, saturate(hf * 4.0));
     let er = mix(0.3, 0.45, t);
-    return saturate(remap(base, m * er, 1.0, 0.0, 1.0));
+    return vec2f(saturate(remap(base, m * er, 1.0, 0.0, 1.0)), n.g);
+}
+
+// Light rays and upward sky taps often leave the cloud layer.
+// Reject them before fetching the weather map, using density's bounds.
+fn light_density(p: vec3f, off: vec2f) -> f32 {
+    let h = height_of(p);
+    if h <= u.layer.x || h >= top_km() { return 0.0; }
+    return density(p, weather_at(p, off), off, false);
+}
+
+fn density(p: vec3f, w: vec4f, off: vec2f, full: bool) -> f32 {
+    return density_and_shade(p, w, off, full).x;
 }
 
 // ---------------------------------------------------------------- lighting
@@ -310,6 +322,7 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
     let len = t1 - t0;
     let sun = yup(u.sun.xyz);
     let ct = dot(dir, sun);
+    let phase = min(mie(ct), 1.2);
     var wsum = 0.0;
     // Steps grow with the distance, but a grazing ray crosses tens of km of
     // layer: the warp is eased so that no step is longer than STEP_MAX_KM
@@ -329,7 +342,8 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
         var ds = len * warp * pow(x, warp - 1.0) / f32(n);
         var p = dir * tt;
         var w = weather_at(p, off);
-        var dens = density(p, w, off, true);
+        var sample_pair = density_and_shade(p, w, off, true);
+        var dens = sample_pair.x;
         // The step that enters a cloud: the edge is found by bisection
         // between the last empty sample and this one, so that it does not
         // sit on the step grid, and the step only counts from the edge.
@@ -339,13 +353,14 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
             for (var k = 0; k < 4; k++) {
                 let mid = 0.5 * (lo + hi);
                 let pm = dir * mid;
-                if density(pm, weather_at(pm, off), off, false) > 0.002 { hi = mid; } else { lo = mid; }
+                if light_density(pm, off) > 0.002 { hi = mid; } else { lo = mid; }
             }
             ds = min(ds, tt - hi + 0.5 * (hi - lo));
             tt = 0.5 * (hi + tt);
             p = dir * tt;
             w = weather_at(p, off);
-            dens = density(p, w, off, true);
+            sample_pair = density_and_shade(p, w, off, true);
+            dens = sample_pair.x;
         }
         prev_t = t0 + len * pow(x, warp);
         prev_in = dens > 0.002;
@@ -358,11 +373,11 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
             var lp = p;
             for (var j = 0u; j < lsteps; j++) {
                 lp += sun * ls;
-                od += density(lp, weather_at(lp, off), off, false) * ls;
+                od += light_density(lp, off) * ls;
                 ls *= 1.7;
             }
             let fp = lp + sun * 1.2;
-            od += density(fp, weather_at(fp, off), off, false);
+            od += light_density(fp, off);
             od *= SIGMA * u.drift.w;
             var s = 0.0;
             var a = 1.0;
@@ -370,26 +385,26 @@ fn march(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f) -> Res {
             var cc = 1.0;
             for (var o = 0u; o < 3u; o++) {
                 // each octave scatters more evenly (multiple scattering)
-                s += a * exp(-od * b) * mix(0.25 / PI, min(mie(ct), 1.2), cc);
+                s += a * exp(-od * b) * mix(0.25 / PI, phase, cc);
                 a *= 0.5;
                 b *= 0.5;
                 cc *= 0.5;
             }
             let powder = 1.0 - 0.6 * exp(-sigma * 0.15);
             let hf = saturate((height_of(p) - u.layer.x) / (top_km() - u.layer.x));
-            // The sky light reaches a point through the cloud above it: one
-            // tap straight up darkens the undersides and the cores.
+            // The sky light reaches a point through the cloud above it: three
+            // taps straight up darken the undersides and the cores.
             let up = normalize(p + vec3f(0.0, r_planet(), 0.0));
             let ap = p + up * 0.3;
             let bp = p + up * 0.6;
             let cp = p + up * 1.0;
-            let sky_od = (density(ap, weather_at(ap, off), off, false) * 0.3 + density(bp, weather_at(bp, off), off, false) * 0.4
-                + density(cp, weather_at(cp, off), off, false) * 0.4) * SIGMA * u.drift.w;
+            let sky_od = (light_density(ap, off) * 0.3 + light_density(bp, off) * 0.4
+                + light_density(cp, off) * 0.4) * SIGMA * u.drift.w;
             let sky_vis = mix(0.25, 1.0, exp(-sky_od * 0.012));
             let ls_rad = u.sun_col.rgb * SUN_GAIN * s * 4.0 * PI * powder + u.amb_col.rgb * AMB_GAIN * mix(0.5, 1.0, hf) * sky_vis;
             // A sheet is lit unevenly where it is thick or thin (the base
             // noise's cells, as in `density`): slow light and dark patches.
-            let nb = textureSampleLevel(base_t, samp, vec3f(p.x + off.x, height_of(p) * BASE_Y, p.z + off.y) / BASE_KM, 0.0).g;
+            let nb = sample_pair.y;
             let sheet_shade = mix(mix(0.55, 1.0, saturate(nb * 1.8)), 1.0, u.layer.z);
             let ext = exp(-sigma * ds);
             let absorbed = r.t * (1.0 - ext);

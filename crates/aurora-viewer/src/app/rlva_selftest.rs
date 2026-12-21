@@ -43,6 +43,7 @@ impl App {
         // (named only while profiling: a slow one says which event it was)
         let name = self.frame_profile.enabled().then(|| crate::frame_profile::debug_head(&event, 48));
         let started = Instant::now();
+        self.mcp.observe(&event, sent);
         let app_event = self.bridge_runtime.receive(&mut self.world, event, started, sent);
         if let Some(name) = &name {
             crate::frame_profile::slow_step(&format!("world event {name}"), started);
