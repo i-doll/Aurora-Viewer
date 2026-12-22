@@ -233,7 +233,7 @@ fn resource(uri: &str, load: &mut impl FnMut(&str) -> Result<Vec<u8>, AssetError
             .map_err(|_| AssetError::invalid("base64 resource"));
     }
     if uri.contains("://") || uri.starts_with("//") {
-        return Err(AssetError::Unsupported("remote glTF resource".into()));
+        return Err(AssetError::resource(uri, "is a remote resource"));
     }
     let bytes = load(uri)?;
     check_external_size(bytes.len() as u64)?;
