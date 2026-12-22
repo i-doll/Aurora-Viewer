@@ -42,6 +42,18 @@ For a script inside a rezzed object, use `object.contents` on the relevant prim.
 
 Omitting both selectors resets every modifiable script on the chosen link, or across the linkset if you also omit `link`. This clears script state. Missing, ambiguous and entirely protected selections fail. A mixed selection reports protected scripts in `skipped`. The `reset` count records requests submitted. The simulator does not acknowledge resets, and a later `running` status cannot prove a reset completed.
 
+## Textures and buffers in other folders
+
+`upload.material` and `upload.mesh` read the textures and buffers a `.gltf` or `.dae` file names. By default these must sit in the file's own folder or below it. For a project that keeps them elsewhere, for example `materials/suit.gltf` with `../textures/suit.png`, pass `root`, the absolute path of a directory that holds both:
+
+```json
+{"path": "/projects/suit/materials/suit.gltf", "root": "/projects/suit"}
+```
+
+With `root`, the file being uploaded must be inside that directory, and so must every LOD and physics file. Choose the smallest directory that works, because a model file can name any texture inside it. A path that leaves `root` is refused, even if it comes back in. Symbolic links, absolute paths, URLs, network paths, other file types and files over 256 MiB are always refused.
+
+An error names the file, the resource and the reason, for example `suit.gltf: "../textures/suit.png" was not found`. A mesh is refused for a texture it cannot load only with `textures: true`. Otherwise its textures are not uploaded, and they do not block it.
+
 ## Mesh upload results
 
 A dry run requests the fee and discards the offer without paying. A confirmed call requests its own offer. The manual importer and MCP keep their offers separate.

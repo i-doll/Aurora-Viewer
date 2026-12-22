@@ -2,7 +2,11 @@
 //! anything open in the user's import windows.
 use super::*;
 use crate::{
-    imports::{self, Choice, Entry, Imports, Source, Status, mesh::LodSource},
+    imports::{
+        self, Choice, Entry, Imports, Source, Status,
+        files::{self, Scope},
+        mesh::LodSource,
+    },
     world::inventory::actions,
 };
 use aurora_net::inventory::{
@@ -15,7 +19,7 @@ use std::{
     sync::{Arc, mpsc},
 };
 
-type Prepared = Result<Vec<Entry>, &'static str>;
+type Prepared = Result<Vec<Entry>, String>;
 #[derive(Default)]
 pub(super) struct Uploads(Option<Box<Batch>>);
 struct Batch {
@@ -117,33 +121,68 @@ fn accepts(p: &Path, c: Choice) -> bool {
             | (Choice::Sound, "wav")
     )
 }
-fn local_path(p: &Path) -> bool {
+fn local_path(p: &Path) -> Result<(), &'static str> {
     use std::path::{Component, Prefix};
+    const NOT_LOCAL: &str = "must be an absolute local path";
     if !p.is_absolute() || p.as_os_str().to_string_lossy().starts_with("//") {
-        return false;
+        return Err(NOT_LOCAL);
     }
     let mut current = PathBuf::new();
     for part in p.components() {
         match part {
             Component::Normal(n) if !n.to_string_lossy().contains(':') => {
                 current.push(n);
-                if !current.symlink_metadata().is_ok_and(|m| !m.is_symlink()) {
-                    return false;
+                if current.symlink_metadata().map_err(|e| files::unreadable(&e))?.is_symlink() {
+                    return Err(files::LINKED);
                 }
             }
             Component::Prefix(prefix) if matches!(prefix.kind(), Prefix::Disk(_)) => current.push(part),
             Component::RootDir => current.push(part),
-            _ => return false,
+            _ => return Err(NOT_LOCAL),
         }
     }
-    true
+    Ok(())
 }
-fn valid_file(p: &Path, c: Choice) -> bool {
-    local_path(p) && accepts(p, c) && p.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024 * 1024)
+/// The name errors give a file: its folder is not repeated to the client.
+fn label(p: &Path) -> String {
+    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
 }
-fn files(a: &Value, c: Choice) -> Result<Vec<PathBuf>, &'static str> {
+fn check_file(p: &Path, c: Choice, root: Option<&Path>) -> Result<(), String> {
+    let check = || {
+        local_path(p)?;
+        if !accepts(p, c) {
+            return Err("is not a file type this tool uploads");
+        }
+        let meta = p.symlink_metadata().map_err(|e| files::unreadable(&e))?;
+        if !meta.is_file() {
+            return Err(files::NOT_A_FILE);
+        }
+        if meta.len() > files::SCOPED_LIMIT {
+            return Err(files::TOO_LARGE);
+        }
+        if let Some(root) = root
+            && !p.canonicalize().map_err(|e| files::unreadable(&e))?.starts_with(root)
+        {
+            return Err(r#"is outside "root""#);
+        }
+        Ok(())
+    };
+    check().map_err(|reason| format!("{}: {reason}", label(p)))
+}
+fn root(a: &Value) -> Result<Option<PathBuf>, String> {
+    let Some(root) = a["root"].as_str().map(Path::new) else {
+        return Ok(None);
+    };
+    let check = || {
+        local_path(root)?;
+        let root = root.canonicalize().map_err(|e| files::unreadable(&e))?;
+        if root.is_dir() { Ok(root) } else { Err("is not a directory") }
+    };
+    check().map(Some).map_err(|reason| format!("root: {reason}"))
+}
+fn chosen(a: &Value, c: Choice, root: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     if ["path", "paths", "dir"].iter().filter(|k| a.get(**k).is_some()).count() != 1 {
-        return Err("supply exactly one path, paths or dir");
+        return Err("supply exactly one path, paths or dir".into());
     }
     let mut paths = Vec::new();
     if let Some(path) = a["path"].as_str() {
@@ -154,8 +193,8 @@ fn files(a: &Value, c: Choice) -> Result<Vec<PathBuf>, &'static str> {
         }
     } else if let Some(dir) = a["dir"].as_str() {
         let dir = Path::new(dir);
-        if !local_path(dir) || !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err("expected an absolute directory");
+        if local_path(dir).is_err() || !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err("expected an absolute directory".into());
         }
         for f in dir.read_dir().map_err(|_| "cannot read upload directory")? {
             let path = f.map_err(|_| "cannot list upload files")?.path();
@@ -163,45 +202,51 @@ fn files(a: &Value, c: Choice) -> Result<Vec<PathBuf>, &'static str> {
                 paths.push(path);
             }
             if paths.len() > 100 {
-                return Err("too many files");
+                return Err("too many files".into());
             }
         }
         paths.sort();
     }
-    if !(1..=100).contains(&paths.len()) || paths.iter().any(|p| !valid_file(p, c)) {
-        return Err("expected 1 to 100 regular files of the requested type with absolute paths");
+    if !(1..=100).contains(&paths.len()) {
+        return Err("expected 1 to 100 files of the requested type".into());
+    }
+    for path in &paths {
+        check_file(path, c, root)?;
     }
     if paths.iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum::<u64>() > 512 * 1024 * 1024 {
-        return Err("upload batch too large");
+        return Err("upload batch too large".into());
     }
     Ok(paths)
 }
 fn load(a: &Value, c: Choice, prefs: &imports::Preferences) -> Prepared {
-    let paths = files(a, c)?;
+    let root = root(a)?;
+    let root = root.as_deref();
+    let paths = chosen(a, c, root)?;
+    let read = |path: &Path, c, textures| {
+        files::load_scoped(path, c, prefs, Scope { root, textures }).map_err(|error| format!("{}: {error}", label(path)))
+    };
+    // Only the shape of a LOD or physics file is used, never its textures.
     let extra = |filename: &str| {
         let path = PathBuf::from(filename);
-        if !valid_file(&path, Choice::Mesh) {
-            return Err("invalid mesh file");
-        }
-        let mut entries = imports::files::load_scoped(&path, Choice::Mesh, prefs).map_err(|_| "invalid mesh file")?;
-        match entries.pop().and_then(|e| e.source) {
+        check_file(&path, Choice::Mesh, root)?;
+        match read(&path, Choice::Mesh, false)?.pop().and_then(|e| e.source) {
             Some(Source::Mesh(m)) => Ok((path, m.scene)),
-            _ => Err("could not load mesh file"),
+            _ => Err(format!("{}: could not load mesh file", label(&path))),
         }
     };
     let mut entries = Vec::new();
     for path in paths {
-        entries.extend(imports::files::load_scoped(&path, c, prefs).map_err(|_| "invalid upload file")?);
+        entries.extend(read(&path, c, a["textures"] == true)?);
         if entries.len() > 100 {
-            return Err("too many assets");
+            return Err("too many assets".into());
         }
     }
     if entries.is_empty() || entries.len() > 100 || c == Choice::Mesh && entries.len() != 1 {
-        return Err("unexpected number of upload assets");
+        return Err("unexpected number of upload assets".into());
     }
     for (i, e) in entries.iter_mut().enumerate() {
         if !c.accepts(e) || !matches!(e.status, Status::Ready) {
-            return Err("invalid or unsupported upload file");
+            return Err(format!("{}: invalid or unsupported upload file", label(&e.path)));
         }
         if let Some(name) = a["name"].as_str().or_else(|| a["names"][i].as_str()) {
             e.name = actions::clean_name(name).map_err(|_| "invalid inventory name")?;
@@ -215,7 +260,7 @@ fn load(a: &Value, c: Choice, prefs: &imports::Preferences) -> Prepared {
                 let priority = a["priority"].as_i64().unwrap_or(2);
                 let hand = a["hand_pose"].as_i64().unwrap_or(1);
                 if !(0..=4).contains(&priority) || !(0..=13).contains(&hand) {
-                    return Err("invalid animation priority or hand pose");
+                    return Err("invalid animation priority or hand pose".into());
                 }
                 anim.base_priority = priority as i32;
                 for joint in &mut anim.joints {
@@ -226,14 +271,14 @@ fn load(a: &Value, c: Choice, prefs: &imports::Preferences) -> Prepared {
                 anim.ease_in = a["ease_in"].as_f64().map_or(anim.ease_in, |n| n as f32);
                 anim.ease_out = a["ease_out"].as_f64().map_or(anim.ease_out, |n| n as f32);
                 if ![anim.ease_in, anim.ease_out].iter().all(|x| x.is_finite() && *x >= 0.) {
-                    return Err("invalid ease duration");
+                    return Err("invalid ease duration".into());
                 }
             }
             Source::Mesh(d) => {
                 let options = &mut d.options;
                 options.scale = a["scale"].as_f64().map_or(options.scale, |n| n as f32);
                 if !options.scale.is_finite() || options.scale <= 0. {
-                    return Err("invalid mesh scale");
+                    return Err("invalid mesh scale".into());
                 }
                 options.textures = a["textures"].as_bool().unwrap_or(options.textures);
                 let skinned = d.scene.models.iter().any(|m| m.skin.is_some());
@@ -247,7 +292,7 @@ fn load(a: &Value, c: Choice, prefs: &imports::Preferences) -> Prepared {
                 options.joints = rig["joint_positions"].as_bool().unwrap_or(options.skin && joints);
                 options.lock_scale = rig["lock_scale_if_joint_position"].as_bool().unwrap_or(false);
                 if options.skin && !skinned || options.joints && (!joints || !options.skin) || options.lock_scale && !options.joints {
-                    return Err("unsupported rigging options");
+                    return Err("unsupported rigging options".into());
                 }
                 options.physics_source = match a["physics"].as_str().unwrap_or("none") {
                     "none" => -1,
@@ -265,7 +310,7 @@ fn load(a: &Value, c: Choice, prefs: &imports::Preferences) -> Prepared {
                 };
                 options.decompose = a["analyze"] == true;
                 if options.decompose && options.physics_source == -1 {
-                    return Err("analyze requires a physics shape");
+                    return Err("analyze requires a physics shape".into());
                 }
                 for (level, k) in ["lowest", "low", "medium"].iter().enumerate() {
                     if let Some(f) = a["lods"][*k].as_str().filter(|x| *x != "auto") {
@@ -277,11 +322,11 @@ fn load(a: &Value, c: Choice, prefs: &imports::Preferences) -> Prepared {
                 }
                 let (_, max) = d.dimensions_and_limit();
                 if d.options.scale > max {
-                    return Err("mesh scale exceeds region limits");
+                    return Err("mesh scale exceeds region limits".into());
                 }
             }
             Source::Sound(sound) if sound.source_bits != Some(16) || sound.source_channels != 1 || sound.duration() > 10. => {
-                return Err("expected mono 16-bit PCM WAV up to 10 seconds");
+                return Err("expected mono 16-bit PCM WAV up to 10 seconds".into());
             }
             _ => {}
         }
@@ -648,7 +693,282 @@ mod tests {
         assert!(accepts(Path::new("hat.GLB"), Choice::Mesh));
         assert!(!accepts(Path::new("hat.GLB"), Choice::Animation));
         assert!(!accepts(Path::new("image.png.txt"), Choice::Texture));
-        assert!(files(&json!({"dir":"here","path":"image.png"}), Choice::Texture).is_err());
-        assert!(files(&json!({"path":"relative.png"}), Choice::Texture).is_err());
+        assert!(chosen(&json!({"dir":"here","path":"image.png"}), Choice::Texture, None).is_err());
+        assert!(chosen(&json!({"path":"relative.png"}), Choice::Texture, None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+
+    /// `materials/` and `textures/` side by side in a project, with a texture
+    /// outside that project.
+    struct Project(PathBuf);
+    impl Project {
+        fn new() -> Self {
+            // Neither the temporary folder of macOS (a link) nor the canonical
+            // form of Windows (`\\?\`) is a path the tools accept.
+            let temp = std::env::temp_dir();
+            let temp = if cfg!(windows) { temp } else { temp.canonicalize().unwrap() };
+            let base = temp.join(format!("aurora-mcp-root-{}", Uuid::new_v4()));
+            for dir in ["project/materials", "project/textures"] {
+                std::fs::create_dir_all(base.join(dir)).unwrap();
+            }
+            for file in ["project/textures/map.png", "project/materials/beside.png", "secret.png"] {
+                image::save_buffer(base.join(file), &[90; 4 * 4 * 4], 4, 4, image::ColorType::Rgba8).unwrap();
+            }
+            Self(base)
+        }
+        fn root(&self) -> PathBuf {
+            self.0.join("project")
+        }
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.root().join("materials").join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        }
+        fn material(&self, uri: &str) -> PathBuf {
+            let json = json!({"asset":{"version":"2.0"},"images":[{"uri":uri}],"textures":[{"source":0}],
+                "materials":[{"normalTexture":{"index":0}}]});
+            self.write("suit.gltf", &json.to_string())
+        }
+        /// A triangle whose buffer is `buffer` and whose texture is `uri`.
+        fn mesh(&self, buffer: &str, uri: &str) -> PathBuf {
+            let points: [f32; 9] = [0., 0., 0., 1., 0., 0., 0., 1., 1.];
+            let bytes: Vec<_> = points.into_iter().flat_map(f32::to_le_bytes).collect();
+            for dir in ["materials", "textures"] {
+                std::fs::write(self.root().join(dir).join("mesh.bin"), &bytes).unwrap();
+            }
+            let json = json!({"asset":{"version":"2.0"},"buffers":[{"uri":buffer,"byteLength":bytes.len()}],
+                "bufferViews":[{"buffer":0,"byteLength":bytes.len()}],
+                "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,1]}],
+                "images":[{"uri":uri}],"textures":[{"source":0}],
+                "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+                "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+                "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
+            self.write("model.gltf", &json.to_string())
+        }
+        fn collada(&self, uri: &str) -> PathBuf {
+            let library = format!(
+                r##"<library_images><image id="map"><init_from>{uri}</init_from></image></library_images>
+<library_effects><effect id="fx"><profile_COMMON><technique sid="common"><lambert><diffuse><texture texture="map" texcoord="UV"/></diffuse></lambert></technique></profile_COMMON></effect></library_effects>
+<library_materials><material id="cloth" name="cloth"><instance_effect url="#fx"/></material></library_materials><library_geometries>"##
+            );
+            let text = imports::demo::DAE
+                .replace("<library_geometries>", &library)
+                .replace(r#"<triangles count="12">"#, r#"<triangles count="12" material="cloth">"#)
+                .replace(
+                    r##"<instance_geometry url="#cube"/>"##,
+                    r##"<instance_geometry url="#cube"><bind_material><technique_common><instance_material symbol="cloth" target="#cloth"/></technique_common></bind_material></instance_geometry>"##,
+                );
+            self.write("model.dae", &text)
+        }
+    }
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn load_with(args: Value, choice: Choice) -> Result<Vec<Entry>, String> {
+        load(&args, choice, &Default::default()).map_err(|e| e.to_string())
+    }
+    fn refused(args: Value, choice: Choice) -> String {
+        load_with(args, choice).err().expect("must be refused")
+    }
+    fn mesh_images(entries: &[Entry]) -> usize {
+        match &entries[0].source {
+            Some(Source::Mesh(draft)) => draft.images.len(),
+            _ => panic!("mesh"),
+        }
+    }
+    /// The three kinds of file that name a texture, each with its arguments.
+    fn each(project: &Project, uri: &str) -> [(Value, Choice, &'static str); 3] {
+        [
+            (json!({"path":project.material(uri)}), Choice::Material, "suit.gltf"),
+            (
+                json!({"path":project.mesh("mesh.bin", uri),"textures":true}),
+                Choice::Mesh,
+                "model.gltf",
+            ),
+            (json!({"path":project.collada(uri),"textures":true}), Choice::Mesh, "model.dae"),
+        ]
+    }
+
+    #[test]
+    fn a_sibling_texture_needs_root() {
+        let project = Project::new();
+        for (mut args, choice, file) in each(&project, "../textures/map.png") {
+            assert_eq!(
+                refused(args.clone(), choice),
+                format!(r#"{file}: "../textures/map.png" is outside the import directory; pass "root" to allow it"#)
+            );
+            args["root"] = json!(project.root());
+            let entries = load_with(args, choice).expect("loads with root");
+            match &entries[0].source {
+                Some(Source::Material { images, .. }) => assert!(images[1].is_some()),
+                _ => assert_eq!(mesh_images(&entries), 1),
+            }
+        }
+    }
+
+    #[test]
+    fn a_texture_beside_the_file_loads_without_root() {
+        let project = Project::new();
+        for (args, choice, file) in each(&project, "beside.png") {
+            assert!(load_with(args, choice).is_ok(), "{file}");
+        }
+    }
+
+    #[test]
+    fn root_does_not_open_anything_outside_it() {
+        let project = Project::new();
+        let absolute = project.0.join("secret.png").to_string_lossy().replace('\\', "/");
+        let mut cases = vec![
+            ("../../secret.png", "is outside \"root\""),
+            ("%2e%2e/%2e%2e/secret.png", "is outside \"root\""),
+            // even when the path comes back into the root
+            ("../../project/textures/map.png", "is outside \"root\""),
+            (absolute.as_str(), "is not a relative local path"),
+            ("file:/secret.png", "is not a relative local path"),
+            ("%5c%5cserver/map.png", "is not a relative local path"),
+        ];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(project.0.join("secret.png"), project.root().join("textures/link.png")).unwrap();
+            std::os::unix::fs::symlink(&project.0, project.root().join("linked")).unwrap();
+            cases.push(("../textures/link.png", "is or goes through a symbolic link"));
+            cases.push(("../linked/secret.png", "is or goes through a symbolic link"));
+        }
+        for (uri, reason) in cases.drain(..) {
+            for (mut args, choice, file) in each(&project, uri) {
+                args["root"] = json!(project.root());
+                assert_eq!(refused(args, choice), format!("{file}: {uri:?} {reason}"));
+            }
+        }
+        for (mut args, choice, file) in each(&project, "https://example.invalid/map.png") {
+            args["root"] = json!(project.root());
+            let error = refused(args, choice);
+            assert!(
+                error.starts_with(&format!(r#"{file}: "https://example.invalid/map.png" is "#)),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_encoded_parent_is_refused_without_root() {
+        let project = Project::new();
+        for (args, choice, file) in each(&project, "%2e%2e/textures/map.png") {
+            let error = refused(args, choice);
+            assert!(
+                error.starts_with(&format!(r#"{file}: "%2e%2e/textures/map.png" is outside"#)),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_disallowed_and_broken_resources_have_their_own_reason() {
+        let project = Project::new();
+        std::fs::write(project.root().join("textures/notes.txt"), b"private").unwrap();
+        std::fs::write(project.root().join("textures/broken.png"), b"not an image").unwrap();
+        for (uri, reason) in [
+            ("../textures/none.png", "was not found"),
+            ("../textures/notes.txt", "is not an allowed texture or buffer file type"),
+            ("../textures/broken.png", "could not be loaded: "),
+        ] {
+            for (mut args, choice, file) in each(&project, uri) {
+                args["root"] = json!(project.root());
+                let error = refused(args, choice);
+                assert!(error.starts_with(&format!("{file}: {uri:?} {reason}")), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mesh_uploaded_without_its_textures_does_not_need_them() {
+        let project = Project::new();
+        for path in [
+            project.mesh("mesh.bin", "../textures/map.png"),
+            project.collada("../textures/map.png"),
+        ] {
+            assert_eq!(mesh_images(&load_with(json!({"path":path}), Choice::Mesh).expect("geometry")), 0);
+        }
+    }
+
+    #[test]
+    fn lod_and_physics_files_follow_root_and_name_themselves() {
+        let project = Project::new();
+        let main = project.collada("beside.png");
+        let part = project.mesh("../textures/mesh.bin", "../textures/map.png");
+        let missing = project.root().join("materials/none.dae");
+        let outside = project.0.join("outside.dae");
+        std::fs::write(&outside, imports::demo::DAE).unwrap();
+        for key in ["lods", "physics"] {
+            let args = |file: &Path| match key {
+                "lods" => json!({"path":main,"lods":{"low":file}}),
+                _ => json!({"path":main,"physics":file}),
+            };
+            assert_eq!(
+                refused(args(&part), Choice::Mesh),
+                r#"model.gltf: "../textures/mesh.bin" is outside the import directory; pass "root" to allow it"#
+            );
+            assert_eq!(refused(args(&missing), Choice::Mesh), "none.dae: was not found");
+            let mut with_root = args(&part);
+            with_root["root"] = json!(project.root());
+            assert!(load_with(with_root, Choice::Mesh).is_ok(), "{key}");
+            assert!(load_with(args(&outside), Choice::Mesh).is_ok(), "{key}");
+            let mut with_root = args(&outside);
+            with_root["root"] = json!(project.root());
+            assert_eq!(refused(with_root, Choice::Mesh), r#"outside.dae: is outside "root""#);
+        }
+    }
+
+    #[test]
+    fn root_is_a_real_absolute_directory_holding_the_asset() {
+        let project = Project::new();
+        let path = project.material("beside.png");
+        for (root, error) in [
+            (json!("project"), "root: must be an absolute local path"),
+            (json!(project.root().join("..")), "root: must be an absolute local path"),
+            (json!(project.root().join("none")), "root: was not found"),
+            (json!(path), "root: is not a directory"),
+            (json!(project.root().join("textures")), r#"suit.gltf: is outside "root""#),
+        ] {
+            assert_eq!(refused(json!({"path":path,"root":root}), Choice::Material), error);
+        }
+        #[cfg(unix)]
+        {
+            let link = project.0.join("link");
+            std::os::unix::fs::symlink(project.root(), &link).unwrap();
+            assert_eq!(
+                refused(json!({"path":path,"root":link}), Choice::Material),
+                "root: is or goes through a symbolic link"
+            );
+        }
+    }
+
+    #[test]
+    fn upload_files_say_why_they_are_refused() {
+        let project = Project::new();
+        let path = project.root().join("materials/none.gltf");
+        assert_eq!(refused(json!({"path":path}), Choice::Material), "none.gltf: was not found");
+        assert_eq!(
+            refused(json!({"path":project.root().join("textures/map.png")}), Choice::Material),
+            "map.png: is not a file type this tool uploads"
+        );
+    }
+
+    #[test]
+    fn only_material_and_mesh_uploads_take_root() {
+        for (name, accepted) in [("upload.material", true), ("upload.mesh", true), ("upload.image", false)] {
+            let Ok(schema) = crate::app::mcp::schema(name) else {
+                panic!("no schema for {name}")
+            };
+            let args = json!({"path":"/project/file","root":"/project"});
+            assert_eq!(crate::app::mcp::valid(schema, &args), accepted, "{name}");
+        }
     }
 }

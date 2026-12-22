@@ -311,55 +311,118 @@ pub(super) fn local_image(pixels: DecodedImage, name: String) -> LocalImage {
 // A file picked in the viewer can refer to assets elsewhere. An MCP request
 // authorizes a narrower set of reads. Pass this through explicitly so a job
 // never changes the rights of a concurrent interactive import.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+#[derive(Clone, Copy)]
+enum Access<'a> {
     Viewer,
-    Scoped,
+    Scoped(Scope<'a>),
 }
-impl Access {
-    fn sidecar(root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
+/// What an MCP upload may read for one file.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Scope<'a> {
+    /// The canonical directory that holds the file and all it names. Without
+    /// one, the file's own directory.
+    pub(crate) root: Option<&'a Path>,
+    /// The mesh's textures are uploaded: one that cannot be loaded is an
+    /// error, not a warning the client never sees.
+    pub(crate) textures: bool,
+}
+impl Scope<'_> {
+    fn sidecar(self, base: &Path, uri: &str) -> Result<PathBuf, AssetError> {
+        let refuse = |reason: &str| AssetError::resource(uri, reason);
+        let boundary = self.root.unwrap_or(base);
+        let outside = || {
+            refuse(match self.root {
+                Some(_) => r#"is outside "root""#,
+                None => r#"is outside the import directory; pass "root" to allow it"#,
+            })
+        };
         let decoded = decode_uri(uri)?;
         if decoded.contains([':', '\\']) || decoded.starts_with('/') {
-            return Err(AssetError::invalid("non-local import resource"));
+            return Err(refuse("is not a relative local path"));
         }
-        let mut path = root.to_path_buf();
+        // `base` is canonical and every step is checked for links, so taking
+        // the last name off is the real parent. Nothing outside the boundary
+        // is looked at, not even to say whether it exists.
+        let mut path = base.to_path_buf();
         for part in Path::new(&decoded).components() {
             match part {
                 std::path::Component::Normal(name) => path.push(name),
                 std::path::Component::CurDir => continue,
-                _ => return Err(AssetError::invalid("resource outside import directory")),
+                std::path::Component::ParentDir if path != boundary && path.pop() => continue,
+                _ => return Err(outside()),
             }
-            let meta = path
-                .symlink_metadata()
-                .map_err(|_| AssetError::invalid("missing import resource"))?;
-            if meta.is_symlink() || (!meta.is_file() && !meta.is_dir()) {
-                return Err(AssetError::invalid("linked import resource"));
+            let meta = path.symlink_metadata().map_err(|error| refuse(unreadable(&error)))?;
+            if meta.is_symlink() {
+                return Err(refuse(LINKED));
+            }
+            if !meta.is_file() && !meta.is_dir() {
+                return Err(refuse(NOT_A_FILE));
             }
         }
-        let resolved = path.canonicalize().map_err(|_| AssetError::invalid("missing import resource"))?;
+        let resolved = path.canonicalize().map_err(|error| refuse(unreadable(&error)))?;
+        if !resolved.starts_with(boundary) {
+            return Err(outside());
+        }
         let ext = resolved.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if !resolved.starts_with(root)
-            || !matches!(
-                ext.as_str(),
-                "bin" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "webp" | "ktx2" | "j2c" | "jp2"
-            )
-            || !resolved.metadata().is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024 * 1024)
-        {
-            return Err(AssetError::invalid("invalid import resource"));
+        if !matches!(
+            ext.as_str(),
+            "bin" | "png" | "jpg" | "jpeg" | "tga" | "bmp" | "webp" | "ktx2" | "j2c" | "jp2"
+        ) {
+            return Err(refuse("is not an allowed texture or buffer file type"));
+        }
+        let meta = resolved.metadata().map_err(|error| refuse(unreadable(&error)))?;
+        if !meta.is_file() {
+            return Err(refuse(NOT_A_FILE));
+        }
+        if meta.len() > SCOPED_LIMIT {
+            return Err(refuse(TOO_LARGE));
         }
         Ok(resolved)
     }
+}
+/// The largest file an MCP upload reads, and why it refuses one.
+pub(crate) const SCOPED_LIMIT: u64 = 256 * 1024 * 1024;
+pub(crate) const TOO_LARGE: &str = "is over 256 MiB";
+pub(crate) const LINKED: &str = "is or goes through a symbolic link";
+pub(crate) const NOT_A_FILE: &str = "is not a regular file";
+pub(crate) fn unreadable(error: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match error.kind() {
+        NotFound | NotADirectory => "was not found",
+        _ => "cannot be read",
+    }
+}
+impl Access<'_> {
     fn relative(self, root: &Path, uri: &str) -> Result<Vec<u8>, AssetError> {
         match self {
             Self::Viewer => relative(root, uri),
-            Self::Scoped => read_document(&Self::sidecar(root, uri)?, true),
+            Self::Scoped(scope) => scope
+                .sidecar(root, uri)
+                .and_then(|path| read_document(&path, true))
+                .map_err(|error| self.named(Some(uri), error)),
         }
     }
     fn collada(self, root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
         match self {
             Self::Viewer => collada_image_path(root, uri),
-            Self::Scoped => Self::sidecar(root, uri),
+            Self::Scoped(scope) => scope.sidecar(root, uri),
         }
+    }
+    /// Names the resource in an error that does not, for a client that sees
+    /// nothing else of the import.
+    fn named(self, uri: Option<&str>, error: AssetError) -> AssetError {
+        match (self, uri, error) {
+            (Self::Scoped(_), Some(uri), error) if !uri.starts_with("data:") && !matches!(error, AssetError::Resource { .. }) => {
+                AssetError::resource(uri, format!("could not be loaded: {error}"))
+            }
+            (_, _, error) => error,
+        }
+    }
+    fn decode(self, doc: &Document, index: usize, bytes: &[u8]) -> Result<DecodedImage, AssetError> {
+        import_texture::decode_map(bytes).map_err(|error| self.named(doc.json["images"][index]["uri"].as_str(), error))
+    }
+    fn needs_textures(self) -> bool {
+        matches!(self, Self::Scoped(scope) if scope.textures)
     }
 }
 pub(super) fn mesh_scene(
@@ -378,7 +441,7 @@ fn mesh_scene_with_access(
     assume_meters: bool,
     document: Option<Document>,
     model_limit: u32,
-    access: Access,
+    access: Access<'_>,
 ) -> Result<(aurora_assets::import_mesh::Scene, HashMap<usize, LocalImage>), AssetError> {
     let root = path
         .parent()
@@ -403,10 +466,12 @@ fn mesh_scene_with_access(
                 .collada(&root, uri)
                 .and_then(|path| read(&path))
                 .and_then(|bytes| import_texture::decode_map(&bytes))
+                .map_err(|error| access.named(Some(uri), error))
             {
                 Ok(pixels) => {
                     images.insert(*index, local_image(pixels, uri.clone()));
                 }
+                Err(error) if access.needs_textures() => return Err(error),
                 Err(error) => scene.warnings.push(error.to_string()),
             }
         }
@@ -432,13 +497,14 @@ fn mesh_scene_with_access(
             for index in material.images.iter().flatten() {
                 if !images.contains_key(index) {
                     let result = doc.image(*index, |uri| access.relative(&root, uri)).and_then(|image| match image {
-                        Image::Bytes(bytes) => import_texture::decode_map(&bytes),
+                        Image::Bytes(bytes) => access.decode(&doc, *index, &bytes),
                         Image::Existing(_) => Err(AssetError::invalid("existing mesh texture")),
                     });
                     match result {
                         Ok(pixels) => {
                             images.insert(*index, local_image(pixels, format!("{}_{}", material.name, index + 1)));
                         }
+                        Err(error) if access.needs_textures() => return Err(error),
                         Err(error) => scene.warnings.push(error.to_string()),
                     }
                 }
@@ -464,8 +530,9 @@ pub(super) fn load(
     load_with_access(path, choice, options, sound_limit, prefs, local, Access::Viewer)
 }
 
-pub(crate) fn load_scoped(path: &Path, choice: Choice, prefs: &Preferences) -> Result<Vec<Entry>, AssetError> {
-    load_with_access(path, choice, prefs.texture(), 10, prefs, false, Access::Scoped)
+/// Loads a file for an MCP upload, which reads nothing outside `scope`.
+pub(crate) fn load_scoped(path: &Path, choice: Choice, prefs: &Preferences, scope: Scope<'_>) -> Result<Vec<Entry>, AssetError> {
+    load_with_access(path, choice, prefs.texture(), 10, prefs, false, Access::Scoped(scope))
 }
 
 fn load_with_access(
@@ -475,7 +542,7 @@ fn load_with_access(
     sound_limit: u32,
     prefs: &Preferences,
     local: bool,
-    access: Access,
+    access: Access<'_>,
 ) -> Result<Vec<Entry>, AssetError> {
     let started = std::time::SystemTime::now();
     // every file read, as it was just before its read
@@ -527,7 +594,7 @@ fn load_read(
     sound_limit: u32,
     prefs: &Preferences,
     local: bool,
-    access: Access,
+    access: Access<'_>,
 ) -> Result<Vec<Entry>, AssetError> {
     let data = read(path)?;
     let extension = path
@@ -594,7 +661,7 @@ fn load_read(
                 }
             }
             for (level, candidate) in lods::candidates(path, prefs) {
-                if access == Access::Viewer && candidate.is_file() {
+                if matches!(access, Access::Viewer) && candidate.is_file() {
                     match read(&candidate)
                         .and_then(|data| mesh_scene(&candidate, &data, local && prefs.local_assume_meters, None, prefs.mesh_model_limit))
                     {
@@ -671,7 +738,7 @@ fn load_read(
                             match doc.image(index, |uri| access.relative(&root, uri))? {
                                 Image::Existing(_) => return Err(AssetError::invalid("unexpected existing image")),
                                 Image::Bytes(bytes) => {
-                                    let pixels = Arc::new(import_texture::decode_map(&bytes)?);
+                                    let pixels = Arc::new(access.decode(&doc, index, &bytes)?);
                                     let mut hash = Sha256::new();
                                     hash.update(pixels.width.to_le_bytes());
                                     hash.update(pixels.height.to_le_bytes());
@@ -719,7 +786,7 @@ fn load_read(
                 }
                 let occlusion = if let Some(occlusion) = material.occlusion.filter(|i| Some(*i) != material.images[2]) {
                     match doc.image(occlusion, |uri| access.relative(&root, uri))? {
-                        Image::Bytes(bytes) => Some(import_texture::decode_map(&bytes)?),
+                        Image::Bytes(bytes) => Some(access.decode(&doc, occlusion, &bytes)?),
                         Image::Existing(_) => {
                             return Err(AssetError::Unsupported(
                                 "separate occlusion asset must be a local image for packing".into(),
@@ -2908,7 +2975,8 @@ mod scoped_resource_tests {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("model.bin"), b"data").unwrap();
         let root = root.canonicalize().unwrap();
-        assert_eq!(Access::Scoped.relative(&root, "model.bin").unwrap(), b"data");
+        let scoped = Access::Scoped(Scope::default());
+        assert_eq!(scoped.relative(&root, "model.bin").unwrap(), b"data");
         for uri in [
             "../model.bin",
             "%2e%2e/model.bin",
@@ -2917,12 +2985,12 @@ mod scoped_resource_tests {
             "https://example.org/model.bin",
             "%5c%5cserver/model.bin",
         ] {
-            assert!(Access::Scoped.relative(&root, uri).is_err());
+            assert!(scoped.relative(&root, uri).is_err());
         }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(root.join("model.bin"), root.join("link.bin")).unwrap();
-            assert!(Access::Scoped.relative(&root, "link.bin").is_err());
+            assert!(scoped.relative(&root, "link.bin").is_err());
             std::fs::remove_file(root.join("link.bin")).unwrap();
         }
         std::fs::remove_file(root.join("model.bin")).unwrap();
