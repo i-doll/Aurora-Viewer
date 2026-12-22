@@ -1526,7 +1526,7 @@ struct Targets {
     /// reads it to know whether it lies on a surface (common.wgsl
     /// `on_occlusion_surface`): in the occlusion's own depth such a texel
     /// would find itself, and a layer on a skin could not be told from a
-    /// pane of glass.
+    /// pane of glass. The RLVa spheres measure their distances in it.
     solid_depth: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// The contact shadows' mask (contact_shadows.rs), when they are on or
     /// `AURORA_CONTACT_SHADOWS` keeps it ready.
@@ -18894,6 +18894,9 @@ impl Backend {
         // face in both lists writes the same depth twice)
         let n_blend = rg.blend.1 + rg.blend_under.1;
         let blend_in_ao_depth = self.blend_ao_depth && n_blend > 0 && self.targets.ao_depth.is_some() && self.targets.ao_depth_blend;
+        // this frame drew the solid depth (below, or for the contact
+        // shadows); otherwise the target holds an older frame's
+        let mut solid_drawn = false;
         // Ray Reconstruction's motion, the prepass's, before the passes
         // below draw the blended faces into it (`RrInputs`), with no
         // motion of their own where the impostor cards are nearer (they
@@ -19004,6 +19007,7 @@ impl Backend {
             }
             if let (true, Some((solid_tex, _))) = (blend_in_ao_depth, &self.targets.solid_depth) {
                 encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
+                solid_drawn = true;
                 // then those opaque to the eye, with their normals
                 if normals.is_some() {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -19126,6 +19130,7 @@ impl Backend {
                     bind_mesh(&mut pass, &self.groups.solid);
                     draw_sided(&mut pass, &self.pipelines.pre_solid, rg.blend, 0);
                     draw_under(&mut pass, &self.pipelines.pre_solid, rg.blend_under);
+                    solid_drawn = true;
                 }
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("contact shadows depth"),
@@ -22277,6 +22282,15 @@ impl Backend {
                 self.taa.as_ref(),
                 self.prepass_motion.as_ref().map(|(_, v)| v),
             );
+            // Hair and clothes are often blended faces, which the prepass
+            // leaves out: the spheres hid them as the background behind. The
+            // solid depth has their opaque texels. Not the occlusion's or
+            // FSR's depth, which take fainter ones: a pane of glass near the
+            // avatar would bare the world seen through it.
+            let depth = match &self.targets.solid_depth {
+                Some((_, view)) if solid_drawn => view,
+                _ => &self.targets.depth_ss,
+            };
             let steady = label_steady.map(|last| crate::rlva::Steady {
                 last,
                 motion,
@@ -22286,7 +22300,7 @@ impl Backend {
                 &self.device,
                 &self.queue,
                 &mut encoder,
-                &self.targets.depth_ss,
+                depth,
                 unjittered_vp.inverse(),
                 post_size,
                 &f.rlva_spheres,
