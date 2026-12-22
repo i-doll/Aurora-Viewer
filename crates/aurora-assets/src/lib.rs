@@ -80,6 +80,9 @@ pub enum AssetError {
     /// TinyGLTF's per-file limit for an external glTF buffer or image.
     #[error("external glTF resource is {bytes} bytes; maximum is {limit} bytes")]
     GltfResourceSize { bytes: u64, limit: u64 },
+    /// A file an imported document names, and why it is not read.
+    #[error("{uri:?} {reason}")]
+    Resource { uri: String, reason: String },
     /// zlib inflate failed.
     #[error("decompression failed: {0}")]
     Decompress(String),
@@ -100,6 +103,18 @@ pub enum AssetError {
 impl AssetError {
     pub fn invalid(msg: impl Into<String>) -> Self {
         AssetError::Invalid(msg.into())
+    }
+
+    /// The URI comes from the imported document: only its start is kept.
+    pub fn resource(uri: &str, reason: impl Into<String>) -> Self {
+        let mut shown: String = uri.chars().take(200).collect();
+        if shown.len() < uri.len() {
+            shown.push('…');
+        }
+        AssetError::Resource {
+            uri: shown,
+            reason: reason.into(),
+        }
     }
 }
 
