@@ -22271,15 +22271,27 @@ impl Backend {
         }
 
         if let Some(effects) = &mut self.rlva_spheres {
+            let motion = motion_view(
+                self.motion_now && taa_motion_now(),
+                &self.targets,
+                self.taa.as_ref(),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
+            );
+            let steady = label_steady.map(|last| crate::rlva::Steady {
+                last,
+                motion,
+                jitter: self.taa_jitter,
+            });
             let passes = effects.encode(
                 &self.device,
                 &self.queue,
                 &mut encoder,
-                post_depth,
+                &self.targets.depth_ss,
                 unjittered_vp.inverse(),
                 post_size,
                 &f.rlva_spheres,
                 composed_view,
+                steady.as_ref(),
             );
             calls.set(calls.get() + passes as u32);
         }

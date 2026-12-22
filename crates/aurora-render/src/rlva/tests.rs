@@ -134,7 +134,7 @@ fn rlva_gpu_spheres_preserve_uniform_images_and_compose_black_masks_without_glow
                 multiview_mask: None,
             });
         }
-        spheres.encode(&device, &queue, &mut encoder, &depth, Mat4::IDENTITY, size, &effects, &out);
+        spheres.encode(&device, &queue, &mut encoder, &depth, Mat4::IDENTITY, size, &effects, &out, None);
         encoder.copy_texture_to_buffer(
             output.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -559,4 +559,269 @@ fn rlva_sphere_blurs_are_vertical_only_like_the_legacy_viewer() {
     for mode in [0, 3, 4] {
         assert_eq!(sphere_pass_axis(mode), 0);
     }
+}
+
+#[test]
+fn sphere_history_counts_only_for_the_same_effects_in_the_frame_just_before() {
+    let blend = SphereEffect {
+        origin: glam::Vec3::ZERO,
+        mode: 0,
+        extend: 1,
+        range: [0.0, 5.0, 1.0, 10.0],
+        params: [0.0; 4],
+    };
+    let pixel = SphereEffect { mode: 4, ..blend };
+    let last = |frame, reset| crate::label_depth::Steady {
+        reproj: Mat4::IDENTITY,
+        frame,
+        reset,
+    };
+    let written = Some((7, kinds(&[blend, pixel])));
+    let usable = |last, effects: &[SphereEffect]| history_usable(written.as_ref(), &last, effects);
+    assert!(usable(last(8, false), &[blend, pixel]));
+    // a sphere that follows an avatar or fades in keeps its history
+    let moved = SphereEffect {
+        origin: glam::Vec3::X,
+        range: [0.0, 4.0, 0.5, 9.0],
+        ..blend
+    };
+    assert!(usable(last(8, false), &[moved, pixel]));
+    assert!(!usable(last(8, false), &[pixel, blend]), "another effect in its place");
+    assert!(!usable(last(8, false), &[blend]), "one effect gone");
+    assert!(!usable(last(9, false), &[blend, pixel]), "a frame without the spheres between");
+    assert!(!usable(last(8, true), &[blend, pixel]), "a camera cut");
+    assert!(!history_usable(None, &last(8, false), &[blend, pixel]));
+}
+
+/// Draws a still scene under a moving jitter, at half the size of the image
+/// as an upscaler has it: a slanted edge and hairs thinner than a texel, near
+/// the sphere's centre, before a background the sphere hides. Without the
+/// history the edge jumps between bare and hidden; with it, it holds still.
+/// Then the near part moves away at once: what it uncovers is hidden in that
+/// very frame.
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn rlva_gpu_sphere_edges_hold_still_under_jitter_and_reveal_nothing() {
+    const DEPTH: &str = "
+        struct U { jitter: vec2<f32>, shift: f32, pad: f32 };
+        @group(0) @binding(0) var<uniform> u: U;
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+            return vec4<f32>(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+        }
+        @fragment fn fs(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
+            let p = at.xy - u.jitter - vec2<f32>(u.shift, 0.0);
+            var near = p.x + 0.3 * p.y < 14.2;
+            for (var k = 0; k < 4; k++) {
+                near = near || abs(p.x - 16.0 - f32(k) * 2.7 - 0.2 * p.y) < 0.18;
+            }
+            return select(0.0, 1.0, near);
+        }";
+    const RENDER: u32 = 32;
+    const SIZE: u32 = 64;
+    let _gpu = crate::test_gpu::lock();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: crate::BACKENDS,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Vulkan adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let (_, depth) = crate::renderer::make_view(
+        &device,
+        "RLVa jittered depth",
+        RENDER,
+        RENDER,
+        wgpu::TextureFormat::Depth32Float,
+        1,
+        attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let (output, out) = crate::renderer::make_view(
+        &device,
+        "RLVa steady output",
+        SIZE,
+        SIZE,
+        format,
+        1,
+        attachment | wgpu::TextureUsages::COPY_SRC,
+    );
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("RLVa jittered depth"),
+        source: wgpu::ShaderSource::Wgsl(DEPTH.into()),
+    });
+    let depth_pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: Some("RLVa jittered depth"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("RLVa jitter"),
+        size: 16,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let uniform_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("RLVa jitter"),
+        layout: &depth_pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
+        }],
+    });
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("RLVa steady readback"),
+        size: crate::readback::readback_size(u64::from(SIZE * SIZE * 4)),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    // a white scene hidden in black: the near part (z 1) lies within half a
+    // metre of the origin, the rest (z 0) a metre away
+    let effect = SphereEffect {
+        origin: glam::Vec3::Z,
+        mode: 0,
+        extend: 1,
+        range: [0.0, 0.5, 1.0, 0.9],
+        params: [0.0; 4],
+    };
+    let inv_vp = Mat4::from_scale(glam::Vec3::new(0.1, 0.1, 1.0));
+    let halton = |mut i: u32, base: u32| {
+        let (mut f, mut r) = (1.0, 0.0);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r - 0.5
+    };
+    let mut spheres = Spheres::new(&device, format);
+    spheres.steady_enabled = true;
+    // the red of each pixel: 255 bare, 0 hidden
+    let mut frame = |index: u32, shift: f32, steadied: bool| -> Vec<u8> {
+        let jitter = glam::Vec2::new(halton(index % 32 + 1, 2), -halton(index % 32 + 1, 3));
+        queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&[jitter.x, jitter.y, shift, 0.0]));
+        let source = spheres.prepare(&device, (SIZE, SIZE), format);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&depth_pipeline);
+            pass.set_bind_group(0, &uniform_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: source,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
+        let steady = steadied.then(|| Steady {
+            last: crate::label_depth::Steady {
+                reproj: Mat4::IDENTITY,
+                frame: u64::from(index),
+                reset: false,
+            },
+            motion: None,
+            jitter,
+        });
+        spheres.encode(
+            &device,
+            &queue,
+            &mut encoder,
+            &depth,
+            inv_vp,
+            (SIZE, SIZE),
+            &[effect],
+            &out,
+            steady.as_ref(),
+        );
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SIZE * 4),
+                    rows_per_image: Some(SIZE),
+                },
+            },
+            output.size(),
+        );
+        queue.submit([encoder.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("RLVa readback"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
+        let bytes = readback.get_mapped_range(..).expect("mapped pixels");
+        let red = bytes[..(SIZE * SIZE * 4) as usize]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0])
+            .collect();
+        drop(bytes);
+        readback.unmap();
+        red
+    };
+    let mut change = |steadied: bool| -> f32 {
+        let (mut last, mut sum) = (Vec::new(), 0u64);
+        for index in 0..160 {
+            let now = frame(index, 0.0, steadied);
+            if index >= 128 {
+                sum += now
+                    .iter()
+                    .zip(&last)
+                    .map(|(a, b): (&u8, &u8)| u64::from(a.abs_diff(*b)))
+                    .sum::<u64>();
+            }
+            last = now;
+        }
+        sum as f32 / (32 * SIZE * SIZE) as f32
+    };
+    let (own, steadied) = (change(false), change(true));
+    assert!(own > 2.0, "the scene shimmers without the history: {own}");
+    assert!(steadied < own / 10.0, "{steadied} against {own} without the history");
+
+    let before = frame(160, 0.0, true);
+    let after = frame(161, -40.0, true);
+    let bare = before.iter().filter(|red| **red > 200).count();
+    assert!(bare > 500, "the near part was bare: {bare} pixels");
+    let seen = after.iter().max().copied().unwrap_or(0);
+    assert!(seen <= 1, "what the near part uncovers is hidden at once: {seen}");
 }

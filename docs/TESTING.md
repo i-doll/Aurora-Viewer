@@ -16028,6 +16028,7 @@ What the inventory must show with these scenarios:
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
 | `AURORA_LABEL_STEADY=0` | Under temporal anti-aliasing, the labels' depth test of each frame alone, as before (plates shimmer behind leaves) |
+| `AURORA_RLVA_STEADY=0` | Under temporal anti-aliasing, the RLVa vision spheres take each frame's depth alone, as before (their edge shimmers around hair) |
 | `AURORA_MAP_PRIMS=shapes` or `alt` | The objects of the mini-maps handed to the interface as triangles at every frame, as before, instead of kept on the GPU |
 | `AURORA_UI_STEADY=0` or `alt` | The interface's lookups as before: the friends list walked whole for each avatar, each mini-map gathering the avatars for itself |
 | `AURORA_UI_LAYERS=all` | Every layer egui made for a tooltip or popup kept and walked, as before, instead of forgotten once not shown |
@@ -16897,6 +16898,13 @@ What the inventory must show with these scenarios:
   before: no history of the part shown (`aurora-render/src/label_depth.rs`),
   and plates seen through cut-out leaves shimmer at each leaf's edge.
   Scene: `AURORA_DEMO_TAGS=foliage`, consecutive frames captured with and
+  without it. Read at start.
+- **`AURORA_RLVA_STEADY=0`**: under temporal anti-aliasing (`AURORA_AA=5`,
+  `7`, DLSS, MetalFX) the RLVa vision spheres take their strength from each
+  frame's own depth, as before, instead of accumulating it over the frames
+  (`aurora-render/src/rlva.rs`): the sphere's edge shimmers around hair and
+  leaves. Scene: `AURORA_DEMO_RLVA=sphere-blend` with
+  `AURORA_DEMO_HAIR_CARDS=24,layered`, consecutive frames captured with and
   without it. Read at start.
 - **`AURORA_LABEL_OCCLUSION=0`**: the avatar name tags (plates and classic)
   and the floating texts are no longer compared with the scene's depth

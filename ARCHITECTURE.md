@@ -2136,6 +2136,9 @@ overlay linkset arbitration. `aurora-render/src/rlva.rs` runs at most six
 depth-aware sphere effects after glow, tonemapping, antialiasing and scene
 selection, with two reusable composed-scene targets; separable blur
 uses distinct per-pass uniforms. No effect means no targets or GPU passes.
+Under a jittered depth (TAA, FSR, DLSS, MetalFX) each effect's strength is
+drawn first in a target of its own and accumulated over the frames, so the
+sphere's edge does not shimmer around hair and leaves.
 `rlva/overlay.rs` composes bindless overlay textures after world labels and
 before HUD attachments, including photos without an interface. The native
 texture streamer also supplies a compact CPU alpha mask for object clicks;

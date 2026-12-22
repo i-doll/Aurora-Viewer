@@ -380,7 +380,8 @@ struct Locals {
     reproj: [[f32; 4]; 4],
 }
 
-/// What a jittered frame needs to steady the labels over the frames.
+/// What a jittered frame needs to steady the labels over the frames, and
+/// the RLVa spheres (rlva.rs).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Steady {
     /// This frame's clip space, without the jitter, to the last frame's
@@ -417,7 +418,7 @@ const HISTORY_BLEND: wgpu::BlendState = wgpu::BlendState::ALPHA_BLENDING;
 
 /// Whether the history the frame `frame` reads holds the frame just before
 /// it: written by the last frame, and no cut since.
-fn history_holds_last_frame(written: Option<u64>, frame: u64, reset: bool) -> bool {
+pub(crate) fn history_holds_last_frame(written: Option<u64>, frame: u64, reset: bool) -> bool {
     !reset && written.is_some_and(|w| w.wrapping_add(1) == frame)
 }
 
