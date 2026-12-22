@@ -22,6 +22,7 @@
 //     reset on movement), Liny Odell (no camera reset on teleport) and Zi
 //     Ree (FS:Zi, view reset turns the avatar, framing an avatar's face,
 //     FIRE-5537 Ctrl / Shift wheel offsets)
+//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam)
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD
@@ -2851,11 +2852,10 @@ impl Camera {
         self.rlva_boom = None;
         self.boom_direction = None;
         if !world.rlva.enabled() || self.flycam.is_some() {
-            // The joystick flycam places the view and its lens itself, past
-            // LLAgentCamera and LLViewerCamera::setDefaultFOV where RLVa's
-            // limits are (LLViewerJoystick::moveFlycam,
-            // indra/newview/llviewerjoystick.cpp): none of them reaches it.
             self.update_unrestricted(world, s, f);
+            if world.rlva.enabled() {
+                self.limit_rlva_flycam(world, f);
+            }
             return;
         }
         let settings = world.rlva.camera_settings(s, f.aspect);
@@ -2874,6 +2874,29 @@ impl Camera {
         }
         if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
             self.fov_y = self.fov_y.clamp(min, max);
+        }
+    }
+
+    /// LLAgentCamera::applyRlvFlycamLimits (Firestorm,
+    /// indra/newview/llagentcamera.cpp, originally LGPL 2.1): the flycam
+    /// stays within RLVa's distances of the avatar's head and its field of
+    /// view limits, whatever flies it. The pose itself is held, so pushing
+    /// against a limit stores no travel to undo.
+    fn limit_rlva_flycam(&mut self, world: &World, f: &FrameInput) {
+        if let Some((min, max)) = world.rlva.flycam_distance_limits() {
+            let ahead = self.target - self.position;
+            self.clamp_rlva_distance(self.posed_head(f), min, max, false);
+            self.target = self.position + ahead;
+        }
+        if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
+            self.fov_y = self.fov_y.clamp(min, max);
+        }
+        // (a Director's track over the flycam shows its own pose)
+        if self.track.is_none()
+            && let Some(flycam) = &mut self.flycam
+        {
+            flycam.position = self.position;
+            flycam.fov = self.fov_y;
         }
     }
 
@@ -5625,42 +5648,46 @@ mod tests {
     }
 
     #[test]
-    fn joystick_flycam_is_outside_rlva_camera_limits() {
+    fn flycam_stays_within_rlva_camera_limits() {
         let s = CameraSettings::default();
         let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
         let mut cam = Camera::default();
         settle(&mut cam, &mut w, &s);
         let avatar = w.agent.position;
-        w.rlva.configure(true);
-        assert!(w.rlva.receive(&aurora_net::ChatMessage {
-            from_name: "Camera test object".to_owned(),
-            source_id: Uuid::from_u128(1),
-            owner_id: Uuid::from_u128(2),
-            source_type: aurora_net::ChatSourceType::Object,
-            chat_type: aurora_net::ChatType::OwnerSay,
-            region: None,
-            position: avatar,
-            message: "@setcam=n,setcam_avdistmax:2=n,setcam_fovmin:0.8=n".to_owned(),
-        }));
-        cam.flycam = Some(crate::joystick::flycam::Flycam::from_view(
-            avatar + Vec3::X * 50.0,
-            avatar,
-            Vec3::Z,
-            0.5,
-        ));
+        let far = avatar + Vec3::X * 50.0;
         let f = frame(1.0 / 60.0);
+        cam.flycam = Some(crate::joystick::flycam::Flycam::from_view(far, far + Vec3::Y, Vec3::Z, 0.5));
+        for limit in ["camdistmax", "setcam_avdistmax", "setcam_origindistmax"] {
+            rlva_command(&mut w, &format!("@{limit}:5=n"));
+            cam.flycam.as_mut().expect("flight").position = far;
+            cam.update(&mut w, &s, &f);
+            let pose = cam.flycam.expect("a distance limit does not end the flycam");
+            assert!((cam.position.distance(rlva_head(&cam)) - 5.0).abs() < 1e-3, "{limit}");
+            assert_eq!(pose.position, cam.position, "{limit}: the pose itself is held");
+            assert!(cam.forward().distance(Vec3::Y) < 1e-3, "{limit}: the view keeps its direction");
+            let update = w.agent.controls(&crate::agent::MoveInput::default(), &cam, 128.0);
+            assert!(update.camera_at.distance(pose.forward()) < 1e-4);
+            assert!(update.camera_up.distance(pose.up()) < 1e-4);
+
+            // free inside the limit
+            let near = rlva_head(&cam) + Vec3::X * 3.0;
+            cam.flycam.as_mut().expect("flight").position = near;
+            cam.update(&mut w, &s, &f);
+            assert!(cam.position.distance(near) < 1e-3, "{limit}");
+
+            // and past it once it is lifted
+            rlva_command(&mut w, &format!("@{limit}:5=y"));
+            cam.flycam.as_mut().expect("flight").position = far;
+            cam.update(&mut w, &s, &f);
+            assert!(cam.position.distance(far) < 1e-3, "{limit}");
+        }
+        rlva_command(&mut w, "@setcam_avdistmin:4=n,setcam_fovmin:0.8=n");
+        cam.flycam.as_mut().expect("flight").position = rlva_head(&cam) + Vec3::X;
         cam.update(&mut w, &s, &f);
-        assert_eq!(w.agent.position, avatar);
-        // as LLViewerJoystick::moveFlycam, which no RLVa limit reaches
-        assert!(cam.position.distance(avatar + Vec3::X * 50.0) < 1e-3);
+        assert!((cam.position.distance(rlva_head(&cam)) - 4.0).abs() < 1e-3);
         let (min, _) = w.rlva.camera_fov_limits(f.aspect).expect("camera lens limits");
-        assert!(cam.fov_y < min && (cam.fov_y - 0.5).abs() < 1e-4);
-        let pose = cam.flycam.expect("flycam stays active");
-        assert_eq!(pose.position, cam.position);
-        assert_eq!(pose.fov, cam.fov_y);
-        let update = w.agent.controls(&crate::agent::MoveInput::default(), &cam, 128.0);
-        assert!(update.camera_at.distance(pose.forward()) < 1e-4);
-        assert!(update.camera_up.distance(pose.up()) < 1e-4);
+        assert!((cam.fov_y - min).abs() < 1e-4);
+        assert_eq!(cam.flycam.expect("flight").fov, cam.fov_y);
     }
 
     fn rlva_command(w: &mut World, message: &str) {
