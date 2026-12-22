@@ -4991,8 +4991,22 @@ fn rlva_environment_outlives_its_object_and_the_lock_copy_goes_with_its_holder()
     assert!(world.rlva.environment.is_none() && world.rlva.environment_water.is_none());
 }
 
+#[test]
+fn rlva_flycam_distance_takes_the_strictest_avatar_and_origin_limits() {
+    let mut r = enabled();
+    assert_eq!(r.flycam_distance_limits(), None);
+    command(&mut r, A, "@camdistmax:8=n");
+    assert_eq!(r.flycam_distance_limits(), Some((0.0, 8.0)));
+    command(&mut r, B, "@setcam_avdistmin:1=n,setcam_origindistmin:2=n,setcam_origindistmax:5=n");
+    assert_eq!(r.flycam_distance_limits(), Some((2.0, 5.0)));
+    command(&mut r, A, "@setcam_avdistmax:1=n");
+    assert_eq!(r.flycam_distance_limits(), Some((1.0, 1.0)), "the maximum wins");
+    r.configure(false);
+    assert_eq!(r.flycam_distance_limits(), None);
+}
+
 /// Aurora's own views that place the eye and the focus (photo free camera,
-/// Director free switch) give way while the view is RLVa's (`@setcam`) or
+/// Director free switch) and the flycam give way while the view is RLVa's (`@setcam`) or
 /// its focus is pinned on the avatar (`@setcam_unlock`); the distance limits
 /// alone bound them instead, as the Legacy Viewer's Alt-camera.
 #[test]

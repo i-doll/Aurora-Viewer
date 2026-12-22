@@ -6,6 +6,7 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -205,7 +206,8 @@ impl Rlva {
     /// then; under the other camera rules they stay, bounded as the avatar's
     /// view is (the distance and field of view limits apply to them in
     /// `Camera::update_moving`), as the Legacy Viewer's Alt-camera is. The
-    /// joystick flycam, which RLVa never reaches, stays exempt.
+    /// flycam follows the same rule (LLViewerJoystick::isFlycamAllowedByRlv,
+    /// Firestorm, indra/newview/llviewerjoystick.cpp).
     pub fn camera_view_held(&self) -> bool {
         self.camera_owner().is_some() || self.has("setcam_unlock")
     }
@@ -286,6 +288,18 @@ impl Rlva {
             return Some(DistanceLimit::Origin(min, max));
         }
         avatar.map(|(min, max)| DistanceLimit::Avatar(min, max))
+    }
+
+    /// What holds the flycam (LLAgentCamera::applyRlvFlycamLimits,
+    /// Firestorm, indra/newview/llagentcamera.cpp): the avatar's and the
+    /// origin's limits together, both measured from the avatar's head. The
+    /// maximum wins over a larger minimum.
+    pub fn flycam_distance_limits(&self) -> Option<(f32, f32)> {
+        let avatar = self.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
+        let origin = self.camera_distance_limits("setcam_origindistmin", "setcam_origindistmax");
+        let (min, max) = avatar.into_iter().chain(origin).reduce(|a, b| (a.0.max(b.0), a.1.min(b.1)))?;
+        let max = max.max(0.0);
+        Some((min.clamp(0.0, max), max))
     }
 
     /// RlvActions::getCameraAvatarDistanceLimits and
