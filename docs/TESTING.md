@@ -9942,6 +9942,11 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   text color. Click either name or picture to open Echo’s profile. Click
   Object to inspect the relay. Turn off the relay setting and the second
   line should return to the object icon and Owner color.
+  `windows` applies `@showinv`, `@showminimap`, `@showworldmap` and `@edit`
+  with Preferences closed. With `AURORA_DEMO_BARS=islands` and
+  `AURORA_CAPTURE_FRAMES=690,800`, the first image has the Inventory and map
+  buttons live, the second has them greyed. Add
+  `AURORA_DEMO_MENU_SEARCH=map`, `inventory` or `beacons` for the menu entries.
   `chat` shows synthetic OOC, restricted ordinary/emote and directed-object
   messages in nearby chat. The log reports `ooc=true, direct=true,
   filtered_rows=2`; `chat-silent` disables ellipses and reports zero filtered
