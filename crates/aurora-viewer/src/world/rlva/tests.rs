@@ -990,6 +990,21 @@ fn rlva_no_op_updates_keep_the_shared_receipt_revision() {
     assert!(!r.has("fly"));
 }
 
+#[test]
+fn rlva_queued_revisions_and_their_indexes_share_each_rule() {
+    let mut r = enabled();
+    command(&mut r, A, "@fly=n");
+    let queued = r.live.clone();
+    command(&mut r, A, "@jump=n");
+    assert!(!Arc::ptr_eq(&queued, &r.live));
+    let rule = queued.rules[&A].first().unwrap();
+    for store in [&queued, &r.live] {
+        assert!(store.rules[&A].iter().any(|held| Arc::ptr_eq(held, rule)));
+        assert!(Arc::ptr_eq(&store.issued[&A][0], rule));
+        assert!(Arc::ptr_eq(&store.issued_order[0].1, rule));
+    }
+}
+
 fn enabled() -> Rlva {
     let mut r = Rlva::default();
     r.configure(true);
@@ -3720,6 +3735,168 @@ fn rlva_relay_releases_only_its_own_sit_and_touch_restrictions() {
     assert_eq!(world.rlva.restrictions().len(), 1);
     command(&mut world.rlva, other, "@unsit=y");
     assert!(world.rlva.restrictions().is_empty());
+}
+
+#[test]
+fn rlva_login_replays_only_commands_from_the_surviving_attachment() {
+    use aurora_net::NetEvent;
+    use std::time::{Duration, Instant};
+
+    let mut world = parity_demo_world();
+    let handle = world.main_region.unwrap();
+    let gone = worn_attachment(&mut world, 0x7024, 5);
+    let local = parity_local(&world, gone);
+    let child = parity_prim(&mut world, 0x7025, local);
+    let other = worn_attachment(&mut world, 0x7026, 6);
+    let live = world.rlva.preferences.clone();
+    let start = Instant::now();
+    world.rlva_startup(startup::Phase::Loading, &live, start);
+    for (source, text) in [(child, "@fly=n,versionnum=5"), (other, "@jump=n,versionnum=6"), (gone, "@unsit=n")] {
+        let mut message = chat(text);
+        message.source_id = source;
+        message.owner_id = world.agent_id;
+        world.apply(NetEvent::Chat(message));
+    }
+    assert!(world.rlva.restrictions().is_empty());
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![local],
+    });
+    world.rlva_startup(startup::Phase::Loading, &live, start + Duration::from_secs(2));
+    assert_eq!(parity_replies(&mut world.rlva), [parity_reply(6, "3040300")]);
+    world.rlva_startup(startup::Phase::Started, &live, start + Duration::from_secs(3));
+    assert!(world.rlva.has("jump"));
+    assert!(!world.rlva.has("fly") && !world.rlva.has("unsit"));
+}
+
+#[test]
+fn rlva_queued_camera_reads_use_received_limits_and_current_measurements() {
+    let mut world = parity_demo_world();
+    world.rlva.preferences.experimental_commands = true;
+    command(
+        &mut world.rlva,
+        A,
+        "@setcam_fovmin:0.5=n,getcam_fovmin=23,setcam_fovmin:0.5=y,getcam_fovmin=24,getcam_fov=25",
+    );
+    world.rlva_pending();
+    for (actor, c) in std::mem::take(&mut world.rlva.viewer) {
+        let facts = ViewerFacts {
+            aspect: 1.0,
+            distance: 5.0,
+            fov: 0.8,
+            pelvis: 1.0,
+        };
+        assert!(matches!(world.rlva_viewer_step(actor, &c, facts), ViewerStep::Handled));
+        assert!(!world.rlva.has("setcam_fovmin"), "the live view must be restored");
+    }
+    assert_eq!(
+        parity_replies(&mut world.rlva),
+        [parity_reply(23, "0.500"), parity_reply(24, ""), parity_reply(25, "0.800")]
+    );
+}
+
+#[test]
+fn rlva_killing_a_dropped_root_preserves_independent_issuers_and_their_queries() {
+    use aurora_net::NetEvent;
+    use std::time::Instant;
+
+    for relink in [false, true] {
+        let mut world = parity_demo_world();
+        let handle = world.main_region.unwrap();
+        let mut root = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(0x7030), 5, true));
+        let mut child = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(0x7031), 5, true));
+        child.parent_id = root.local_id;
+        child.name_values.clear();
+        child.state = 0;
+        world.objects.upsert(handle, root.clone());
+        world.objects.upsert(handle, child.clone());
+        let issuer = child.full_id;
+        command(&mut world.rlva, issuer, "@fly=n,getsitid=42");
+        world.rlva_resolve_sources(issuer);
+        assert_eq!(world.rlva.watchdog.issuer_roots.get(&issuer), Some(&root.full_id));
+
+        // One case also has an issuer that stays with the removed linkset.
+        if relink {
+            command(&mut world.rlva, root.full_id, "@jump=n,getsitid=43");
+            world.rlva_resolve_sources(root.full_id);
+        }
+        // Drop the linkset, then separate the issuer from its former root.
+        root.parent_id = 0;
+        root.state = 0;
+        root.name_values.clear();
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![root.clone()],
+        });
+        child.parent_id = if relink {
+            let other = parity_prim(&mut world, 0x7032, 0);
+            parity_local(&world, other)
+        } else {
+            0
+        };
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![child],
+        });
+        world.movement_complete = true;
+        world.rlva_watchdog_tick(Instant::now());
+
+        world.rlva.requested_wears.insert(root.full_id, Instant::now());
+        world.apply(NetEvent::ObjectsKilled {
+            handle,
+            local_ids: vec![root.local_id],
+        });
+        assert!(world.objects.index_of_uuid(&issuer).is_some());
+        assert!(world.rlva.has("fly"));
+        assert!(!world.rlva.has("jump"));
+        assert_eq!(world.rlva.requested_wears.contains_key(&root.full_id), !relink);
+        world.rlva_pending();
+        assert_eq!(parity_replies(&mut world.rlva), [parity_reply(42, &Uuid::nil().to_string())]);
+    }
+}
+
+#[test]
+fn rlva_killing_a_dropped_seat_keeps_the_rules_of_what_its_sitter_wears() {
+    use aurora_net::NetEvent;
+
+    let mut world = parity_demo_world();
+    let handle = world.main_region.unwrap();
+    let mut seat = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(0x7040), 5, true));
+    let worn = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(0x7041), 6, true));
+    world.objects.upsert(handle, seat.clone());
+    world.objects.upsert(handle, worn.clone());
+    command(&mut world.rlva, seat.full_id, "@jump=n");
+    world.rlva_resolve_sources(seat.full_id);
+    command(&mut world.rlva, worn.full_id, "@fly=n,getsitid=42");
+    world.rlva_resolve_sources(worn.full_id);
+
+    seat.parent_id = 0;
+    seat.state = 0;
+    seat.name_values.clear();
+    world.objects.upsert(handle, seat.clone());
+    let mut sitter = crate::demo::events()
+        .into_iter()
+        .find_map(|event| match event {
+            NetEvent::ObjectUpdates { objects, .. } => objects.into_iter().find(|o| o.full_id == world.agent_id),
+            _ => None,
+        })
+        .unwrap();
+    sitter.parent_id = seat.local_id;
+    world.objects.upsert(handle, sitter);
+    let subtree = world.objects.subtree(world.objects.index_of_uuid(&seat.full_id).unwrap());
+    assert!(subtree.contains(&world.objects.index_of_uuid(&worn.full_id).unwrap()));
+
+    world.movement_complete = true;
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![seat.local_id],
+    });
+    assert!(world.objects.index_of_uuid(&seat.full_id).is_none());
+    assert!(world.objects.index_of_uuid(&worn.full_id).is_some());
+    assert!(!world.rlva.has("jump"));
+    assert!(world.rlva.has("fly"));
+    world.rlva_pending();
+    assert_eq!(parity_replies(&mut world.rlva), [parity_reply(42, &Uuid::nil().to_string())]);
 }
 
 #[test]

@@ -1,5 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   [Firestorm] newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Per-issuer ordering and duplicate handling follow Firestorm's
+//! RlvObject::addCommand and removeCommand (indra/newview/rlvhelper.cpp)
+//! and RlvHandler::processCommand (rlvhandler.cpp), originally LGPL 2.1.
 //! All indexes for one rule revision. A queued command shares this
-//! immutable revision until its last reader is gone.
+//! immutable revision until its last reader is gone. Revisions and their
+//! indexes share each rule, so its text is stored once.
 use std::sync::Arc;
 
 use super::{BTreeMap, BTreeSet, MAX_ISSUERS, MAX_RULES, Rule, Uuid, diagnostics::Outcome};
@@ -7,9 +25,9 @@ use super::{BTreeMap, BTreeSet, MAX_ISSUERS, MAX_RULES, Rule, Uuid, diagnostics:
 #[derive(Debug, Default, Clone)]
 pub(super) struct RuleStore {
     pub(super) revision: u64,
-    pub(super) rules: BTreeMap<Uuid, BTreeSet<Rule>>,
-    pub(super) issued: BTreeMap<Uuid, Vec<Rule>>,
-    pub(super) issued_order: Vec<(Uuid, Rule)>,
+    pub(super) rules: BTreeMap<Uuid, BTreeSet<Arc<Rule>>>,
+    pub(super) issued: BTreeMap<Uuid, Vec<Arc<Rule>>>,
+    pub(super) issued_order: Vec<(Uuid, Arc<Rule>)>,
 }
 
 impl RuleStore {
@@ -31,6 +49,7 @@ impl RuleStore {
         } else if live.rules.len() >= MAX_ISSUERS {
             return Outcome::Rejected;
         }
+        let rule = Arc::new(rule);
         let store = Arc::make_mut(live);
         let active = store.rules.entry(source).or_default();
         active.insert(rule.clone());
@@ -40,7 +59,7 @@ impl RuleStore {
         Outcome::Processed
     }
     pub(super) fn remove(live: &mut Arc<Self>, source: Uuid, remove: impl Fn(&Rule) -> bool) -> bool {
-        if !live.rules.get(&source).is_some_and(|active| active.iter().any(&remove)) {
+        if !live.rules.get(&source).is_some_and(|active| active.iter().any(|rule| remove(rule))) {
             return false;
         }
         let store = Arc::make_mut(live);
