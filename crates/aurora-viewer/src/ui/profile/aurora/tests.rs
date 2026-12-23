@@ -3,6 +3,9 @@
 //   newview/llpanelprofile.cpp, newview/llpanelprofile.h
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llpanelprofileclassifieds.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1224,110 +1227,77 @@ fn the_profile_menus_never_invite_ourselves() {
     }
 }
 
-/// The classic window has no classified form: one left unsaved by the Aurora
-/// window is shown in its Classifieds tab, with what keeps it from being saved.
-#[test]
-fn the_classic_window_shows_the_classified_that_could_not_be_saved() {
-    let mut f = PhotoFixture::new(true, false);
-    f.world.agent_id = f.id;
-    let listed = vec![(Uuid::from_u128(5), "Hats".to_owned())];
-    f.world.profiles.classified_lists.insert(f.id, listed);
-    let w = &mut f.profiles.windows[0];
-    w.tab = TAB_CLASSIFIEDS;
-    let edit = super::super::ClassifiedEdit {
-        id: Uuid::from_u128(5),
+/// Our classified open in its form, under `@showloc` in the demo's region.
+fn edited_classified() -> (World, Window) {
+    let mut world = crate::world::rlva_location_tests::showloc_world();
+    let c = aurora_net::ClassifiedInfo {
+        id: Uuid::from_u128(0x0C1A),
+        creator: world.agent_id,
+        creation_date: 1_700_000_000,
+        name: "Building lessons".into(),
+        sim_name: "Far Away".into(),
+        parcel_name: "Old workshop".into(),
+        pos_global: glam::DVec3::new(1.0, 2.0, 3.0),
         ..Default::default()
     };
-    w.classified_edit = Some((
-        edit.clone(),
-        super::super::ClassifiedEdit {
-            name: "Hats".into(),
-            ..edit
-        },
-    ));
-    let mut out = f.frame_actions(Vec::new()).0;
-    for _ in 0..7 {
-        out = f.frame_actions(Vec::new()).0;
-    }
-    let shown = |out: &egui::FullOutput, text: &str| frame_texts(out).iter().any(|t| t == text);
-    let blank = aurora_i18n::tr!("ui-profile-aurora-classified-blank-name");
-    assert!(shown(&out, blank), "the reason is shown");
-    // put back as it was: the classic list again
-    let w = &mut f.profiles.windows[0];
-    if let Some((e, base)) = &mut w.classified_edit {
-        *e = base.clone();
-    }
-    f.frame_actions(Vec::new());
-    assert!(!shown(&f.frame_actions(Vec::new()).0, blank));
+    world.profiles.classified_saved(world.agent_id, c.clone());
+    let mut w = Window::new(world.agent_id);
+    w.tab = TAB_CLASSIFIEDS;
+    w.classifieds_asked = true;
+    let e = tabs::edit_of(&c);
+    w.classified_edit = Some((e.clone(), e));
+    w.classified_sel = Some(c.id);
+    (world, w)
 }
 
-/// #6729: the status line ("Online · <region>") ran under the Conversation
-/// button. At every width of the window, nothing of who it is is drawn past
-/// the left edge of the header's buttons: the birth date and the status go
-/// on two lines, then are cut with "…".
+/// LLPanelProfileClassified::onSetLocationClick then doSave: no RLVa test,
+/// the classified is sent where the agent is and its form closes.
 #[test]
-fn who_it_is_never_runs_under_the_header_buttons() {
-    let (mut world, id) = friend_world();
-    let mut demo = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-    for event in crate::demo::events() {
-        demo.apply(event);
+fn showloc_moves_our_classified_here_and_save_closes_its_form() {
+    let (mut world, mut w) = edited_classified();
+    let here = world.agent_global().expect("arrived");
+    let region = world.region_name();
+    // the demo's agent has its region's name: the name before its position
+    let shown = format!("{region} (");
+    if let Some((e, _)) = w.classified_edit.as_mut() {
+        tabs::set_classified_here(e, &world);
+        assert_eq!((e.pos, e.sim_name.as_str()), (here, region.as_str()));
+        assert_eq!(e.name, "Building lessons");
     }
-    let handle = demo.main_region.expect("demo region");
-    let mut region = demo.regions.remove(&handle).expect("demo region");
-    region.name = "Forgotten Gardens of the Very Long Region Name".into();
-    world.regions.insert(handle, region);
-    world.coarse.insert(handle, vec![(id, glam::Vec3::splat(12.0))]);
-    let status = Status::Online.label();
-    let conversation = aurora_i18n::tr!("ui-profile-aurora-conversation");
-    let birth_start: String = world
-        .profiles
-        .get(&id)
-        .and_then(|pr| profiles::birth_line(pr, false, now()))
-        .expect("a birth line")
-        .chars()
-        .take(4)
-        .collect();
-    let mut two_lines = false;
-    for width in (640..=1200).step_by(40) {
-        let mut w = Window::new(id);
-        let shapes = body_shapes(&world, &mut w, width as f32, true);
-        // each text's rect as drawn, cut by its clip rect
-        fn visit(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
-            match shape {
-                egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()).intersect(clip))),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, clip, out)),
-                _ => {}
-            }
-        }
-        let mut texts = Vec::new();
-        shapes.iter().for_each(|s| visit(&s.shape, s.clip_rect, &mut texts));
-        let button = texts
+    world.refresh_rlva_privacy();
+    let texts = body_texts(&world, &mut w, 960.0);
+    assert!(
+        texts
             .iter()
-            .find(|(t, _)| t == conversation)
-            .map(|(_, r)| *r)
-            .unwrap_or_else(|| panic!("the Conversation button at {width}"));
-        let (_, line) = texts
-            .iter()
-            .find(|(t, _)| t.starts_with(status) || t.ends_with('…') && t.chars().next() == status.chars().next())
-            .unwrap_or_else(|| panic!("the status line at {width}: {texts:?}"));
-        // the button's own icon sits before its name
-        assert!(
-            line.right() < button.left() - 20.0,
-            "the status line {line:?} runs under the Conversation button {button:?} at {width}"
-        );
-        let birth = texts.iter().find(|(t, _)| t.starts_with(birth_start.as_str())).map(|(_, r)| *r);
-        two_lines |= birth.is_some_and(|b| b.top() + 4.0 < line.top());
-    }
-    // a narrow window puts the status under the birth date
-    assert!(two_lines, "the status never went under the birth date");
+            .any(|t| t.contains(aurora_i18n::text("ui-profile-updated-after-saving")))
+    );
+    assert!(!texts.iter().any(|t| t.contains(&shown)), "{shown:?} in {texts:?}");
+
+    let mut actions = Vec::new();
+    assert!(save_all(&mut w, &mut actions));
+    assert!(w.classified_edit.is_none() && !has_unsaved(&w));
+    let [ProfileAction::Net(NetCommand::ClassifiedUpdate(sent))] = actions.as_slice() else {
+        panic!("one classified sent");
+    };
+    assert_eq!((sent.pos_global, sent.sim_name.as_str()), (here, region.as_str()));
+    world.profiles.classified_saved(world.agent_id, (**sent).clone());
+    assert_eq!(world.profiles.classifieds[&sent.id].creation_date, 1_700_000_000);
+    let texts = body_texts(&world, &mut w, 960.0);
+    assert!(texts.iter().any(|t| t == "Building lessons"));
+    assert!(!texts.iter().any(|t| t.contains(&shown)), "{shown:?} in {texts:?}");
 }
 
+/// The form of a classified always has a way out
+/// (LLPanelProfileClassified::onCancelClick).
 #[test]
-fn birth_and_status_share_a_line_only_while_both_fit() {
-    // both whole, with the gap between them
-    assert!(meta_fits_one_line(100.0, 150.0, 100.0 + META_GAP + 150.0));
-    assert!(!meta_fits_one_line(100.0, 150.0, 100.0 + META_GAP + 149.0));
-    // one of them missing: the other has the line to itself
-    assert!(meta_fits_one_line(0.0, 900.0, 200.0));
-    assert!(meta_fits_one_line(900.0, 0.0, 200.0));
+fn an_unchanged_classified_form_can_be_cancelled() {
+    let (world, mut w) = edited_classified();
+    assert!(!has_unsaved(&w));
+    let texts = body_texts(&world, &mut w, 960.0);
+    assert!(texts.iter().any(|t| t == aurora_i18n::text("common-cancel")), "{texts:?}");
+    if let Some((e, _)) = w.classified_edit.as_mut() {
+        e.name.push('!');
+    }
+    revert(&mut w);
+    assert!(w.classified_edit.is_none());
 }

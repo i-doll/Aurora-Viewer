@@ -4,6 +4,7 @@
 //   newview/llfloaterprofile.cpp, newview/llfloaterprofile.h,
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
 //   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/llpanelprofileclassifieds.cpp,
 //   newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only

@@ -1423,7 +1423,7 @@ fn save_all(w: &mut Window, balance: Option<i32>, actions: &mut Vec<ProfileActio
             actions.push(ProfileAction::Save { target: w.id, data });
         }
     }
-    if let Some((e, base)) = &mut w.classified_edit
+    if let Some((e, base)) = &w.classified_edit
         && e != base
     {
         // LLPanelProfileClassified::onSaveClick checks the name first
@@ -1444,9 +1444,9 @@ fn save_all(w: &mut Window, balance: Option<i32>, actions: &mut Vec<ProfileActio
             w.confirm_close = false;
             return false;
         } else {
-            e.location = None;
-            *base = e.clone();
             actions.push(ProfileAction::Net(NetCommand::ClassifiedUpdate(Box::new(classified_of(e)))));
+            // LLPanelProfileClassified::doSave: setEditMode(false)
+            w.classified_edit = None;
         }
     }
     true
