@@ -2,7 +2,8 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
 //   newview/llagentcamera.h, newview/llviewercamera.cpp,
-//   newview/llviewercamera.h, newview/llviewermenu.cpp,
+//   newview/llviewercamera.h, newview/llviewerjoystick.cpp,
+//   newview/llviewermenu.cpp,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -288,18 +289,6 @@ impl Rlva {
             return Some(DistanceLimit::Origin(min, max));
         }
         avatar.map(|(min, max)| DistanceLimit::Avatar(min, max))
-    }
-
-    /// What holds the flycam (LLAgentCamera::applyRlvFlycamLimits,
-    /// Firestorm, indra/newview/llagentcamera.cpp): the avatar's and the
-    /// origin's limits together, both measured from the avatar's head. The
-    /// maximum wins over a larger minimum.
-    pub fn flycam_distance_limits(&self) -> Option<(f32, f32)> {
-        let avatar = self.camera_distance_limits("setcam_avdistmin", "setcam_avdistmax");
-        let origin = self.camera_distance_limits("setcam_origindistmin", "setcam_origindistmax");
-        let (min, max) = avatar.into_iter().chain(origin).reduce(|a, b| (a.0.max(b.0), a.1.min(b.1)))?;
-        let max = max.max(0.0);
-        Some((min.clamp(0.0, max), max))
     }
 
     /// RlvActions::getCameraAvatarDistanceLimits and

@@ -2857,7 +2857,7 @@ impl Camera {
         if !world.rlva.enabled() || self.flycam.is_some() {
             self.update_unrestricted(world, s, f);
             if world.rlva.enabled() {
-                self.limit_rlva_flycam(world, f);
+                self.limit_rlva_flycam(world, s, f);
             }
             return;
         }
@@ -2882,15 +2882,13 @@ impl Camera {
 
     /// LLAgentCamera::applyRlvFlycamLimits (Firestorm,
     /// indra/newview/llagentcamera.cpp, originally LGPL 2.1): the flycam
-    /// stays within RLVa's distances of the avatar's head and its field of
+    /// stays within the distances of `limit_rlva_distance` and the field of
     /// view limits, whatever flies it. The pose itself is held, so pushing
     /// against a limit stores no travel to undo.
-    fn limit_rlva_flycam(&mut self, world: &World, f: &FrameInput) {
-        if let Some((min, max)) = world.rlva.flycam_distance_limits() {
-            let ahead = self.target - self.position;
-            self.clamp_rlva_distance(self.posed_head(f), min, max, false);
-            self.target = self.position + ahead;
-        }
+    fn limit_rlva_flycam(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
+        let ahead = self.target - self.position;
+        self.limit_rlva_distance(world, &world.rlva.camera_settings(s, f.aspect), f);
+        self.target = self.position + ahead;
         if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
             self.fov_y = self.fov_y.clamp(min, max);
         }
@@ -2905,7 +2903,8 @@ impl Camera {
 
     /// The RLVa block of LLAgentCamera::calcCameraPositionTargetGlobal
     /// (indra/newview/llagentcamera.cpp, originally LGPL 2.1), for the
-    /// third-person and follow views only: mouselook keeps its eyes (#3982).
+    /// third-person and follow views, and the flycam (`limit_rlva_flycam`):
+    /// mouselook keeps its eyes (#3982).
     /// `@setcam_avdistmin` / `max` are measured from the avatar's head,
     /// `@setcam_origindistmin` / `max` from the place the avatar's own view
     /// gives the camera. One of the two holds the camera, never both: the
@@ -5661,11 +5660,17 @@ mod tests {
         let f = frame(1.0 / 60.0);
         cam.flycam = Some(crate::joystick::flycam::Flycam::from_view(far, far + Vec3::Y, Vec3::Z, 0.5));
         for limit in ["camdistmax", "setcam_avdistmax", "setcam_origindistmax"] {
+            // the avatar's limits are measured from its head, the origin's
+            // from the place its own view gives the camera
+            let from = |cam: &Camera, w: &World| match limit {
+                "setcam_origindistmax" => rlva_view_origin(cam, w, &s),
+                _ => rlva_head(cam),
+            };
             rlva_command(&mut w, &format!("@{limit}:5=n"));
             cam.flycam.as_mut().expect("flight").position = far;
             cam.update(&mut w, &s, &f);
             let pose = cam.flycam.expect("a distance limit does not end the flycam");
-            assert!((cam.position.distance(rlva_head(&cam)) - 5.0).abs() < 1e-3, "{limit}");
+            assert!((cam.position.distance(from(&cam, &w)) - 5.0).abs() < 1e-3, "{limit}");
             assert_eq!(pose.position, cam.position, "{limit}: the pose itself is held");
             assert!(cam.forward().distance(Vec3::Y) < 1e-3, "{limit}: the view keeps its direction");
             let update = w.agent.controls(&crate::agent::MoveInput::default(), &cam, 128.0);
@@ -5673,7 +5678,7 @@ mod tests {
             assert!(update.camera_up.distance(pose.up()) < 1e-4);
 
             // free inside the limit
-            let near = rlva_head(&cam) + Vec3::X * 3.0;
+            let near = from(&cam, &w) + Vec3::X * 3.0;
             cam.flycam.as_mut().expect("flight").position = near;
             cam.update(&mut w, &s, &f);
             assert!(cam.position.distance(near) < 1e-3, "{limit}");
@@ -5684,6 +5689,17 @@ mod tests {
             cam.update(&mut w, &s, &f);
             assert!(cam.position.distance(far) < 1e-3, "{limit}");
         }
+        // one of the two holds it: the origin's, unless the avatar's are equal
+        rlva_command(&mut w, "@setcam_avdistmax:2=n,setcam_origindistmax:5=n");
+        cam.flycam.as_mut().expect("flight").position = far;
+        cam.update(&mut w, &s, &f);
+        assert!((cam.position.distance(rlva_view_origin(&cam, &w, &s)) - 5.0).abs() < 1e-3);
+        rlva_command(&mut w, "@setcam_avdistmin:2=n");
+        cam.flycam.as_mut().expect("flight").position = far;
+        cam.update(&mut w, &s, &f);
+        assert!((cam.position.distance(rlva_head(&cam)) - 2.0).abs() < 1e-3);
+        rlva_command(&mut w, "@clear");
+
         rlva_command(&mut w, "@setcam_avdistmin:4=n,setcam_fovmin:0.8=n");
         cam.flycam.as_mut().expect("flight").position = rlva_head(&cam) + Vec3::X;
         cam.update(&mut w, &s, &f);

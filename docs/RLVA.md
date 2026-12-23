@@ -244,12 +244,10 @@ and contact colors. No profile match is saved to disk.
   aspect; enabling RLVa without camera commands preserves the native view.
   The distance limits hold the third-person and follow views, never
   mouselook (LLAgentCamera::calcCameraPositionTargetGlobal). The flycam is
-  held by the distance and FOV limits too, whatever flies it; there the
-  avatar's and the origin's distances are both measured from the avatar's
-  head, the strictest applying. `@setcam` and `@setcam_unlock` refuse the
+  held by the distance and FOV limits too, whatever flies it. `@setcam` and `@setcam_unlock` refuse the
   flycam and end one in flight (Firestorm's
   LLAgentCamera::applyRlvFlycamLimits and
-  LLViewerJoystick::isFlycamAllowedByRlv). For the other views, the avatar's limits are measured from its
+  LLViewerJoystick::isFlycamAllowedByRlv, FIRE-37066). The avatar's limits are measured from its
   head, the origin's from the place the avatar's own view gives the camera,
   and one of the two holds the camera at a time: the avatar's when its two
   ends are equal (`camdistmax:0` alone is such a lock), else the origin's
@@ -344,6 +342,8 @@ and contact colors. No profile match is saved to disk.
   hidden when it was said is hidden in the file. Place details
   disallow copying a hidden location. New landmarks, picks and classifieds
   cannot reveal the current location; existing entries remain editable.
+  Your own classified can still be moved to where you are, its place
+  shown hidden (LLPanelProfileClassified::onSetLocationClick).
   Teleport offers retain only eligible recipients (permissive tplure
   exceptions or online friends granted map rights). Hiding the location
   removes its current persisted arrival and masks the navigation label;
