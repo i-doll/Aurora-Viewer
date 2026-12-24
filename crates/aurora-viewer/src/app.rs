@@ -11782,7 +11782,8 @@ impl App {
         } else {
             &self.down
         };
-        let k = |a: Action| kb.held(a, down, m);
+        let vr_keys = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
+        let k = |a: Action| if vr_keys { kb.held_in_vr(a, down, m) } else { kb.held(a, down, m) };
         let mut i = MoveInput::default();
         if !typing || chat_moves {
             i.forward = k(Action::Forward);

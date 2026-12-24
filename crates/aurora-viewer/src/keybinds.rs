@@ -1352,6 +1352,20 @@ fn walks(a: Action) -> bool {
     )
 }
 
+// Ctrl pressed during a walk (e.g. for Ctrl+R) does not end it. Jump is left
+// out: Ctrl+jump deliberately activates Pass Wall.
+fn keeps_direction(action: Action, b: &Binding, mods: Mods) -> bool {
+    mods.ctrl
+        && !mods.shift
+        && !mods.alt
+        && walks(action)
+        && !matches!(action, Action::Up | Action::Down)
+        && matches!(b.input, Input::Key(_))
+        && !b.ctrl
+        && !b.shift
+        && !b.alt
+}
+
 impl KeyBindings {
     /// The defaults for a keyboard layout. Like Firestorm, a shortcut named
     /// after its letter (M for mouselook, Ctrl+Shift+A for People, Ctrl+`)
@@ -2288,6 +2302,16 @@ impl KeyBindings {
     /// same key with the most matching modifiers wins (LLViewerInput::scanKey:
     /// Alt+← turns the camera, not the avatar).
     pub fn held(&self, a: Action, down: &HashSet<Input>, m: Mods) -> bool {
+        self.held_with(a, down, m, true)
+    }
+
+    /// `held` for the headset, whose keyboard path also puts a fresh Ctrl+S
+    /// in `down`: a direction matching a command waits for Ctrl's release.
+    pub fn held_in_vr(&self, a: Action, down: &HashSet<Input>, m: Mods) -> bool {
+        self.held_with(a, down, m, false)
+    }
+
+    fn held_with(&self, a: Action, down: &HashSet<Input>, m: Mods, keep_directions: bool) -> bool {
         let fits = |b: &Binding| (!b.ctrl || m.ctrl) && (!b.shift || m.shift) && (!b.alt || m.alt);
         let weight = |b: &Binding| b.ctrl as u8 + b.shift as u8 + b.alt as u8;
         self.get(a).iter().flatten().any(|b| {
@@ -2303,7 +2327,9 @@ impl KeyBindings {
             };
             pressed
                 && fits(b)
-                && self.triggered(&b.input, m).is_none()
+                // S held, then Ctrl: matching Ctrl+S here would pause the walk
+                // back. A fresh Ctrl+S never enters `down` (update_held_input).
+                && (self.triggered(&b.input, m).is_none() || (keep_directions && keeps_direction(a, b, m)))
                 // HUD ownership is decided on left press over a visible HUD;
                 // its binding must not suppress movement or camera elsewhere.
                 && (a == Action::HudDrag || !self.map.iter().any(|(x, bs)| {
@@ -3880,6 +3906,45 @@ mod tests {
         let mut pending = true;
         assert!(kb.follow_reported_layout(&change(&us, &fr, true), &mut pending));
         assert_eq!(kb, KeyBindings::for_layout(&fr));
+    }
+
+    #[test]
+    fn ctrl_keeps_held_directions_until_release() {
+        use KeyCode::*;
+        let kb = KeyBindings::us_places([KeyW, KeyS, KeyA, KeyD]);
+        let plain = Mods::default();
+        let ctrl = Mods { ctrl: true, ..plain };
+        let run = Input::key(KeyR);
+        for (code, action) in [
+            (KeyW, Action::Forward),
+            (KeyS, Action::Back),
+            (KeyA, Action::Left),
+            (KeyD, Action::Right),
+        ] {
+            let key = Input::key(code);
+            let mut down = HashSet::new();
+            assert_eq!(kb.update_held_input(&mut down, &key, true, plain), None);
+            for _ in 0..2 {
+                assert!(kb.held(action, &down, ctrl));
+                assert_eq!(kb.update_held_input(&mut down, &run, true, ctrl), Some(Action::AlwaysRun));
+                assert!(kb.held(action, &down, ctrl));
+                assert_eq!(kb.update_held_input(&mut down, &run, false, ctrl), None);
+                assert!(kb.held(action, &down, plain));
+            }
+            assert_eq!(kb.update_held_input(&mut down, &key, false, ctrl), None);
+            assert!(!kb.held(action, &down, plain));
+        }
+        // the headset keeps its own rule: S waits for Ctrl's release
+        let down = HashSet::from([Input::key(KeyS)]);
+        assert!(!kb.held_in_vr(Action::Back, &down, ctrl));
+        assert!(kb.held_in_vr(Action::Back, &down, plain));
+        // AZERTY turns left on the key of Ctrl+Q
+        let kb = KeyBindings::for_layout(&layout::KeyboardLayout::zqsd());
+        let q = Input::key(KeyA);
+        assert_eq!(kb.triggered(&q, ctrl), Some(Action::Quit));
+        let mut down = HashSet::new();
+        assert_eq!(kb.update_held_input(&mut down, &q, true, plain), None);
+        assert!(kb.held(Action::Left, &down, ctrl));
     }
 
     #[test]
