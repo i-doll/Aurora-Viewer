@@ -571,11 +571,7 @@ fn sphere_history_counts_only_for_the_same_effects_in_the_frame_just_before() {
         params: [0.0; 4],
     };
     let pixel = SphereEffect { mode: 4, ..blend };
-    let last = |frame, reset| crate::label_depth::Steady {
-        reproj: Mat4::IDENTITY,
-        frame,
-        reset,
-    };
+    let last = |frame, reset| crate::label_depth::Steady { frame, reset };
     let written = Some((7, kinds(&[blend, pixel])));
     let usable = |last, effects: &[SphereEffect]| history_usable(written.as_ref(), &last, effects);
     assert!(usable(last(8, false), &[blend, pixel]));
@@ -755,10 +751,10 @@ fn rlva_gpu_sphere_edges_hold_still_under_jitter_and_reveal_nothing() {
         }
         let steady = steadied.then(|| Steady {
             last: crate::label_depth::Steady {
-                reproj: Mat4::IDENTITY,
                 frame: u64::from(index),
                 reset: false,
             },
+            reproj: Mat4::IDENTITY,
             motion: None,
             jitter,
         });

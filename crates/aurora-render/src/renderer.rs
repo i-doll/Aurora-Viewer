@@ -22490,6 +22490,7 @@ impl Backend {
                     &self.probe_shadow_view,
                     &self.shadow_sampler,
                     &self.lin_clamp,
+                    &self.point_clamp,
                     &self.dummies,
                     &self.targets,
                     &self.probes,
@@ -27157,6 +27158,7 @@ impl Backend {
             };
             let steady = label_steady.map(|last| crate::rlva::Steady {
                 last,
+                reproj: Mat4::from_cols_array_2d(&main.motion_reproj),
                 motion,
                 jitter: self.taa_jitter,
             });
@@ -32577,6 +32579,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             huds: false,
             photo: (3840, 2160),
             cube: None,
+            id: 0,
         };
         let face = SnapshotSpec { cube: Some(2), ..photo };
         let shutter = crate::film_readback::Shutter { index: 0, count: 4 };

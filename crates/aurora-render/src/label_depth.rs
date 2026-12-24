@@ -2025,6 +2025,426 @@ mod tests {
     }
 
     #[test]
+    fn a_local_clip_moves_with_the_label_it_clips() {
+        let moved = |shift: [f32; 2]| Vertex {
+            pos: [0.0; 2],
+            uv: [0.0; 2],
+            color: [255; 4],
+            depth: 0.5,
+            shift,
+        };
+        let size = [800, 600];
+        // a plate changing size, its faces cross-fading inside it
+        let plate = [100, 200, 60, 20];
+        assert_eq!(moved_scissor(plate, &[moved([-4.0, 3.0]); 4], size), Some([96, 203, 60, 20]));
+        // the whole surface stays the whole surface
+        assert_eq!(
+            moved_scissor([0, 0, 800, 600], &[moved([-4.0, 3.0]); 4], size),
+            Some([0, 0, 800, 600])
+        );
+        // an edge on the surface's may be its cut: it stays open there
+        assert_eq!(moved_scissor([0, 5, 5, 10], &[moved([5.0, 0.0]); 2], size), Some([0, 5, 10, 10]));
+        assert_eq!(
+            moved_scissor([790, 10, 10, 10], &[moved([6.0, 0.0]); 2], size),
+            Some([796, 10, 4, 10])
+        );
+        assert_eq!(
+            moved_scissor([790, 590, 10, 10], &[moved([-6.0, -4.0]); 2], size),
+            Some([784, 586, 16, 14])
+        );
+        // moved off the surface: not drawn
+        assert_eq!(moved_scissor([795, 10, 5, 10], &[moved([9.0, 0.0]); 2], size), None);
+        // vertices moved apart (a line in the world): no one place to move to
+        assert_eq!(moved_scissor(plate, &[moved([-4.0, 3.0]), moved([2.0, 0.0])], size), Some(plate));
+    }
+
+    #[test]
+    fn labels_sharing_a_local_clip_keep_draws_of_their_own() {
+        // two tags clipped alike, at different distances: the camera
+        // stepping aside moves them apart
+        let (near, far) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(12.0, 1.0, 1.0));
+        let (vp1, vp2) = (view().view_proj, camera(Vec3::new(0.0, 0.3, 0.0), Vec3::X));
+        let mut places = Places::default();
+        let mut draws_of = |n: u64, vp: Mat4| {
+            let view = frame(n, vp);
+            places.begin(view.frame, view.cut);
+            let mut primitives = keyed_labels(&[(near, "near"), (far, "far")], vp, 0.0);
+            let (a, b) = (pixel(vp, near), pixel(vp, far));
+            let clip = Rect::from_min_max(pos2(a.x.min(b.x) - 30.0, 100.0), pos2(a.x.max(b.x) + 30.0, 500.0));
+            for p in &mut primitives {
+                p.clip_rect = clip;
+            }
+            let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+            collect(&mut primitives, &view, &mut places, &mut vertices, &mut indices, &mut draws);
+            (vertices, draws)
+        };
+        draws_of(1, vp1);
+        let (vertices, draws) = draws_of(2, vp2);
+        assert_eq!(draws.len(), 2, "a local clip joins one label's meshes only");
+        let shifts: Vec<Vec2> = draws.iter().map(|d| Vec2::from(vertices[d.vertices.start].shift)).collect();
+        assert!(shifts[0].distance(shifts[1]) > 2.0, "the labels move apart: {shifts:?}");
+        for (d, shift) in draws.iter().zip(&shifts) {
+            let [x, y, w, h] = d.scissor;
+            let want = [x as f32 + shift.x, y as f32 + shift.y].map(|v| v.round() as u32);
+            assert_eq!(d.moved, Some([want[0], want[1], w, h]));
+        }
+    }
+
+    #[test]
+    fn a_keyed_label_clipped_to_its_plate_takes_its_clip_along() {
+        // a tag whose contents are clipped to its plate (a plate changing
+        // size), drawn by two frames with the camera turning
+        let (vp1, vp2) = (view().view_proj, camera(Vec3::ZERO, Vec3::new(1.0, 0.05, 0.0)));
+        let at = Vec3::new(5.0, 0.0, 1.0);
+        let mut places = Places::default();
+        let mut draws_of = |n: u64, vp: Mat4| {
+            let view = frame(n, vp);
+            places.begin(view.frame, view.cut);
+            let mut primitives = keyed_labels(&[(at, "tag")], vp, 0.0);
+            let centre = pixel(vp, at).round();
+            for p in &mut primitives {
+                p.clip_rect = Rect::from_center_size(pos2(centre.x, centre.y), vec2(16.0, 16.0));
+            }
+            let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+            collect(&mut primitives, &view, &mut places, &mut vertices, &mut indices, &mut draws);
+            (vertices, draws)
+        };
+        draws_of(1, vp1);
+        let (vertices, draws) = draws_of(2, vp2);
+        assert_eq!(draws.len(), 1);
+        let shift = Vec2::from(vertices[0].shift);
+        assert!(shift.length() > 2.0, "the camera's turn moves it: {shift}");
+        let [x, y, w, h] = draws[0].scissor;
+        let want = [x as f32 + shift.x, y as f32 + shift.y].map(|v| v.round() as u32);
+        assert_eq!(draws[0].moved, Some([want[0], want[1], w, h]));
+    }
+
+    /// `render_moved` makes its pipelines at its first use, from these
+    /// names: one missing would only show on a frame generated with labels.
+    #[test]
+    fn the_moved_entry_points_are_there_for_both_framebuffers() {
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/labels.wgsl")).expect("the shader parses");
+        let has = |name: &str| module.entry_points.iter().any(|e| e.name == name);
+        assert!(has("vs_moved"));
+        for format in [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Bgra8UnormSrgb] {
+            for kind in ["", "steady_"] {
+                let name = format!("fs_moved_{kind}{}", framebuffer(format));
+                assert!(has(&name), "{name}");
+            }
+        }
+        // the vertex buffer's last attribute is the shift `vs_moved` reads
+        let moved = module.entry_points.iter().find(|e| e.name == "vs_moved").expect("checked");
+        assert_eq!(moved.function.arguments.len(), VERTEX_ATTRIBUTES.len());
+        assert_eq!(
+            VERTEX_ATTRIBUTES.last().map(|a| (a.offset, a.format)),
+            Some((std::mem::offset_of!(Vertex, shift) as u64, wgpu::VertexFormat::Float32x2))
+        );
+    }
+
+    /// The view of [`view`] after the camera moved from `eye` looking
+    /// along `toward`: its view-projection.
+    fn camera(eye: Vec3, toward: Vec3) -> Mat4 {
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 800.0 / 600.0, 0.1);
+        proj * glam::camera::rh::view::look_at_mat4(eye, eye + toward, Vec3::Z)
+    }
+
+    /// Where `vp` draws `at` on the 800 x 600 surface, in pixels (y down).
+    fn pixel(vp: Mat4, at: Vec3) -> Vec2 {
+        let c = vp * at.extend(1.0);
+        Vec2::new((c.x / c.w * 0.5 + 0.5) * 800.0, (0.5 - c.y / c.w * 0.5) * 600.0)
+    }
+
+    /// `view` with the last frame's camera at `last` (the renderer's
+    /// `camera_reproj`).
+    fn after(last: Mat4) -> LabelView {
+        let mut v = view();
+        v.to_last = (last.as_dmat4() * v.view_proj.as_dmat4().inverse()).as_mat4();
+        v
+    }
+
+    fn ndc(vp: Mat4, at: Vec3) -> Vec3 {
+        let c = vp * at.extend(1.0);
+        c.truncate() / c.w
+    }
+
+    #[test]
+    fn the_generated_frame_has_a_point_half_way_to_its_last_place() {
+        // the camera turned, then moved sideways and back: near and far
+        // points move apart, each half its own way back
+        for last in [
+            camera(Vec3::ZERO, Vec3::new(1.0, 0.08, 0.02)),
+            camera(Vec3::new(0.0, -0.4, 0.1), Vec3::X),
+            camera(Vec3::new(-0.3, 0.2, 0.0), Vec3::new(1.0, -0.05, 0.0)),
+        ] {
+            let v = after(last);
+            for at in [Vec3::new(3.0, 0.5, 0.3), Vec3::new(40.0, -6.0, 2.0), Vec3::new(9.0, 2.0, -1.0)] {
+                let (now, was) = (pixel(v.view_proj, at), pixel(last, at));
+                let shift = half_way_back(v.to_last, ndc(v.view_proj, at), v.size);
+                assert!(
+                    (now + shift).distance((now + was) * 0.5) < 1e-2,
+                    "{at}: {shift} from {now} toward {was}"
+                );
+            }
+        }
+        let still = view();
+        assert_eq!(
+            half_way_back(still.to_last, ndc(still.view_proj, Vec3::new(3.0, 0.5, 0.3)), still.size),
+            Vec2::ZERO
+        );
+    }
+
+    #[test]
+    fn a_point_the_last_camera_had_behind_it_does_not_move() {
+        // the camera stepped past the point and turned round
+        let v = after(camera(Vec3::new(5.0, 0.0, 0.0), Vec3::X));
+        assert_eq!(
+            half_way_back(v.to_last, ndc(v.view_proj, Vec3::new(3.0, 0.1, 0.0)), v.size),
+            Vec2::ZERO
+        );
+        let mut broken = view();
+        broken.to_last = Mat4::from_cols_array(&[f32::NAN; 16]);
+        assert_eq!(half_way_back(broken.to_last, Vec3::new(0.1, 0.2, 0.01), broken.size), Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_label_moves_whole_by_its_points_shift_in_whole_pixels() {
+        let last = camera(Vec3::ZERO, Vec3::new(1.0, 0.1, 0.03));
+        let v = after(last);
+        let (near, far) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(40.0, 3.0, 1.0));
+        let mut primitives = labels(&[Some(far), Some(near), None]);
+        let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+        collect(&mut primitives, &v, &mut Places::default(), &mut vertices, &mut indices, &mut draws);
+        // the square before any mark and the one after `None` stand
+        // nowhere: drawn where they are
+        for (square, at) in [(0, None), (1, Some(far)), (2, Some(near)), (3, None)] {
+            let shifts: Vec<_> = vertices.iter().filter(|v| square_of(v) == square).map(|v| v.shift).collect();
+            assert!(!shifts.is_empty(), "square {square}");
+            assert!(shifts.iter().all(|s| *s == shifts[0]), "square {square} moves whole");
+            let want = at.map_or(Vec2::ZERO, |at| ((pixel(last, at) - pixel(v.view_proj, at)) * 0.5).round());
+            assert_eq!(Vec2::from(shifts[0]), want, "square {square}");
+            assert!(shifts[0].iter().all(|c| c.fract() == 0.0), "square {square}: whole pixels");
+        }
+        // (the camera's turn moves both a fair way: the test means something)
+        assert!(Vec2::from(vertices.iter().find(|v| square_of(v) == 2).map(|v| v.shift).unwrap_or_default()).length() > 5.0);
+    }
+
+    /// What the interface painted for the world in a frame: after each keyed
+    /// mark ([`world_label_of`]) a square where `vp` draws its point on the
+    /// 800 x 600 surface, `lift` pixels higher (a tag drawn over its avatar),
+    /// or in a corner for a point behind the camera.
+    fn keyed_labels(marks: &[(Vec3, &str)], vp: Mat4, lift: f32) -> Vec<ClippedPrimitive> {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            for (at, key) in marks {
+                world_label_of(&ctx, *at, key);
+                let centre = if (vp * at.extend(1.0)).w > 1e-6 {
+                    pixel(vp, *at).round() - Vec2::new(0.0, lift)
+                } else {
+                    Vec2::splat(20.0)
+                };
+                painter.rect_filled(
+                    Rect::from_center_size(pos2(centre.x, centre.y), vec2(20.0, 20.0)),
+                    0.0,
+                    Color32::GREEN,
+                );
+            }
+            crate::end_world_labels(&ctx);
+        });
+        // no renderer applies the texture changes here
+        output.textures_delta.clear();
+        let mut primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let end = crate::ui_world::take_end(&mut primitives);
+        primitives.truncate(end);
+        primitives
+    }
+
+    /// A frame drawn by `view` with `marks` after the frames `places` kept:
+    /// each square's shift on frame generation's frame.
+    fn keyed_shifts(marks: &[(Vec3, &str)], view: &LabelView, places: &mut Places, lift: f32) -> Vec<Vec2> {
+        places.begin(view.frame, view.cut);
+        let mut primitives = keyed_labels(marks, view.view_proj, lift);
+        let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+        collect(&mut primitives, view, places, &mut vertices, &mut indices, &mut draws);
+        // the squares, in the order painted, each with as many vertices
+        assert_eq!(vertices.len() % marks.len(), 0);
+        vertices
+            .chunks(vertices.len() / marks.len())
+            .map(|square| {
+                let shift = Vec2::from(square[0].shift);
+                assert!(square.iter().all(|v| Vec2::from(v.shift) == shift), "a label moves whole");
+                shift
+            })
+            .collect()
+    }
+
+    fn frame(n: u64, view_proj: Mat4) -> LabelView {
+        LabelView {
+            view_proj,
+            centre_view_proj: view_proj,
+            frame: n,
+            ..view()
+        }
+    }
+
+    /// Half the way back from where `now` draws `at_now` to where `was`
+    /// drew `at_was`, in whole pixels, as the squares are drawn.
+    fn half_back(was: Mat4, at_was: Vec3, now: Mat4, at_now: Vec3) -> Vec2 {
+        ((pixel(was, at_was).round() - pixel(now, at_now).round()) * 0.5).round()
+    }
+
+    #[test]
+    fn a_keyed_label_stands_half_way_between_where_the_two_frames_drew_it() {
+        // our own plate, the camera following us as we walk: its point,
+        // pulled toward the eye, moves with the camera, and the plate
+        // barely moves on screen
+        let pulled = |head: Vec3, eye: Vec3| head.lerp(eye, 0.3);
+        let (eye1, eye2) = (Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.2, 0.25, 0.5));
+        let (head1, head2) = (Vec3::new(4.0, 0.0, 0.8), Vec3::new(4.2, 0.3, 0.8));
+        let (vp1, vp2) = (camera(eye1, Vec3::X), camera(eye2, Vec3::new(1.0, 0.02, 0.0)));
+        let (at1, at2) = (pulled(head1, eye1), pulled(head2, eye2));
+        let mut places = Places::default();
+        let first = keyed_shifts(&[(at1, "me")], &frame(1, vp1), &mut places, 0.0);
+        assert_eq!(first, [Vec2::ZERO], "no last place yet");
+        let now = frame(2, vp2);
+        let shift = keyed_shifts(&[(at2, "me")], &now, &mut places, 0.0)[0];
+        let want = half_back(vp1, at1, vp2, at2);
+        assert_eq!(shift, want);
+        assert!(shift.length() < 3.0, "the plate barely moves on screen: {shift}");
+        // the camera alone, the point taken as still, puts it far from there
+        let mut camera_only = now;
+        camera_only.to_last = (vp1.as_dmat4() * vp2.as_dmat4().inverse()).as_mat4();
+        assert!(label_shift(at2, &camera_only).distance(want) > 20.0);
+    }
+
+    #[test]
+    fn a_keyed_label_goes_by_where_it_was_drawn_not_by_its_point() {
+        // a still avatar's tag, lifted 12 pixels over a new chat bubble
+        let vp = view().view_proj;
+        let at = Vec3::new(5.0, 0.0, 1.0);
+        let mut places = Places::default();
+        keyed_shifts(&[(at, "tag")], &frame(1, vp), &mut places, 0.0);
+        let shift = keyed_shifts(&[(at, "tag")], &frame(2, vp), &mut places, 12.0);
+        assert_eq!(shift, [Vec2::new(0.0, 6.0)], "half way down to where it was");
+        assert_eq!(label_shift(at, &view()), Vec2::ZERO, "the camera alone does not move it");
+    }
+
+    #[test]
+    fn a_keyed_label_that_grows_upward_does_not_move() {
+        // a tag that gains a line (or a bubble under it): its foot stays
+        let vertices = |top: f32| -> Vec<Vertex> {
+            [(390.0, top), (410.0, top), (410.0, 300.0), (390.0, 300.0)]
+                .map(|(x, y)| Vertex {
+                    pos: [x, y],
+                    uv: [0.0; 2],
+                    color: [255; 4],
+                    depth: 0.5,
+                    shift: [9.0; 2],
+                })
+                .to_vec()
+        };
+        let mut places = Places::default();
+        places.begin(1, false);
+        move_keyed(7, &mut vertices(280.0), &view(), &mut places);
+        places.begin(2, false);
+        let mut taller = vertices(250.0);
+        move_keyed(7, &mut taller, &view(), &mut places);
+        assert!(taller.iter().all(|v| v.shift == [0.0; 2]));
+        // its foot moving moves it
+        places.begin(3, false);
+        let mut lower: Vec<Vertex> = vertices(250.0)
+            .into_iter()
+            .map(|v| Vertex {
+                pos: [v.pos[0] + 8.0, v.pos[1] + 4.0],
+                ..v
+            })
+            .collect();
+        move_keyed(7, &mut lower, &view(), &mut places);
+        assert!(lower.iter().all(|v| v.shift == [-4.0, -2.0]));
+    }
+
+    #[test]
+    fn a_keyed_label_stays_where_this_frame_draws_it_without_a_last_place() {
+        let vp = view().view_proj;
+        let (a, b) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(5.0, 0.3, 1.0));
+        let moved = half_back(vp, a, vp, b);
+        assert!(moved.length() > 5.0);
+        let run = |second: LabelView, key2: &str, to: Vec3| {
+            let mut places = Places::default();
+            keyed_shifts(&[(a, "tag")], &frame(1, vp), &mut places, 0.0);
+            keyed_shifts(&[(to, key2)], &second, &mut places, 0.0)[0]
+        };
+        assert_eq!(run(frame(2, vp), "tag", b), moved, "the next frame, same key");
+        assert_eq!(run(frame(2, vp), "other", b), Vec2::ZERO, "a label new this frame");
+        assert_eq!(run(LabelView { cut: true, ..frame(2, vp) }, "tag", b), Vec2::ZERO, "after a cut");
+        assert_eq!(run(frame(3, vp), "tag", b), Vec2::ZERO, "a frame without labels between");
+        // farther than an eighth of the surface's larger side (100 pixels
+        // here) in a frame: a jump, not a motion
+        let far = Vec3::new(5.0, 1.5, 1.0);
+        assert!(pixel(vp, a).distance(pixel(vp, far)) > 100.0);
+        assert_eq!(run(frame(2, vp), "tag", far), Vec2::ZERO, "a jump");
+        // behind the camera: not kept, nothing to move
+        let mut places = Places::default();
+        let behind = keyed_shifts(&[(Vec3::new(-5.0, 0.0, 1.0), "tag")], &frame(1, vp), &mut places, 0.0);
+        assert_eq!(behind, [Vec2::ZERO]);
+        assert_eq!(keyed_shifts(&[(a, "tag")], &frame(2, vp), &mut places, 0.0), [Vec2::ZERO]);
+    }
+
+    #[test]
+    fn labels_sharing_a_key_keep_their_own_places() {
+        // a speaker's two bubbles, one above the other, both drifting right
+        let vp = view().view_proj;
+        let (low, high) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(5.0, 0.0, 1.6));
+        let drift = Vec3::new(0.0, -0.2, 0.0);
+        let mut places = Places::default();
+        keyed_shifts(&[(low, "bubble"), (high, "bubble")], &frame(1, vp), &mut places, 0.0);
+        let shifts = keyed_shifts(
+            &[(low + drift, "bubble"), (high + drift, "bubble")],
+            &frame(2, vp),
+            &mut places,
+            0.0,
+        );
+        for (shift, at) in shifts.iter().zip([low, high]) {
+            assert_eq!(*shift, half_back(vp, at, vp, at + drift));
+        }
+        assert!(shifts[0].length() > 3.0);
+    }
+
+    #[test]
+    fn each_point_of_a_line_moves_by_its_own_shift() {
+        // the camera moved sideways: the line's near end moves more
+        let last = camera(Vec3::new(0.0, 0.5, 0.0), Vec3::X);
+        let v = after(last);
+        let (a, b) = (Vec3::new(2.0, -0.5, 0.0), Vec3::new(30.0, -0.5, 0.0));
+        let ctx = egui::Context::default();
+        let [pa, pb] = [a, b].map(|p| pixel(v.view_proj, p));
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            world_line_at(&ctx, a, b);
+            ctx.layer_painter(egui::LayerId::background())
+                .line_segment([pos2(pa.x, pa.y), pos2(pb.x, pb.y)], egui::Stroke::new(1.0, Color32::WHITE));
+            crate::end_world_labels(&ctx);
+        });
+        output.textures_delta.clear();
+        let mut primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let end = crate::ui_world::take_end(&mut primitives);
+        primitives.truncate(end);
+        let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+        collect(&mut primitives, &v, &mut Places::default(), &mut vertices, &mut indices, &mut draws);
+        let end_shift = |p: Vec2| {
+            let nearest = vertices
+                .iter()
+                .min_by(|x, y| Vec2::from(x.pos).distance(p).total_cmp(&Vec2::from(y.pos).distance(p)))
+                .expect("the line is drawn");
+            Vec2::from(nearest.shift)
+        };
+        for (end, at) in [(pa, a), (pb, b)] {
+            let want = (pixel(last, at) - pixel(v.view_proj, at)) * 0.5;
+            assert!(end_shift(end).distance(want) < 0.5, "{at}: {} against {want}", end_shift(end));
+        }
+        assert!(end_shift(pa).length() > 2.0 * end_shift(pb).length(), "the near end moves more");
+    }
+
+    #[test]
     fn label_at_convergence_does_not_move() {
         let at = Vec3::new(3.0, 0.5, 1.0);
         for eye in 0..2 {
@@ -2110,6 +2530,426 @@ mod tests {
         assert!((one_and_a_half * 1.5 - one).abs() < 1e-3, "{one_and_a_half} {one}");
         let px = crate::sbs::eye_shift_px(0, 1000.0, 0.1, sbs_params(), crate::sbs::focal_px(camera().0, 800.0));
         assert!((one_and_a_half - px / 1.5).abs() < 1e-3);
+    }
+
+    /// The scene's motion is bound for frame generation's frame alone: a
+    /// pipeline of the frame's own pass, whose layout has none, is refused at
+    /// its creation, on the GPU only, if its shader reads it.
+    #[test]
+    fn the_moved_entry_points_alone_read_the_scenes_motion() {
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/labels.wgsl")).expect("the shader parses");
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("the shader is valid");
+        let bound = |group, binding| {
+            let at = Some(naga::ResourceBinding { group, binding });
+            module.global_variables.iter().find(|(_, v)| v.binding == at).expect("bound").0
+        };
+        let (motion, history) = (bound(0, MOTION_ENTRY.binding), bound(2, 0));
+        for (k, entry) in module.entry_points.iter().enumerate().filter(|(_, e)| e.name.starts_with("fs_")) {
+            let reads = |of: naga::Handle<naga::GlobalVariable>| !info.get_entry_point(k)[of].is_empty();
+            assert_eq!(reads(motion), entry.name.starts_with("fs_moved_"), "{}: the motion", entry.name);
+            assert_eq!(reads(history), entry.name.contains("steady_"), "{}: the history", entry.name);
+        }
+    }
+
+    /// A label far behind `solid` (a rectangle of the scene in this frame,
+    /// in pixels of a 960 x 540 surface), over the sky.
+    struct Hidden {
+        /// The camera of this frame and the last one.
+        cameras: [Mat4; 2],
+        /// Left and right side of what stands in front of the label.
+        solid: [f32; 2],
+        /// Its distance to the camera, in metres.
+        distance: f32,
+        /// A wall over the whole surface at this distance, behind `solid`
+        /// and in front of the label, without a motion of its own.
+        wall: Option<f32>,
+        /// What the prepass gave it: normal and motion (`scene_motion`), and
+        /// whether its readers go by the normal. None: no motion drawn.
+        motion: Option<([f32; 4], bool)>,
+        /// Pixels of the surface to a texel of the depth (upscaling).
+        texel: u32,
+        /// With the history of temporal anti-aliasing.
+        steady: bool,
+    }
+
+    const SURFACE: [u32; 2] = [960, 540];
+
+    /// [`Hidden`] drawn on the GPU: per pixel along the middle line of the
+    /// surface, whether the scene hides the label, in this frame's own pass
+    /// and on frame generation's frame.
+    fn hidden_on_the_gpu(case: &Hidden) -> [Vec<bool>; 2] {
+        use wgpu::util::DeviceExt;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("the label test requires a GPU");
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let [w, h] = SURFACE;
+        let target = |size: [u32; 2], format| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("label test"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        // the scene: `solid` over the wall or an empty depth, with its motion
+        let scene_size = SURFACE.map(|side| side / case.texel);
+        let depth = target(scene_size, wgpu::TextureFormat::Depth32Float).create_view(&Default::default());
+        let normals = target(scene_size, crate::gtao::NORMAL_FORMAT).create_view(&Default::default());
+        let depth_at = |distance: f32| case.cameras[0].project_point3(Vec3::X * distance).z;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("label test scene"),
+            source: wgpu::ShaderSource::Wgsl(
+                "struct Solid { motion: vec4<f32>, depth: vec4<f32> }
+                @group(0) @binding(0) var<uniform> solid: Solid;
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                    let p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0))[i];
+                    return vec4<f32>(p, solid.depth.x, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4<f32> { return solid.motion; }"
+                    .into(),
+            ),
+        });
+        let scene = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("label test scene"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(crate::gtao::NORMAL_FORMAT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let motion = case.motion.map_or([0.0; 4], |(m, _)| m);
+        let bind = |motion: [f32; 4], distance: f32| {
+            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("label test solid"),
+                contents: bytemuck::cast_slice(&[motion, [depth_at(distance), 0.0, 0.0, 0.0]]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("label test solid"),
+                layout: &scene.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                }],
+            })
+        };
+        let solid = bind(motion, case.distance);
+        let wall = case.wall.map(|distance| bind([0.0; 4], distance));
+        // the label: opaque white, larger than the surface, so that no side
+        // of its own comes in however far it moves
+        let mut egui = egui_wgpu::Renderer::new(&device, format, Default::default());
+        let texture = egui::TextureId::Managed(0);
+        let white = egui::ColorImage::filled([1, 1], Color32::WHITE);
+        egui.update_texture(
+            &device,
+            &queue,
+            texture,
+            &egui::epaint::ImageDelta::full(white, egui::TextureOptions::NEAREST),
+        );
+        let all = Rect::from_min_max(pos2(-400.0, -400.0), pos2(w as f32 + 400.0, h as f32 + 400.0));
+        let mut mesh = egui::Mesh::with_texture(texture);
+        mesh.add_rect_with_uv(all, Rect::from_min_max(pos2(0.5, 0.5), pos2(0.5, 0.5)), Color32::WHITE);
+        let mut label = [
+            ClippedPrimitive {
+                clip_rect: all,
+                primitive: Primitive::Callback(egui::PaintCallback {
+                    rect: all,
+                    callback: Arc::new(At {
+                        at: Some(Vec3::X * 60.0),
+                        key: None,
+                    }),
+                }),
+            },
+            ClippedPrimitive {
+                clip_rect: all,
+                primitive: Primitive::Mesh(mesh),
+            },
+        ];
+        let [now, last] = case.cameras;
+        let view = LabelView {
+            view_proj: now,
+            centre_view_proj: now,
+            eye_shift: None,
+            pixels_per_point: 1.0,
+            size: SURFACE,
+            jitter: Vec2::ZERO,
+            steady: case.steady.then_some(Steady { frame: 1, reset: false }),
+            to_last: (last.as_dmat4() * now.as_dmat4().inverse()).as_mat4(),
+            frame: 1,
+            cut: false,
+        };
+        let mut labels = LabelDepth::new(&device, format);
+        let motion = case.motion.map(|(_, by_normal)| SceneMotion { view: &normals, by_normal });
+        labels.prepare(&device, &queue, &depth, motion, &mut label, &view);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("label test scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &normals,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&scene);
+            if let Some(wall) = &wall {
+                pass.set_bind_group(0, wall, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            pass.set_bind_group(0, &solid, &[]);
+            let [left, right] = case.solid.map(|x| x as u32 / case.texel);
+            pass.set_scissor_rect(left, 0, right - left, scene_size[1]);
+            pass.draw(0..3, 0..1);
+        }
+        let pictures = [target(SURFACE, format), target(SURFACE, format)];
+        let views = pictures.each_ref().map(|p| p.create_view(&Default::default()));
+        labels.render(&mut encoder, &views[0], &egui);
+        assert_eq!(labels.moved_history.is_some(), case.steady);
+        assert!(labels.render_moved(&device, &mut encoder, &views[1], &egui));
+        let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let lines = pictures.map(|picture| {
+            let line = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("label test line"),
+                size: crate::readback::readback_size(u64::from(row)),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &picture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: h / 2, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &line,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+            line
+        });
+        queue.submit([encoder.finish()]);
+        for line in &lines {
+            line.map_async(wgpu::MapMode::Read, .., |r| r.expect("label readback"));
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("label GPU completion");
+        let refused = pollster::block_on(scope.pop());
+        assert!(refused.is_none(), "{refused:?}");
+        lines.map(|line| {
+            let bytes = line.get_mapped_range(..).expect("label line");
+            bytes[..w as usize * 4].as_chunks::<4>().0.iter().map(|p| p[3] < 128).collect()
+        })
+    }
+
+    /// Frame generation's frame cuts a label where that frame has what
+    /// stands in front of it, not where this frame has it carried along by
+    /// the label: the head of an avatar near the camera, which turns around
+    /// it, hardly moves while the tag far behind crosses the screen, and
+    /// the cut beside the head came and went with every other frame shown.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_label_is_cut_where_the_generated_frame_has_what_hides_it() {
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 960.0 / 540.0, 0.1);
+        let camera = |eye: Vec3, toward: Vec3| proj * glam::camera::rh::view::look_at_mat4(eye, eye + toward, Vec3::Z);
+        let now = camera(Vec3::ZERO, Vec3::X);
+        // last frame, the camera stood aside and looked at the point 3 m
+        // ahead: it stays in place, the label 60 m ahead does not
+        let around = |side: f32| {
+            let eye = Vec3::new(0.0, side, 0.0);
+            camera(eye, (Vec3::X * 3.0 - eye).normalize())
+        };
+        let turned = camera(Vec3::ZERO, Vec3::new(1.0, 0.06, 0.0));
+        let head = |last: Mat4| Hidden {
+            cameras: [now, last],
+            solid: [420.0, 520.0],
+            distance: 2.6,
+            wall: None,
+            motion: None,
+            texel: 1,
+            steady: false,
+        };
+        let walks = |dx: f32| Some(([0.0, 0.0, dx / 960.0, 0.0], false));
+        let cases = [
+            ("the camera around a head", head(around(0.12))),
+            ("the other way", head(around(-0.12))),
+            (
+                "with the history",
+                Hidden {
+                    steady: true,
+                    ..head(around(0.12))
+                },
+            ),
+            (
+                "upscaled",
+                Hidden {
+                    texel: 2,
+                    ..head(around(-0.12))
+                },
+            ),
+            (
+                "the camera turns, past a wall",
+                Hidden {
+                    distance: 20.0,
+                    ..head(turned)
+                },
+            ),
+            // the camera still: only the motion says where they go
+            (
+                "a head that walks right",
+                Hidden {
+                    motion: walks(16.0),
+                    ..head(now)
+                },
+            ),
+            (
+                "a head that walks left",
+                Hidden {
+                    motion: walks(-16.0),
+                    ..head(now)
+                },
+            ),
+            // the camera follows it: it stays, and says so with a motion of 0
+            (
+                "a head the camera follows",
+                Hidden {
+                    distance: 30.0,
+                    motion: Some(([0.3, 0.4, 0.0, 0.0], true)),
+                    ..head(turned)
+                },
+            ),
+        ];
+        // The same heads before a wall that hides the label: it stays hidden
+        // along the whole line, also where the generated frame shows a strip
+        // of the wall that the head covers in this frame, and that nothing
+        // of this frame leads to.
+        let before_a_wall = |case: Hidden| Hidden { wall: Some(10.0), ..case };
+        let walled = [
+            ("the camera around a head before a wall", head(around(0.12))),
+            ("the other way before a wall", head(around(-0.12))),
+            (
+                "before a wall, with the history",
+                Hidden {
+                    steady: true,
+                    ..head(around(0.12))
+                },
+            ),
+            (
+                "before a wall, upscaled",
+                Hidden {
+                    texel: 2,
+                    ..head(around(-0.12))
+                },
+            ),
+            (
+                "a head that walks right before a wall",
+                Hidden {
+                    motion: walks(16.0),
+                    ..head(now)
+                },
+            ),
+            (
+                "a head that walks left before a wall",
+                Hidden {
+                    motion: walks(-16.0),
+                    ..head(now)
+                },
+            ),
+        ];
+        let mut seen_through = Vec::new();
+        for (name, case) in walled {
+            let [real, generated] = hidden_on_the_gpu(&before_a_wall(case));
+            for (frame, hidden) in [("real", real), ("generated", generated)] {
+                let shown: Vec<usize> = (0..hidden.len()).filter(|x| !hidden[*x]).collect();
+                if let (Some(first), Some(last)) = (shown.first(), shown.last()) {
+                    seen_through.push(format!("{name}, {frame} frame: {} px from {first} to {last}", shown.len()));
+                }
+            }
+        }
+        for (name, case) in cases {
+            let [real, generated] = hidden_on_the_gpu(&case);
+            let [now, last] = case.cameras;
+            let to_last = (last.as_dmat4() * now.as_dmat4().inverse()).as_mat4();
+            let half_back = |x: f32, distance: f32| {
+                let depth = now.project_point3(Vec3::X * distance).z;
+                half_way_back(to_last, Vec3::new(x / 480.0 - 1.0, 0.0, depth), SURFACE).x
+            };
+            let moved = case.solid.map(|x| match case.motion {
+                Some((m, _)) => x - m[2] * 960.0 * 0.5,
+                None => x + half_back(x, case.distance),
+            });
+            for (frame, hidden, sides) in [("real", &real, case.solid), ("generated", &generated, moved)] {
+                let count = hidden.iter().filter(|h| **h).count();
+                let first = hidden
+                    .iter()
+                    .position(|h| *h)
+                    .unwrap_or_else(|| panic!("{name}, {frame} frame: nothing hidden"));
+                let last = hidden.iter().rposition(|h| *h).unwrap_or(first);
+                assert_eq!(count, last + 1 - first, "{name}, {frame} frame: hidden in one piece");
+                for (found, expected) in [(first as f32, sides[0]), (last as f32 + 1.0, sides[1])] {
+                    assert!(
+                        (found - expected).abs() <= 1.0 + (case.texel - 1) as f32,
+                        "{name}, {frame} frame: hidden from {first} to {}, not {sides:?}",
+                        last + 1
+                    );
+                }
+            }
+            println!("{name}: {moved:?}, label {:.1}", half_back(480.0, 60.0));
+        }
+        assert!(seen_through.is_empty(), "the label shows through the wall: {seen_through:#?}");
     }
 }
 

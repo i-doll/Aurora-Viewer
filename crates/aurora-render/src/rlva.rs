@@ -49,6 +49,9 @@ const STRENGTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// What a jittered frame needs to accumulate the strengths.
 pub(crate) struct Steady<'a> {
     pub last: crate::label_depth::Steady,
+    /// This frame's clip space, without the jitter, to the last frame's
+    /// (`camera_reproj` of the renderer).
+    pub reproj: Mat4,
     /// The prepass's motion, None when the camera alone moves the history.
     pub motion: Option<&'a wgpu::TextureView>,
     /// Where the jitter moved the image, in pixels of the depth, y down.
@@ -333,7 +336,7 @@ impl Spheres {
                 effect: effect.params,
                 mode: [effect.mode, effect.extend, axis, u32::from(strength.is_some())],
                 screen: [size.0 as f32, size.1 as f32, 0.0, 0.0],
-                reproj: steady.map_or(Mat4::IDENTITY, |s| s.last.reproj).to_cols_array_2d(),
+                reproj: steady.map_or(Mat4::IDENTITY, |s| s.reproj).to_cols_array_2d(),
                 steady: steady.map_or([0.0; 4], |s| {
                     let flag = |on| if on { 1.0 } else { 0.0 };
                     [s.jitter.x, s.jitter.y, flag(!usable), flag(s.motion.is_some())]

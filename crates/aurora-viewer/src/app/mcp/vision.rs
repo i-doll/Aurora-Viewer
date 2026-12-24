@@ -441,6 +441,7 @@ impl App {
             height,
             photo: size,
             cube: None,
+            id: 0,
             interface: view.is_none() && shot.args["hide_ui"] == false,
             huds: view.is_none() && shot.args["show_hud"] == true,
         };
