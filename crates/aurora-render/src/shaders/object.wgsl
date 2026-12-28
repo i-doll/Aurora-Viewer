@@ -2739,34 +2739,25 @@ fn snow_noise3(p: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(grad, v);
 }
 
-// The avatars seen from above (renderer.rs `avatar_cover_matrix`): the
-// projector map after the shelter's, marked in the frame's spot lights.
-const AVATAR_COVER_LIGHT: i32 = -3;
-const AVATAR_COVER_HALF: f32 = 12.0;
-const AVATAR_COVER_DEPTH: f32 = 120.0;
-
 // How far a point of an avatar facing `n` lies under something else it (or
 // another avatar) wears: 1 under a cape, 0 on the topmost layer, and 0 past
-// the map or where it is not drawn.
+// the map of them seen from above (renderer.rs `avatar_cover_matrix`) or
+// where it is not drawn.
 fn avatar_covered(world: vec3<f32>, n: vec3<f32>) -> f32 {
-    // (the slot after the shelter's, whose own is features.y - 1)
-    let slot = frame_features_y();
-    if (slot == 0u || slot > 15u || frame.spot_lights[slot / 4u][slot % 4u] != AVATAR_COVER_LIGHT) { return 0.0; }
-    let half = f32(textureDimensions(shadow_map).x) * 0.25;
+    let vp = frame.avatar_cover;
+    if (vp[0][0] <= 0.0) { return 0.0; }
+    let size = f32(textureDimensions(avatar_cover_map).x);
     // off its own surface by more than the taps below reach along a slope,
     // so that it does not cover itself
-    let texel = 2.0 * AVATAR_COVER_HALF / half;
-    let ndc = (frame.spot_vp[slot] * vec4<f32>(world + n * texel * 1.25, 1.0)).xyz;
+    let texel = 2.0 / (vp[0][0] * size);
+    let ndc = (vp * vec4<f32>(world + n * texel * 1.25 + vec3<f32>(0.0, 0.0, 0.005), 1.0)).xyz;
     let edge = max(abs(ndc.x), abs(ndc.y));
     if (edge >= 1.0 || ndc.z < 0.0 || ndc.z > 1.0) { return 0.0; }
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let tile = weather_map_tile(slot);
-    let dims = vec2<f32>(textureDimensions(shadow_map));
+    let at = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * size;
     var open = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let tap = vec2<f32>(f32(i & 1u), f32(i >> 1u)) - vec2<f32>(0.5);
-        let at = clamp(uv * half + tap, vec2<f32>(0.5), vec2<f32>(half - 0.5));
-        open += textureSampleCompareLevel(shadow_map, shadow_sampler, (tile + at) / dims, ndc.z - 0.005 / AVATAR_COVER_DEPTH);
+        open += textureSampleCompareLevel(avatar_cover_map, shadow_sampler, (at + tap) / size, ndc.z);
     }
     return (1.0 - open * 0.25) * (1.0 - smoothstep(0.9, 1.0, edge));
 }

@@ -660,6 +660,9 @@ const PALETTE_STRIDE: u32 = 277u;
 @group(0) @binding(4) var lin_clamp: sampler;
 // Reads the texels as they are: the sun's shadow map (shadow_plane.wgsl).
 @group(0) @binding(48) var point_clamp: sampler;
+// the avatars near and what they wear, seen from above (object.wgsl
+// avatar_covered)
+@group(0) @binding(49) var avatar_cover_map: texture_depth_2d;
 @group(0) @binding(5) var water_refl_tex: texture_2d<f32>;
 @group(0) @binding(6) var mirror_tex: texture_2d<f32>;
 @group(0) @binding(7) var scene_tex: texture_2d<f32>;
@@ -2295,17 +2298,6 @@ fn fog_shelter_on() -> bool {
     return (u32(frame_fog_mode()) & FOG_MODE_SHELTER) != 0u;
 }
 
-// The corner of projector map `slot` in the shadow atlas (texels).
-fn weather_map_tile(slot: u32) -> vec2<f32> {
-    let size = f32(textureDimensions(shadow_map).x) * 0.5;
-    let half = size * 0.5;
-    if (slot < 4u) {
-        return vec2<f32>(size + f32(slot % 2u) * half, size + f32(slot / 2u) * half);
-    }
-    let k = slot - 4u;
-    return vec2<f32>(f32(k % 4u) * half, size * 2.0 + f32(k / 4u) * half);
-}
-
 // How much a point is under cover (1 under a roof, 0 in the open), from the
 // weather's shelter map (env.wgsl `rain_sheltered`, one tap): fog does not
 // fill the houses, and the sky does not light it there. 0 where the map is
@@ -2322,7 +2314,13 @@ fn fog_sheltered(p: vec3<f32>) -> f32 {
     // env.wgsl `rain_shelter_tile`
     let size = f32(textureDimensions(shadow_map).x) * 0.5;
     let half = size * 0.5;
-    let tile = weather_map_tile(slot);
+    var tile: vec2<f32>;
+    if (slot < 4u) {
+        tile = vec2<f32>(size + f32(slot % 2u) * half, size + f32(slot / 2u) * half);
+    } else {
+        let k = slot - 4u;
+        tile = vec2<f32>(f32(k % 4u) * half, size * 2.0 + f32(k / 4u) * half);
+    }
     let dims = vec2<f32>(textureDimensions(shadow_map));
     let at = clamp(uv, vec2<f32>(0.5 / half), vec2<f32>(1.0 - 0.5 / half));
     return 1.0 - textureSampleCompareLevel(shadow_map, shadow_sampler, (tile + at * half) / dims, ndc.z - 0.0005);

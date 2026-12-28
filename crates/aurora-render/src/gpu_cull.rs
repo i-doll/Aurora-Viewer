@@ -121,6 +121,9 @@ pub const BINS: usize = 35;
 pub const BIN_WATER_EXCLUSION: usize = 29;
 /// Shadow casters of the probe being captured, drawn with the alpha test.
 pub const BIN_PROBE_SHADOW: usize = 30;
+/// What avatars are and wear, for the map of them seen from above
+/// (renderer.rs `avatar_cover_matrix`).
+pub const BIN_AVATAR_COVER: usize = 31;
 pub const MAIN_BINS: usize = 4;
 /// Shadow casters of each cascade drawn depth only: opaque faces, which
 /// `fs_shadow` never discards.
@@ -251,12 +254,9 @@ pub mod frame_flags {
     pub const SHADOWS_TESTED: u32 = 32768;
 }
 
-/// `CullFrame::groups[3]`: the shelter's projector map in the low byte
-/// (drawn under `frame_flags::SPOT_SHELTER`), then the avatars' cover's
-/// plus one (0: none), which takes only what avatars are and wear.
-pub fn weather_maps(shelter: usize, cover: Option<usize>) -> u32 {
-    shelter as u32 | cover.map_or(0, |k| k as u32 + 1) << 8
-}
+/// In `CullFrame::groups[3]`, over the shelter's map (every bit of the flags
+/// is taken): the avatars' cover map is drawn this frame.
+pub const COVER_DRAWN: u32 = 256;
 
 const CLASSIFY_GROUP: u32 = 128;
 const SPHERE_GROUP: u32 = 64;
@@ -664,7 +664,8 @@ pub struct CullFrame {
     pub sizes: [u32; 4],
     /// x classify workgroups, y first-person avatar index + 1 (0: none),
     /// z bound index-buffer length in u16 indices, w the projector map of
-    /// the rain's shelter and the avatars' cover ([`weather_maps`]).
+    /// the rain's shelter (`frame_flags::SPOT_SHELTER`), plus
+    /// [`COVER_DRAWN`].
     pub groups: [u32; 4],
     /// The fade at the draw distance: how far inside it an object starts to
     /// go (m; 0: none fades), how much of one a frame adds or takes. z: 1
@@ -677,6 +678,8 @@ pub struct CullFrame {
     /// Minimum receiver distances for cascades 1 and 2, then their lookup
     /// margins in metres. A zero distance disables the extra rejection.
     pub shadow_reach: [f32; 4],
+    /// The avatars' cover map's box, while it is drawn ([`COVER_DRAWN`]).
+    pub cover: [[f32; 4]; 6],
 }
 
 impl CullFrame {
@@ -731,7 +734,14 @@ impl CullFrame {
             edge: [view.edge[0], view.edge[1], 0.0, 0.0],
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
+            cover: planes(Mat4::IDENTITY),
         }
+    }
+
+    /// The avatars' cover map drawn this frame, through `vp`.
+    pub fn draw_cover(&mut self, vp: Mat4) {
+        self.cover = view_planes(vp).map(|p| p.to_array());
+        self.groups[3] |= COVER_DRAWN;
     }
 }
 
@@ -978,7 +988,7 @@ pub fn face_bins_from(
         && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r);
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
-    let shelter_map = ((frame.groups[3] & 255) as usize).min(SPOT_SHADOWS - 1);
+    let shelter_map = ((frame.groups[3] & (COVER_DRAWN - 1)) as usize).min(SPOT_SHADOWS - 1);
     let shelters = !hidden
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
@@ -1023,17 +1033,14 @@ pub fn face_bins_from(
             }
         }
     }
+    if covers {
+        m |= 1 << BIN_AVATAR_COVER;
+    }
     if caster || shelters {
-        let worn = o.flags & (object_flags::AVATAR | object_flags::RIGGED) != 0 || o.avatar < n;
         let moves = worn || o.flags & object_flags::PHYSICAL != 0;
         for (k, planes) in frame.spots.iter().enumerate() {
             let shelter = k == shelter_map && fl & frame_flags::SPOT_SHELTER != 0;
-            if (caster || shelter)
-                && fl & (frame_flags::SPOT << k) != 0
-                && sphere_in(planes, c, r)
-                && !(shelter && moves)
-                && (worn || frame.groups[3] >> 8 != k as u32 + 1)
-            {
+            if (caster || shelter) && fl & (frame_flags::SPOT << k) != 0 && sphere_in(planes, c, r) && !(shelter && moves) {
                 m |= 1 << (BIN_SPOT + k);
             }
         }
@@ -2290,11 +2297,11 @@ mod tests {
         assert_eq!(wgsl_fields(src, "SkinBind"), ["inverse_bind", "joint"]);
         assert!(src.contains(&format!("const POSED_RADIUS_MAX: f32 = {POSED_RADIUS_MAX:?};")));
         assert!(src.contains("const POSED_COORD_MAX: f32 = 1.0e6;") && POSED_COORD_MAX == 1.0e6);
-        // Main, water reflection/exterior, mirror, probe and spot frusta;
+        // Main, water reflection/exterior, mirror, probe, spot and cover frusta;
         // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 10 vectors.
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 10 * 16
+            (6 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 10 * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -2315,7 +2322,8 @@ mod tests {
                 "groups",
                 "edge",
                 "shadow_cone",
-                "shadow_reach"
+                "shadow_reach",
+                "cover"
             ]
         );
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
@@ -2456,6 +2464,8 @@ mod tests {
             ("BIN_REFL_MIRROR", BIN_REFL_MIRROR as u32),
             ("BIN_PROBE", BIN_PROBE as u32),
             ("BIN_PROBE_SHADOW", BIN_PROBE_SHADOW as u32),
+            ("BIN_AVATAR_COVER", BIN_AVATAR_COVER as u32),
+            ("COVER_DRAWN", COVER_DRAWN),
             ("REGION_PRE1", REGION_PRE1 as u32),
             ("REGION_PRE2", REGION_PRE2 as u32),
             ("COUNT_VISIBLE", COUNT_VISIBLE as u32),
@@ -2759,6 +2769,7 @@ mod tests {
             edge: [0.0; 4],
             shadow_cone: [[0.0; 4]; 4],
             shadow_reach: [0.0; 4],
+            cover: planes,
         }
     }
 
@@ -2800,11 +2811,12 @@ mod tests {
     }
 
     #[test]
-    fn the_avatars_cover_takes_what_they_wear_and_nothing_else() {
+    fn the_avatars_cover_takes_what_they_wear_whatever_the_shadows() {
         let mut frame = frame_for_tests();
-        frame.sizes[3] |= frame_flags::SPOT_SHELTER | frame_flags::SPOT << 2 | frame_flags::SPOT << 3;
-        frame.groups[3] = weather_maps(2, Some(3));
-        let bins = |f: &CullFrame, flags: u32, bits: u32| {
+        // the shadows off, every projector map or none
+        frame.sizes[3] = frame_flags::SPOT_SHELTER | frame_flags::SPOT << 15;
+        frame.groups[3] = 15;
+        let covers = |f: &CullFrame, flags: u32, bits: u32, x: f32| {
             let object = CullObject {
                 flags: object_flags::ACTIVE | flags,
                 ..CullObject::NONE
@@ -2814,20 +2826,21 @@ mod tests {
                 bits,
                 ..CullFace::NONE
             };
-            let m = face_bins(f, &[face], &[object], &[(Vec3::new(7.0, 0.0, 0.0), 0.5)], 0).0;
-            (m >> (BIN_SPOT + 2) & 1, m >> (BIN_SPOT + 3) & 1)
+            let m = face_bins(f, &[face], &[object], &[(Vec3::new(x, 0.0, 0.0), 0.5)], 0).0;
+            (m >> BIN_AVATAR_COVER & 1, m >> (BIN_SPOT + 15) & 1)
         };
-        // (shelter, cover)
+        assert_eq!(covers(&frame, object_flags::RIGGED, pass::OPAQUE, 7.0), (0, 0), "not drawn");
+        frame.draw_cover(Mat4::from_scale(Vec3::new(0.05, 0.05, 0.01)));
         for worn in [object_flags::AVATAR, object_flags::RIGGED] {
-            assert_eq!(bins(&frame, worn, pass::OPAQUE), (0, 1));
-            // a sheer cape too
-            assert_eq!(bins(&frame, worn, pass::BLEND), (0, 1));
+            assert_eq!(covers(&frame, worn, pass::OPAQUE, 7.0), (1, 0));
+            assert_eq!(covers(&frame, worn, pass::BLEND, 7.0), (1, 0), "a sheer cape");
+            // behind the camera too, not past the map
+            assert_eq!(covers(&frame, worn, pass::OPAQUE, -7.0), (1, 0));
+            assert_eq!(covers(&frame, worn, pass::OPAQUE, 30.0), (0, 0));
         }
-        assert_eq!(bins(&frame, 0, pass::OPAQUE), (1, 0));
-        assert_eq!(bins(&frame, object_flags::PHYSICAL, pass::OPAQUE), (0, 0));
-        // without it, the map is a projector's again
-        frame.groups[3] = weather_maps(2, None);
-        assert_eq!(bins(&frame, 0, pass::OPAQUE), (1, 1));
+        // the shelter keeps its own map
+        assert_eq!(covers(&frame, 0, pass::OPAQUE, 7.0), (0, 1));
+        assert_eq!(covers(&frame, object_flags::PHYSICAL, pass::OPAQUE, 7.0), (0, 0));
     }
 
     #[test]
@@ -3876,6 +3889,7 @@ mod tests {
         )
         .map(|p| p.to_array());
         frame.probe_eye = [0.0, 40.0, 0.0, 40.0];
+        frame.draw_cover(Mat4::from_scale(Vec3::new(0.05, 0.05, 0.01)));
         cull.prepare(&device, &queue, n_faces, tables.objects.len(), 200_000, frame);
         // the fades of the frame before
         // (most of them this face's own, a few another's)
@@ -4001,6 +4015,7 @@ mod tests {
             expect[BIN_SPOT..BIN_SPOT + SPOT_SHADOWS].iter().all(|e| !e.is_empty()),
             "every projector shadow bin used"
         );
+        assert!(!expect[BIN_AVATAR_COVER].is_empty(), "the avatars' cover used");
         assert!(
             expect[BIN_SHADOW_ALPHA..BIN_SHADOW_ALPHA + 3].iter().all(|e| !e.is_empty()),
             "alpha tested casters in every cascade"

@@ -793,9 +793,8 @@ fn spot_shadow_views(
     // of what is overhead seen straight down: the first map past the
     // projectors' (`projector_shadows::shelter_slot`), so that none of them
     // loses its shadow; the last projector's only at the full budget. No
-    // light uses it (`RAIN_SHELTER_LIGHT` in the frame's spot lights). The
-    // map after it is the avatars' cover (`avatar_cover_matrix`).
-    for (slot, vp) in [shelter, cover].into_iter().flatten().filter(|&(k, _)| k < SPOT_SHADOWS) {
+    // light uses it (`RAIN_SHELTER_LIGHT` in the frame's spot lights).
+    if let Some((slot, vp)) = shelter.filter(|&(k, _)| k < SPOT_SHADOWS) {
         views[slot] = Some((
             SpotShadow {
                 light: u32::MAX,
@@ -831,8 +830,6 @@ const SHELTER_REFRESH: Duration = Duration::from_secs(1);
 /// The shelter map's entry in the frame's spot lights: not a light, and not
 /// -1 either (an empty slot's).
 const RAIN_SHELTER_LIGHT: i32 = -2;
-/// The avatars' cover's entry there (object.wgsl `AVATAR_COVER_LIGHT`).
-const AVATAR_COVER_LIGHT: i32 = -3;
 
 /// The shelter map: 80 m square around the camera, from 60 m above it to
 /// 60 m below, looking straight down, `map_px` texels a side; snapped to
@@ -845,18 +842,18 @@ fn rain_shelter_matrix(camera: Vec3, map_px: u32) -> Mat4 {
     from_above(camera, map_px, 40.0)
 }
 
-/// Half the side of the avatars' cover map (m; object.wgsl
-/// `AVATAR_COVER_HALF`).
-const AVATAR_COVER_HALF: f32 = 12.0;
+/// Side of the avatars' cover map (texels), while it is drawn: a map of its
+/// own, whatever the shadows' quality or the projectors' budget (16 MiB).
+const AVATAR_COVER_SIZE: u32 = 2048;
 
-/// The avatars' cover: what they wear seen from above, 24 m square, most of
-/// it ahead of the camera, 1.2 cm a texel at 2048 px. The snow on an avatar
-/// lies on its topmost layer: under a cape there is none (object.wgsl
-/// `avatar_covered`).
-fn avatar_cover_matrix(camera: Vec3, view: Mat4, map_px: u32) -> Mat4 {
-    let ahead = -view.row(2).truncate() * (AVATAR_COVER_HALF * 0.65);
+/// The avatars' cover: what they wear seen from above, 24 m square (1.2 cm a
+/// texel), most of it ahead of the camera. The snow on an avatar lies on its
+/// topmost layer: under a cape there is none (object.wgsl `avatar_covered`).
+fn avatar_cover_matrix(camera: Vec3, view: Mat4) -> Mat4 {
+    const HALF: f32 = 12.0;
+    let ahead = -view.row(2).truncate() * (HALF * 0.65);
     let centre = if ahead.is_finite() { camera + ahead.with_z(0.0) } else { camera };
-    from_above(centre, map_px, AVATAR_COVER_HALF)
+    from_above(centre, AVATAR_COVER_SIZE, HALF)
 }
 
 /// A map `half` m to each side of `camera`, seen straight down, on its own
@@ -4076,6 +4073,13 @@ pub(crate) struct Backend {
     /// (drawn at the capture's first face, read by its six) and its group.
     probe_shadow_view: wgpu::TextureView,
     probe_shadow_vp: Mat4,
+    /// The avatars' cover map ([`AVATAR_COVER_SIZE`] a side while it is
+    /// drawn, one texel otherwise), and its view-projection this frame.
+    avatar_cover_view: wgpu::TextureView,
+    avatar_cover_size: u32,
+    avatar_cover: Option<Mat4>,
+    avatar_cover_buffer: wgpu::Buffer,
+    avatar_cover_group: wgpu::BindGroup,
     probe_shadow_buffer: wgpu::Buffer,
     probe_shadow_group: wgpu::BindGroup,
     shadow_buffers: Vec<wgpu::Buffer>,
@@ -4087,11 +4091,6 @@ pub(crate) struct Backend {
     /// The projector map the rain's shelter takes while it is drawn
     /// (`projector_shadows::shelter_slot`): past the projectors' maps.
     shelter_slot: usize,
-    /// The one the avatars' cover takes (`projector_shadows::cover_slot`),
-    /// and its view-projection while it is drawn: snow on an avatar near,
-    /// the shadows on.
-    cover_slot: Option<usize>,
-    avatar_cover: Option<Mat4>,
     /// With the shadows off, the shelter map drawn alone: its matrix and
     /// when (kept in the atlas, which nothing else draws then; drawn again
     /// when it follows the camera, or after `SHELTER_REFRESH`).
@@ -6394,13 +6393,6 @@ impl Backend {
     /// and its view-projection.
     fn rain_shelter_map(&self, f: &FrameParams) -> Option<(usize, Mat4)> {
         self.rain_shelter(f).then(|| (self.shelter_slot, self.shelter_matrix()))
-    }
-
-    /// The projector map the avatars' cover is drawn into this frame, if it
-    /// is, and its view-projection. Only next to the shelter map, whose slot
-    /// tells the shader this one's.
-    fn avatar_cover_map(&self, f: &FrameParams) -> Option<(usize, Mat4)> {
-        self.cover_slot.zip(self.avatar_cover.filter(|_| f.shadows && self.rain_shelter(f)))
     }
 
     /// The shelter map's view-projection this frame: around where it was
@@ -8931,6 +8923,8 @@ impl Backend {
             float_tex(46),
             // the water reflection's depth (common.wgsl `water_refl_depth`)
             tex_entry(47, wgpu::TextureSampleType::Depth),
+            // the avatars seen from above (object.wgsl `avatar_covered`)
+            tex_entry(49, wgpu::TextureSampleType::Depth),
             // the sun's shadow map read texel by texel (common.wgsl
             // `point_clamp`, shadow_plane.wgsl)
             wgpu::BindGroupLayoutEntry {
@@ -9210,6 +9204,14 @@ impl Backend {
             .iter()
             .map(|b| shadow_bind_group(&device, &shadow_layout, b, &lin_clamp))
             .collect();
+        let avatar_cover_view = Self::make_avatar_cover(&device, 1);
+        let avatar_cover_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("avatar cover vp"),
+            size: std::mem::size_of::<ShadowU>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let avatar_cover_group = shadow_bind_group(&device, &shadow_layout, &avatar_cover_buffer, &lin_clamp);
         let probe_shadow_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("probe shadow vp"),
             size: std::mem::size_of::<ShadowU>() as u64,
@@ -9551,6 +9553,7 @@ impl Backend {
             &refl_buffers,
             &shadow_view,
             &probe_shadow_view,
+            &avatar_cover_view,
             &shadow_sampler,
             &lin_clamp,
             &point_clamp,
@@ -9766,6 +9769,11 @@ impl Backend {
             shadow_buffers,
             probe_shadow_view,
             probe_shadow_vp: Mat4::IDENTITY,
+            avatar_cover_view,
+            avatar_cover_size: 1,
+            avatar_cover: None,
+            avatar_cover_buffer,
+            avatar_cover_group,
             probe_shadow_buffer,
             probe_shadow_group,
             shadow_bind_groups,
@@ -9773,8 +9781,6 @@ impl Backend {
             shadow_dims: crate::projector_shadows::atlas_size(shadow_size, crate::projector_shadows::atlas_maps(2, 2)),
             shadow_count: 2,
             shelter_slot: 2,
-            cover_slot: Some(3),
-            avatar_cover: None,
             shelter_drawn: None,
             snow_base_drawn: None,
             shelter_centre: None,
@@ -9934,6 +9940,24 @@ impl Backend {
     /// element by element for every pass binding it, is bound once instead of
     /// once per cascade. Half-size projector maps fill the fourth tile, then
     /// additional rows below it (projector_shadows.rs).
+    fn make_avatar_cover(device: &wgpu::Device, size: u32) -> wgpu::TextureView {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("avatar cover map"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SHADOW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        tex.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
     fn make_shadow_atlas(device: &wgpu::Device, size: u32, count: u8) -> wgpu::TextureView {
         let (width, height) = crate::projector_shadows::atlas_size(size, count);
         let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -12776,6 +12800,7 @@ impl Backend {
         refl_buffers: &[wgpu::Buffer; 10],
         shadow_view: &wgpu::TextureView,
         probe_shadow_view: &wgpu::TextureView,
+        avatar_cover_view: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
         lin_clamp: &wgpu::Sampler,
         point_clamp: &wgpu::Sampler,
@@ -12954,6 +12979,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::Sampler(lin_clamp),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 49,
+                        resource: wgpu::BindingResource::TextureView(avatar_cover_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 48,
@@ -13494,6 +13523,7 @@ impl Backend {
             &self.refl_buffers,
             &self.shadow_view,
             &self.probe_shadow_view,
+            &self.avatar_cover_view,
             &self.shadow_sampler,
             &self.lin_clamp,
             &self.point_clamp,
@@ -13679,8 +13709,7 @@ impl Backend {
         // one more map for the rain's shelter where it fits: free up to
         // three projectors (the fourth tile), a row at 4, 8 and 12
         let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
-        let cover = crate::projector_shadows::cover_slot(res, count, max_dimension);
-        let maps = crate::projector_shadows::atlas_maps(count, cover.unwrap_or(shelter));
+        let maps = crate::projector_shadows::atlas_maps(count, shelter);
         let (width, height) = crate::projector_shadows::atlas_size(res, maps);
         let device = self.device.clone();
         let merge = &self.shadow_merge;
@@ -13716,7 +13745,6 @@ impl Backend {
         self.shadow_size = res;
         self.shadow_count = count;
         self.shelter_slot = shelter;
-        self.cover_slot = cover;
         self.shelter_drawn = None;
         self.shadow_merge.atlas_changed(for_merge);
         if let Some(o) = &mut self.shadow_occlusion {
@@ -16731,6 +16759,7 @@ impl Backend {
                 u.light_projectors[i / 32] |= 1 << (i % 32);
             }
         }
+        u.avatar_cover = self.avatar_cover.map_or([[0.0; 4]; 4], |m| m.to_cols_array_2d());
         u.spot_lights = [[-1; 4]; SPOT_SHADOWS / 4];
         for (k, (spot, vp)) in spot_shadow_views(f, self.shadow_count as usize, self.rain_shelter_map(f), |light| {
             self.projector_cast(light)
@@ -16743,8 +16772,7 @@ impl Backend {
             u.spot_fade[k / 4][k % 4] = 1.0 - spot.fade.clamp(0.0, 1.0);
             // the shelter map lights nothing (its light is no index)
             if spot.light == u32::MAX {
-                let cover = self.avatar_cover_map(f).is_some_and(|(c, _)| c == k);
-                u.spot_lights[k / 4][k % 4] = if cover { AVATAR_COVER_LIGHT } else { RAIN_SHELTER_LIGHT };
+                u.spot_lights[k / 4][k % 4] = RAIN_SHELTER_LIGHT;
                 continue;
             }
             u.spot_lights[k / 4][k % 4] = spot.light as i32;
@@ -20045,7 +20073,28 @@ impl Backend {
         self.rain_wet.report_ground(&mut stats);
         // footprints while snow lies and they are wanted
         let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
-        self.avatar_cover = (snow_about && !scene.dry_avatars).then(|| avatar_cover_matrix(f.camera_pos, f.view, self.shadow_size / 2));
+        // the map of what avatars wear, its size only while it is drawn
+        let cover_on = snow_about && !scene.dry_avatars && !f.scene_paused;
+        let cover_size = if snow_about { AVATAR_COVER_SIZE } else { 1 };
+        if cover_size != self.avatar_cover_size && !f.scene_paused {
+            let lost = self.lost.get();
+            if let Some(made) = extra(&mut self.oom, &self.device, lost, "avatar cover map", |d| {
+                Self::make_avatar_cover(d, cover_size)
+            }) {
+                self.avatar_cover_view = made;
+                self.avatar_cover_size = cover_size;
+                self.remake_frame_groups();
+            }
+        }
+        self.avatar_cover = (cover_on && self.avatar_cover_size == AVATAR_COVER_SIZE).then(|| avatar_cover_matrix(f.camera_pos, f.view));
+        if let Some(vp) = self.avatar_cover {
+            let u = ShadowU {
+                vp: vp.to_cols_array_2d(),
+                anim_clock: self.anim_now,
+                kind: [2, 0, 0, 0],
+            };
+            self.queue.write_buffer(&self.avatar_cover_buffer, 0, bytemuck::bytes_of(&u));
+        }
         let mut trail_on = f.rain_look.footprints && snow_about && !f.cutout;
         // the footprints' map and deep snow's base map their size only while
         // they are drawn (32 MiB for footprints and about 43 MiB for
@@ -21080,7 +21129,6 @@ impl Backend {
         let shadow_sides = self.shadow_path & crate::shadow_cull::path::SIDES != 0;
         // projector shadow maps of the frame (none without shadows)
         let shelter_map = self.rain_shelter_map(f);
-        let cover_map = self.avatar_cover_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
             spot_shadow_views(f, self.shadow_count as usize, shelter_map, |light| self.projector_cast(light)).map(|v| v.map(|(_, m)| m));
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
@@ -21089,11 +21137,7 @@ impl Backend {
                 vp: m.to_cols_array_2d(),
                 anim_clock: self.anim_now,
                 kind: [
-                    if cover_map.is_some_and(|(k, _)| i == CASCADES + k) {
-                        2
-                    } else {
-                        u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k))
-                    },
+                    u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)),
                     0,
                     u32::from(shadow_sides),
                     if i < CASCADES && !shadow_texels {
@@ -21417,10 +21461,6 @@ impl Backend {
         let mut spot_terrain_lists: [Vec<DrawCmd>; SPOT_SHADOWS] = Default::default();
         for (k, vp) in spot_vp.iter().enumerate() {
             let Some(vp) = vp else { continue };
-            // (these lists do not say what is worn: the cover is the GPU's)
-            if cover_map.is_some_and(|(c, _)| c == k) {
-                continue;
-            }
             let planes = crate::gpu_cull::view_planes(*vp).map(|p| p.to_array());
             let inside = |c: &&ShadowCaster| crate::gpu_cull::sphere_in(&planes, c.center, c.radius);
             // the shelter map: what stands still, glass too (as the GPU's
@@ -22397,8 +22437,7 @@ impl Backend {
                                 pass.set_viewport(x as f32, y as f32, half as f32, half as f32, 0.0, 1.0);
                                 pass.set_scissor_rect(x, y, half, half);
                                 pass.set_bind_group(3, &self.shadow_bind_groups[CASCADES + k], &[]);
-                                let weather = k == self.shelter_slot || cover_map.is_some_and(|(c, _)| c == k);
-                                let (objects, terrain) = if shelter && weather {
+                                let (objects, terrain) = if shelter && k == self.shelter_slot {
                                     (&self.pipelines.shelter, &self.pipelines.shelter_terrain)
                                 } else {
                                     (&self.pipelines.shadow, &self.pipelines.shadow_terrain)
@@ -22451,6 +22490,32 @@ impl Backend {
         if !shelter_marked {
             mark(&mut encoder, MARK_SHELTER_BEGIN);
             mark(&mut encoder, MARK_SHELTER_END);
+        }
+        // ---- the avatars from above, for the snow on what they wear
+        // (object.wgsl `avatar_covered`): the shadows on or off
+        if self.avatar_cover.is_some() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("avatar cover"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.avatar_cover_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(1, &self.records_bind_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.set_vertex_buffer(0, scene.vertices.slice(..));
+            pass.set_vertex_buffer(1, scene.skin.slice(..));
+            pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.set_bind_group(3, &self.avatar_cover_group, &[]);
+            draw_bin(&mut pass, Some(&self.pipelines.shelter), BIN_AVATAR_COVER, BIN_AVATAR_COVER);
         }
         prof.mark("shadows");
         mark(&mut encoder, MARK_SHADOWS_END);
@@ -22565,6 +22630,7 @@ impl Backend {
                     &self.refl_buffers,
                     &self.shadow_view,
                     &self.probe_shadow_view,
+                    &self.avatar_cover_view,
                     &self.shadow_sampler,
                     &self.lin_clamp,
                     &self.point_clamp,
@@ -25447,6 +25513,7 @@ impl Backend {
                 &self.refl_buffers,
                 &self.shadow_view,
                 &self.probe_shadow_view,
+                &self.avatar_cover_view,
                 &self.shadow_sampler,
                 &self.lin_clamp,
                 &self.point_clamp,
@@ -30002,17 +30069,192 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     fn the_avatars_cover_lies_ahead_of_the_camera_on_its_own_texels() {
         let eye = Vec3::new(100.0, 60.0, 30.0);
         let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::new(1.0, 0.0, -0.2).normalize(), Vec3::Z);
-        let m = avatar_cover_matrix(eye, view, 2048);
+        let m = avatar_cover_matrix(eye, view);
         let inside = |p: Vec3| m.project_point3(p).truncate().abs().max_element() < 1.0;
         assert!(inside(eye) && inside(eye + Vec3::X * 18.0) && !inside(eye - Vec3::X * 6.0));
         // higher is nearer the map's eye, in metres of its 120
         let (top, under) = (m.project_point3(eye).z, m.project_point3(eye - Vec3::Z * 0.6).z);
         assert!((under - top - 0.6 / 120.0).abs() < 1e-5, "{top} {under}");
-        let texel = |camera: Vec3| (avatar_cover_matrix(camera, view, 2048).project_point3(eye).x * 1024.0).rem_euclid(1.0);
+        let half = AVATAR_COVER_SIZE as f32 * 0.5;
+        let texel = |camera: Vec3| (avatar_cover_matrix(camera, view).project_point3(eye).x * half).rem_euclid(1.0);
         let (a, b) = (texel(eye), texel(eye + Vec3::X * 0.37));
         assert!((a - b).abs().min(1.0 - (a - b).abs()) < 0.01, "{a} {b}");
-        assert!(include_str!("shaders/object.wgsl").contains(&format!("const AVATAR_COVER_HALF: f32 = {AVATAR_COVER_HALF:.1};")));
-        assert!(include_str!("shaders/object.wgsl").contains(&format!("const AVATAR_COVER_LIGHT: i32 = {AVATAR_COVER_LIGHT};")));
+    }
+
+    /// `avatar_covered` itself, over a map drawn on the card: a cape 60 cm
+    /// over a back, east of the camera only.
+    #[test]
+    fn snow_is_kept_off_what_lies_under_a_cape_and_left_on_the_cape() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let object = include_str!("shaders/object.wgsl");
+        let at = object.find("fn avatar_covered(").expect("avatar_covered");
+        let end = at + object[at..].find("\n}\n").expect("its end") + 3;
+        let source = format!(
+            r#"
+struct Frame {{ avatar_cover: mat4x4<f32> }}
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var avatar_cover_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var<storage, read> points: array<array<vec4<f32>, 2>>;
+@group(0) @binding(4) var<storage, read_write> covered: array<f32>;
+{}
+@compute @workgroup_size(1)
+fn check(@builtin(global_invocation_id) id: vec3<u32>) {{
+    covered[id.x] = avatar_covered(points[id.x][0].xyz, points[id.x][1].xyz);
+}}
+@vertex
+fn cape(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+    let c = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+    return frame.avatar_cover * vec4<f32>(100.0 + c.x * 6.0, 58.0 + c.y * 6.0, 31.0, 1.0);
+}}"#,
+            &object[at..end]
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let eye = Vec3::new(100.0, 60.0, 32.0);
+        let vp = avatar_cover_matrix(eye, glam::camera::rh::view::look_to_mat4(eye, Vec3::X, Vec3::Z));
+        let up = Vec3::Z;
+        let slope = Vec3::new(1.0, 0.0, 0.3).normalize();
+        let points: Vec<(Vec3, Vec3, f32)> = vec![
+            // under the cape, a back facing up or steep: no snow
+            (Vec3::new(103.0, 60.0, 30.4), up, 1.0),
+            (Vec3::new(105.0, 63.0, 30.4), slope, 1.0),
+            // the cape itself, a hat over it, and the open west and south
+            (Vec3::new(103.0, 60.0, 31.0), up, 0.0),
+            (Vec3::new(103.0, 60.0, 31.5), up, 0.0),
+            (Vec3::new(98.0, 60.0, 30.4), up, 0.0),
+            (Vec3::new(103.0, 55.0, 30.4), up, 0.0),
+            // past the map
+            (Vec3::new(140.0, 60.0, 30.4), up, 0.0),
+        ];
+        let buffer = |contents: &[u8], usage| {
+            let b = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: contents.len() as u64,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&b, 0, contents);
+            b
+        };
+        let data: Vec<[[f32; 4]; 2]> = points
+            .iter()
+            .map(|(p, n, _)| [p.extend(0.0).to_array(), n.extend(0.0).to_array()])
+            .collect();
+        let uniform = buffer(bytemuck::bytes_of(&vp.to_cols_array_2d()), wgpu::BufferUsages::UNIFORM);
+        let input = buffer(bytemuck::cast_slice(&data), wgpu::BufferUsages::STORAGE);
+        let size = (points.len() * 4) as u64;
+        let output = buffer(
+            &vec![0u8; size as usize],
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let view = Backend::make_avatar_cover(&device, AVATAR_COVER_SIZE);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let draw = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("cape"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: SHADOW_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let check = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("check"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let drawn = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &draw.get_bind_group_layout(0),
+            entries: &[entry(0, uniform.as_entire_binding())],
+        });
+        let read = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &check.get_bind_group_layout(0),
+            entries: &[
+                entry(0, uniform.as_entire_binding()),
+                entry(1, wgpu::BindingResource::TextureView(&view)),
+                entry(2, wgpu::BindingResource::Sampler(&sampler)),
+                entry(3, input.as_entire_binding()),
+                entry(4, output.as_entire_binding()),
+            ],
+        });
+        let back = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: crate::readback::readback_size(size),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&draw);
+            pass.set_bind_group(0, &drawn, &[]);
+            pass.draw(0..4, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&check);
+            pass.set_bind_group(0, &read, &[]);
+            pass.dispatch_workgroups(points.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &back, 0, size);
+        queue.submit([encoder.finish()]);
+        back.map_async(wgpu::MapMode::Read, .., |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let bytes = back.get_mapped_range(..).expect("mapped");
+        let got: Vec<f32> = crate::readback::u32s(&bytes[..size as usize])
+            .iter()
+            .map(|v| f32::from_bits(*v))
+            .collect();
+        for ((p, n, want), got) in points.iter().zip(&got) {
+            assert!((want - got).abs() < 1e-3, "{p} facing {n}: {got}, not {want}");
+        }
     }
 
     #[test]

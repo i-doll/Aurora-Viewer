@@ -42,19 +42,9 @@ pub fn shelter_slot(resolution: u32, count: u8, max_dimension: u32) -> usize {
     }
 }
 
-/// The map of what avatars wear, seen from above (the snow under a cape,
-/// renderer.rs `avatar_cover_matrix`): the one after the shelter's, none
-/// where the atlas has no room for both.
-pub fn cover_slot(resolution: u32, count: u8, max_dimension: u32) -> Option<usize> {
-    let size = resolution.clamp(512, 8192).min(max_dimension / 2);
-    let maps = usize::from(count) + 2;
-    (maps <= MAX_PROJECTOR_SHADOWS && atlas_size(size, maps as u8).1 <= max_dimension).then(|| maps - 1)
-}
-
-/// How many maps the atlas holds: the projectors' and the weather's, up to
-/// slot `last`.
-pub fn atlas_maps(count: u8, last: usize) -> u8 {
-    count.max(last as u8 + 1)
+/// How many maps the atlas holds: the projectors' and the shelter's.
+pub fn atlas_maps(count: u8, shelter: usize) -> u8 {
+    count.max(shelter as u8 + 1)
 }
 
 #[cfg(test)]
@@ -103,22 +93,6 @@ mod tests {
             assert!(slot < MAX_PROJECTOR_SHADOWS);
             assert!(atlas_size(4096, atlas_maps(count, slot)).1 <= 16384);
         }
-    }
-
-    #[test]
-    fn the_avatars_cover_comes_right_after_the_shelter_or_not_at_all() {
-        // the default budget: the free quarter of the fourth tile
-        assert_eq!(cover_slot(4096, 2, 16384), Some(3));
-        assert_eq!(atlas_size(4096, atlas_maps(2, 3)), atlas_size(4096, 2));
-        assert_eq!(cover_slot(4096, 3, 8192), None);
-        for count in 0..=MAX_PROJECTOR_SHADOWS as u8 {
-            if let Some(slot) = cover_slot(4096, count, 16384) {
-                // object.wgsl `avatar_covered` counts on it
-                assert_eq!(slot, shelter_slot(4096, count, 16384) + 1);
-                assert!(slot >= usize::from(count) && slot < MAX_PROJECTOR_SHADOWS);
-            }
-        }
-        assert_eq!(cover_slot(4096, 15, 65536), None);
     }
 
     #[test]

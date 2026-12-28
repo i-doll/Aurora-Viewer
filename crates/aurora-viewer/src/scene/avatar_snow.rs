@@ -27,8 +27,7 @@
 //! of one region, and the memory holds one amount for both. The renderer
 //! sorts the layers out as it draws: seen from straight above, only the
 //! topmost shows its snow (object.wgsl `avatar_covered`, a depth map of the
-//! avatars near the camera), as long as the shadows are on, and only for
-//! layers more than about 2 cm apart.
+//! avatars near the camera), for layers more than about 2 cm apart.
 //!
 //! The face takes none (`takes_no_snow`: every joint of a Bento head's
 //! face, `mFace…` but the ears, and the eyeballs): warm skin melts it as it lands, and
