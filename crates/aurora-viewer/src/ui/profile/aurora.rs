@@ -691,6 +691,7 @@ fn photo_drop(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect) -> b
         ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)),
     );
     let texture = carried.as_ref().and_then(|carried| match carried[..] {
+        _ if env.world.rlva.has("editpfp") => None,
         [item] => crate::world::inventory::actions::texture_asset(&env.world.inventory, item),
         _ => None,
     });
@@ -779,7 +780,15 @@ fn who_it_is(
         );
         widgets::copy_on_click(ui, p, shown, &name);
         crate::ui::staff::after_name(ui, p, mark, tag);
-        if w.editing && widgets::icon_button(ui, p, "pencil-filled", aurora_i18n::tr!("common-set-display-name"), true) {
+        if w.editing
+            && widgets::icon_button(
+                ui,
+                p,
+                "pencil-filled",
+                aurora_i18n::tr!("common-set-display-name"),
+                !world.rlva.has("editdisplayname"),
+            )
+        {
             env.actions.push(ProfileAction::DisplayName);
         }
     });
@@ -954,6 +963,7 @@ fn camera_button(ui: &mut egui::Ui, env: &mut Env, photo: Rect, profile: Option<
     let image = profile.map(|pr| pr.sl_image).unwrap_or_default();
     let mut choose = false;
     let mut remove = false;
+    let locked = env.world.rlva.has("editpfp");
     menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         menu::item_tip(
             ui,
@@ -963,13 +973,19 @@ fn camera_button(ui: &mut egui::Ui, env: &mut Env, photo: Rect, profile: Option<
             false,
             aurora_i18n::tr!("ui-profile-coming-soon"),
         );
-        choose = menu::item(ui, p, "photo-filled", aurora_i18n::tr!("ui-profile-aurora-choose-from-inventory"));
+        choose = menu::item_if(
+            ui,
+            p,
+            "photo-filled",
+            aurora_i18n::tr!("ui-profile-aurora-choose-from-inventory"),
+            !locked,
+        );
         remove = menu::item_if(
             ui,
             p,
             "trash-filled",
             aurora_i18n::tr!("ui-profile-aurora-remove-photo"),
-            !image.is_nil(),
+            !image.is_nil() && !locked,
         );
     });
     if choose && profile.is_some() {
@@ -1771,7 +1787,7 @@ fn about_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bool) {
             loading(ui, p);
             return;
         }
-        if w.editing {
+        if w.editing && !world.rlva.has("editprofile") {
             about_editor(ui, env, w);
             return;
         }

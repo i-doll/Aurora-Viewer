@@ -113,7 +113,7 @@ fn same_desk(last: &mut Desk, now: Desk) -> bool {
 impl App {
     /// RLVa holds the scene's light: no studio light.
     pub(super) fn placed_locked(&self) -> bool {
-        self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")
+        self.world.rlva.environment_locked() || self.world.rlva.has("setsphere")
     }
 
     /// The photo mode or the Avatar Studio is on screen: a picture is being

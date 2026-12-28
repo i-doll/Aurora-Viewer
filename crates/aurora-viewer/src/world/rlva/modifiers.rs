@@ -3,6 +3,8 @@
 //   newview/rlvdefines.h, newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID) and Trish
+//     (FS:Trish): Idyll's own commands
 //   newview/rlvfloaters.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
@@ -40,6 +42,10 @@ fn shows_as_exception(behaviour: &str) -> bool {
             | "accepttprequest"
             | "shownames"
             | "shownametags"
+            | "worldsounds"
+            | "worldsound"
+            | "soundothers"
+            | "soundself"
     )
 }
 
@@ -202,6 +208,9 @@ impl Rlva {
             row(tr!("rlva-modifier-focus-offset"), self.camera_text("setcam_focusoffset")),
             row(tr!("rlva-modifier-fov-min"), camera("setcam_fovmin", true)),
             row(tr!("rlva-modifier-fov-max"), camera("setcam_fovmax", false)),
+            row(tr!("rlva-modifier-pitch-up"), camera("setcam_pitchmin", false)),
+            row(tr!("rlva-modifier-pitch-down"), camera("setcam_pitchmax", false)),
+            row(tr!("rlva-modifier-yaw"), camera("setcam_yaw", false)),
             row(
                 tr!("rlva-modifier-texture"),
                 (
@@ -210,6 +219,8 @@ impl Rlva {
                 ),
             ),
             row(tr!("rlva-modifier-nametags"), number(self.distance("shownametags", 0.0))),
+            row(tr!("rlva-modifier-world-sounds"), number(self.sound_radius("worldsounds"))),
+            row(tr!("rlva-modifier-others-sounds"), number(self.sound_radius("soundothers"))),
             row(tr!("rlva-modifier-sittp"), number(self.distance("sittp", DEFAULT_DISTANCE))),
             row(tr!("rlva-modifier-tplocal"), number(self.distance("tplocal", DEFAULT_DISTANCE))),
         ]
@@ -312,7 +323,7 @@ mod tests {
     #[test]
     fn every_modifier_is_listed_and_unset_ones_stay_at_their_default() {
         let rows = with_rules(&[]).modifiers();
-        assert_eq!(rows.len(), 21, "RLV_MODIFIER_COUNT");
+        assert_eq!(rows.len(), 26, "RLV_MODIFIER_COUNT and Idyll's five");
         assert!(rows.iter().all(|row| row.value.is_none() && row.source.is_none()));
     }
 

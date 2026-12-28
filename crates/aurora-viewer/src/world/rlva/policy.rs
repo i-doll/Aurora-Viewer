@@ -40,6 +40,8 @@
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //     with changes by Trish (FS:Trish, @tplocal distance)
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID, profile, group
+//     notice and blocked IM commands)
 //   newview/rlvextensions.cpp, newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
@@ -103,6 +105,16 @@ impl World {
     /// the independent `@buy` restriction.
     pub fn rlva_can_pay(&self) -> bool {
         !self.rlva.has("pay")
+    }
+
+    /// Idyll's `@editprofile` (the texts of our profile) and `@editpfp` (its
+    /// two pictures). Our notes on others and the search and age switches
+    /// stay ours.
+    pub fn rlva_allows_profile_edit(&self, target: Uuid, data: &aurora_llsd::Llsd) -> bool {
+        let writes = |keys: [&str; 2]| data.as_map().is_some_and(|map| keys.iter().any(|key| map.contains_key(*key)));
+        target != self.agent_id
+            || !(writes(["sl_about_text", "fl_about_text"]) && self.rlva.has("editprofile")
+                || writes(["sl_image_id", "fl_image_id"]) && self.rlva.has("editpfp"))
     }
 
     pub fn rlva_allows_im(&self, behaviour: &str, target: Uuid) -> bool {
@@ -350,6 +362,11 @@ impl World {
                 ..
             } => !r.has("showloc"),
             NetCommand::OfferTeleport { to, .. } => to.iter().all(|id| self.rlva_teleport_allowed(TeleportTarget::Offer(*id), actor)),
+            // Idyll's profile locks hold the user's own edits; a script's
+            // `@setprofileimage` still goes through
+            NetCommand::PickUpdate(_) | NetCommand::PickDelete(_) if actor.is_nil() && r.has("editpicks") => false,
+            NetCommand::SetDisplayName { .. } => !actor.is_nil() || !r.has("editdisplayname"),
+            NetCommand::UpdateProfile { target, data } => !actor.is_nil() || self.rlva_allows_profile_edit(*target, data),
             NetCommand::PickUpdate(pick) if r.has("showloc") => self
                 .profiles
                 .picks
@@ -395,6 +412,11 @@ impl World {
             NetCommand::SendIm { to, .. } => self.rlva_allows_im("sendim", *to),
             NetCommand::SendImDialog { to, dialog: 0, .. } => self.rlva_allows_im("sendim", *to),
             NetCommand::SendImDialog { to, dialog: 17, .. } => self.rlva_can_send_session(*to),
+            // Idyll's RlvActions::canSendGroupNotice
+            NetCommand::SendImDialog {
+                dialog: crate::world::notifications::im::GROUP_NOTICE,
+                ..
+            } => !r.has("sendgroupnotice"),
             NetCommand::SendImDialog { to, dialog: 4, .. } | NetCommand::OfferInventory { to, .. } => r.allows("share", &to.to_string()),
             // A dialog shown before @sendchat (process_script_dialog_response,
             // llviewermessage.cpp): its public-chat answer is not sent.
@@ -706,10 +728,8 @@ impl World {
             | NetCommand::RequestGodlikePowers { .. }
             | NetCommand::God(..)
             | NetCommand::GrantUserRights { .. }
-            | NetCommand::UpdateProfile { .. }
             | NetCommand::RequestNames(..)
             | NetCommand::RequestDisplayNames(..)
-            | NetCommand::SetDisplayName { .. }
             | NetCommand::CancelRegionRestart
             | NetCommand::MapBlockRequest { .. }
             | NetCommand::MapNameRequest { .. }
@@ -871,7 +891,7 @@ impl World {
             // take-off), has no boundary after it: the lock another object
             // set since refuses it here.
             if c.param == super::Param::Force
-                && ((c.behaviour.starts_with("setenv_") && self.rlva.has_except("setenv", source))
+                && ((c.behaviour.starts_with("setenv_") && self.rlva.environment_held_by_another(source))
                     || (c.behaviour == "fly" && super::option_bool(&c.option) != Some(false) && self.rlva.has_except("fly", source)))
             {
                 continue;
@@ -1069,6 +1089,20 @@ impl World {
                 None
             }
             "tpto" => teleport(&c.option),
+            // Idyll's RlvForceHandler<RLV_BHVR_SETPROFILEIMAGE>
+            "setprofileimage" => super::numeric::uuid_set(&c.option).filter(|id| !id.is_nil()).map(|image| {
+                let mut data = aurora_llsd::Llsd::new_map();
+                data.insert("sl_image_id", image);
+                self.save_profile(self.agent_id, data)
+            }),
+            "blockedimmsg" => {
+                if c.option.is_empty() {
+                    self.rlva.blocked_im.remove(&source);
+                } else {
+                    self.rlva.blocked_im.insert(source, c.option.clone());
+                }
+                None
+            }
             _ => None,
         };
         if let Some(mut command) = command

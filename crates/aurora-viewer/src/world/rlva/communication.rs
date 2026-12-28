@@ -14,6 +14,7 @@
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID, @blockedimmsg)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -125,6 +126,12 @@ impl World {
         })
     }
 
+    /// What the other party reads in place of an IM `@sendim` blocks: an
+    /// object's own words (Idyll's `@blockedimmsg`), else RLVa's.
+    pub(crate) fn rlva_blocked_im_text(&self) -> &str {
+        self.rlva.blocked_im_text().unwrap_or_else(|| remote(Remote::BlockedSendIm))
+    }
+
     pub(crate) fn rlva_outgoing_im_text<'a>(&self, to: Uuid, session: bool, message: &'a str) -> Cow<'a, str> {
         let allowed = if session {
             self.rlva_can_send_session(to)
@@ -134,7 +141,7 @@ impl World {
         if allowed {
             Cow::Borrowed(message)
         } else {
-            Cow::Borrowed(remote(Remote::BlockedSendIm))
+            Cow::Owned(self.rlva_blocked_im_text().to_owned())
         }
     }
 
@@ -152,7 +159,7 @@ impl World {
             self.rlva_allows_im("sendim", to)
         };
         if !allowed {
-            *message = remote(Remote::BlockedSendIm).into();
+            *message = self.rlva_blocked_im_text().into();
         }
         !allowed
     }

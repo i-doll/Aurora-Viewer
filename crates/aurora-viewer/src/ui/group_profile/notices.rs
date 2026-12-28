@@ -89,7 +89,9 @@ const COPY_FILTER_FROM: usize = 8;
 /// with the ability (LLAgent::hasPowerInGroup(GP_NOTICES_SEND), from
 /// AgentGroupDataUpdate, the same source as "New notice").
 pub fn may_send(world: &World, group: Uuid) -> bool {
-    !group.is_nil() && world.groups.group(&group).is_some_and(|g| g.powers & powers::NOTICES_SEND != 0)
+    !group.is_nil()
+        && !world.rlva.has("sendgroupnotice")
+        && world.groups.group(&group).is_some_and(|g| g.powers & powers::NOTICES_SEND != 0)
 }
 
 /// Some other group can take a copy (the button shows), without building
@@ -368,7 +370,7 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions:
     let p = c.p;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        let send = v.can(powers::NOTICES_SEND);
+        let send = v.can(powers::NOTICES_SEND) && !c.world.rlva.has("sendgroupnotice");
         let new_width = if send {
             widgets::action_button_fit(ui, "pencil-filled", aurora_i18n::tr!("ui-group-notices-new")) + 5.0
         } else {
@@ -745,7 +747,7 @@ fn compose(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actio
                     // MustSpecifyGroupNoticeSubject
                     // and the ability still held: a role changed since the
                     // draft opened greys Send, as it hides "New notice"
-                    let ready = !draft.subject.trim().is_empty() && v.can(powers::NOTICES_SEND);
+                    let ready = !draft.subject.trim().is_empty() && v.can(powers::NOTICES_SEND) && !c.world.rlva.has("sendgroupnotice");
                     if widgets::action_button_if(ui, p, "send-filled", &label, ActionKind::Primary, Vec2::new(0.0, 28.0), ready).clicked() {
                         send = true;
                     }

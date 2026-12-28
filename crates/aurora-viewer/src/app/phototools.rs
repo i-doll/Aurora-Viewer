@@ -95,7 +95,7 @@ impl App {
             self.env_ui.refresh(ctx, &self.world.inventory);
             self.photo_windows_room(ctx);
         }
-        self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
+        self.env_ui.rlva_locked = self.world.rlva.environment_locked() || self.world.rlva.has("setsphere");
         let mut lighting = self.panels.personal_lighting;
         self.phototools_ui.over_viewfinder = true;
         let actions = self.phototools_window(ctx, p, &mut lighting);

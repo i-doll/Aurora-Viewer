@@ -425,6 +425,37 @@ is bounded and never persisted. Optional received-command logging is off by
 default and can omit duplicate/unset feedback; queued commands are labelled
 as queued rather than claiming that a simulator has completed them.
 
+### Idyll's own commands
+
+Idyll (a Firestorm fork) adds commands of its own. Aurora takes them with the
+same options and meaning. `getcommand` lists them.
+
+| Command | What it does |
+|---|---|
+| `@showpeople=n` | closes the People window, with the radar, block list and contact sets it holds |
+| `@showcontacts=n` | closes Contacts and the Friends tab; friends show as offline and are not announced |
+| `@showsearch=n`, `@showareasearch=n`, `@showfavwear=n` | close Search, Area search and Wearable favorites |
+| `@showpropertylines=n` | hides the parcel boundaries; the user's setting is kept |
+| `@showlookat=n` | hides where others look |
+| `@sendlookat=n` | keeps our look-at sent whatever the privacy preferences say |
+| `@sendgroupnotice=n` | refuses new group notices |
+| `@lockenv=n` | gives the shared environment back, then closes the environment windows as `@setenv=n` does; its holder may still set a sky |
+| `@worldsounds[:<m>]=n` (or `@worldsound`), `@soundothers[:<m>]=n`, `@soundself=n` | silence objects, other avatars and ourselves; `:<uuid>=add` excepts a source, a distance fades the sound out to its edge. HUDs are never covered, nor the object we sit on by `@worldsounds` |
+| `@setcam_pitchmin:<rad>=n`, `@setcam_pitchmax:<rad>=n`, `@setcam_yaw:<rad>=n` | bound how far mouselook looks up, down and, seated, to either side |
+| `@sharedwear:<path>=n`, `@sharedunwear:<path>=n` | except a shared folder and what is under it from the same object's bare rule |
+| `@editprofile=n`, `@editpfp=n`, `@editpicks=n`, `@editdisplayname=n` | refuse edits of our profile texts, pictures, picks and display name |
+| `@setprofileimage:<uuid>=force` | sets our profile picture |
+| `@blockedimmsg:<text>=force` | what the other party reads when `@sendim` blocks an IM; in lower case, as RLVa reads every command; no text gives the usual words back |
+
+The last three rows need Preferences > RLVa > "Let scripts change or lock your
+profile", off by default. Turning it off refuses new ones; what is held can
+still be lifted. `@lockenv` follows the environment lock preference.
+
+Differences from Idyll: `@lockenv` also refuses the `@setenv_*` commands of
+other objects, and when several objects set a blocked IM text, one that holds a
+restriction is used first instead of one at random. Idyll's
+`@setweather`/`@getweather` are not supported.
+
 `getcommand` advertises the handlers actually present. `version` retains the
 legacy RestrainedLife prefix; `versionnew` uses RestrainedLove. `versionnum`
 returns `3040300`, or `2092800` for a matching worn creator/name compatibility

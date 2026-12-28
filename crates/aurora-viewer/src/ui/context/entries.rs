@@ -1354,7 +1354,7 @@ fn land_menu(ui: &mut Builder, f: &Facts, point: Vec3) {
         "border-all",
         aurora_i18n::tr!("common-show-boundaries"),
         f.property_lines,
-        true,
+        !f.property_lines_held,
         CtxAction::SetPropertyLines(!f.property_lines),
     );
     ui.separator();

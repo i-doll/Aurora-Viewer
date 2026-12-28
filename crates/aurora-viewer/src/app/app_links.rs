@@ -176,6 +176,7 @@ impl App {
                 chat_type: aurora_net::ChatType::Normal,
             }),
             AppLink::Search { category, query } => self.run_search_link(&category, &query),
+            AppLink::AreaSearch(_) if self.world.rlva.has("showareasearch") => {}
             AppLink::AreaSearch(filters) => {
                 self.area_search_ui.open_filters(*filters);
                 ui::widgets::open_floater(&self.egui_ctx, ui::area_search::WINDOW, &mut self.panels.area_search);
@@ -394,6 +395,9 @@ impl App {
 
     /// A classified or an event in Search, alone in its tab.
     fn show_search_one(&mut self, tab: Tab, key: Key) {
+        if self.world.rlva.has("showsearch") {
+            return;
+        }
         self.search_ui.open_tab(tab);
         ui::widgets::open_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);
         self.world.search.show_one(tab, key);
@@ -403,6 +407,9 @@ impl App {
     /// LLSearchHandler: Search on the category ("all", "standard",
     /// "destinations" or none: everything) with the query, searched at once.
     fn run_search_link(&mut self, category: &str, query: &str) {
+        if self.world.rlva.has("showsearch") {
+            return;
+        }
         let tab = match category.trim().to_lowercase().as_str() {
             "classified" => Some(Tab::Classifieds),
             c => Tab::from_name(c).filter(|t| *t != Tab::Web),

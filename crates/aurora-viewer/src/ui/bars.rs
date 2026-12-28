@@ -1303,13 +1303,15 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
         });
         menu::command(ui, p, "avatar-tools").group("user-filled", aurora_i18n::tr!("ui-bars-avatar-tools"), |ui| {
             menu::identified(ui, "toolbar-command-wearable-favorites", |ui| {
-                flip_window(
+                let enabled = !rlva_windows(ui.ctx()).wearable_favorites;
+                flip_window_if(
                     ui,
                     p,
                     "hanger-2-filled",
                     aurora_i18n::tr!("toolbar-command-wearable-favorites"),
                     super::appearance::wearable_favorites::WINDOW,
                     &mut panels.wearable_favorites,
+                    enabled,
                 )
             });
             // menu_viewer.xml: Pose Stand... (Floater.Show fs_posestand, enabled
@@ -1406,7 +1408,8 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
         // tab of Conversations or its torn-off window
         // (FSFloaterContacts::onOpen), shortcut="control|alt|shift|F"
         let contacts = crate::keybinds::chord_label("KeyF", true, true, true);
-        if menu::command(ui, p, "common-contacts").item_keys("users", aurora_i18n::tr!("common-contacts"), &contacts) {
+        let closed = rlva_windows(ui.ctx());
+        if menu::command(ui, p, "common-contacts").item_keys_if("users", aurora_i18n::tr!("common-contacts"), &contacts, !closed.contacts) {
             *action = BarAction::Contacts;
         }
         for (tab, icon, label) in [
@@ -1415,7 +1418,8 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
             (2, "users-group", aurora_i18n::tr!("common-groups")),
             (4, "ban", aurora_i18n::tr!("ui-bars-block-list")),
         ] {
-            if menu::command(ui, p, format!("entry-{icon}")).item(icon, label) {
+            let refused = closed.people || (tab == super::people::TAB_FRIENDS && closed.contacts);
+            if menu::command(ui, p, format!("entry-{icon}")).item_if(icon, label, !refused) {
                 super::widgets::open_floater(ui.ctx(), "people", &mut panels.people);
                 panels.people_tab = tab;
             }
@@ -1494,17 +1498,19 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
         menu::separator(ui, p);
         // menu_viewer.xml: Search (Ctrl+F)
         let search = crate::keybinds::chord_label("KeyF", true, false, false);
-        if menu::command(ui, p, "search-title").item_keys("search-filled", aurora_i18n::tr!("search-title"), &search) {
+        let closed = rlva_windows(ui.ctx());
+        if menu::command(ui, p, "search-title").item_keys_if("search-filled", aurora_i18n::tr!("search-title"), &search, !closed.search) {
             super::widgets::toggle_floater(ui.ctx(), super::search::WINDOW, &mut panels.search);
         }
         menu::identified(ui, "toolbar-command-area-search", |ui| {
-            flip_window(
+            flip_window_if(
                 ui,
                 p,
                 "zoom-scan-filled",
                 aurora_i18n::tr!("toolbar-command-area-search"),
                 super::area_search::WINDOW,
                 &mut panels.area_search,
+                !closed.area_search,
             )
         });
         // menu_viewer.xml: SL Marketplace, after Search
@@ -3354,6 +3360,13 @@ pub(crate) struct RlvaWindows {
     pub minimap: bool,
     pub world_map: bool,
     pub beacons: bool,
+    pub people: bool,
+    pub contacts: bool,
+    pub search: bool,
+    pub area_search: bool,
+    pub wearable_favorites: bool,
+    /// Not a window: `@showpropertylines` greys their menu entries.
+    pub property_lines: bool,
 }
 
 impl RlvaWindows {
@@ -3363,6 +3376,11 @@ impl RlvaWindows {
             "minimap" => self.minimap,
             "worldmap" => self.world_map,
             "beacons" => self.beacons,
+            "people" | "radar" | "block_list" | "contact_sets" => self.people,
+            "friends" => self.people || self.contacts,
+            "search" => self.search,
+            "areasearch" => self.area_search,
+            "wearable_favorites" => self.wearable_favorites,
             _ => false,
         }
     }

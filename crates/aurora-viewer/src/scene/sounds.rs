@@ -1357,8 +1357,9 @@ impl SoundManager {
         };
         let mut gone: Vec<(Uuid, &'static str)> = Vec::new();
         // Candidates: (distance, kind, key, audio position, within cut-off,
-        // played at the listener, velocity for the Doppler shift).
-        let mut active: Vec<(f32, usize, Uuid, Vec3, bool, bool, Vec3)> = Vec::new();
+        // played at the listener, velocity for the Doppler shift, gain RLVa
+        // leaves it).
+        let mut active: Vec<(f32, usize, Uuid, Vec3, bool, bool, Vec3, f32)> = Vec::new();
         for (id, s) in self.sources.iter_mut() {
             // a one-shot that ended while its object was missing ends here
             // too: only its queued successor (if any) waits below, the
@@ -1441,8 +1442,18 @@ impl SoundManager {
                         continue;
                     }
                     let within_radius = self.radius.get(id).is_none_or(|radius| placed_origin.distance(l.pos) < *radius);
+                    let held = world.rlva_sound_gain(id, &s.owner, placed_origin);
                     let pos = if last.hud { l.pos } else { placed_pos };
-                    active.push((pos.distance(l.pos), 0, *id, pos, within_radius, last.hud, last.velocity));
+                    active.push((
+                        pos.distance(l.pos),
+                        0,
+                        *id,
+                        pos,
+                        within_radius && held > 0.0,
+                        last.hud,
+                        last.velocity,
+                        held,
+                    ));
                     continue;
                 }
                 // Absent: the object was killed (LLViewerObject::markDead
@@ -1522,8 +1533,9 @@ impl SoundManager {
             let within_radius = self.radius.get(id).is_none_or(|radius| origin.distance(l.pos) < *radius);
             let velocity = doppler::source_velocity(&world.objects, idx);
             s.last_place = Some(LastPlace::cache(world, origin, pos, hud, velocity));
+            let held = world.rlva_sound_gain(id, &s.owner, origin);
             let pos = if hud { l.pos } else { pos };
-            active.push((pos.distance(l.pos), 0, *id, pos, within_radius, hud, velocity));
+            active.push((pos.distance(l.pos), 0, *id, pos, within_radius && held > 0.0, hud, velocity, held));
         }
         // collected once for the whole batch (an absent-region crossing
         // drops hundreds): each drop's parked question is a set lookup
@@ -1601,7 +1613,7 @@ impl SoundManager {
             {
                 t.pos = p;
             }
-            if world.can_hear_sound(t.pos) {
+            if world.can_hear_sound(t.pos) && world.rlva_sound_gain(&t.source, &t.owner, t.pos) > 0.0 {
                 return true;
             }
             if let Some(p) = t.playing {
@@ -1611,7 +1623,17 @@ impl SoundManager {
         });
         for (i, t) in self.triggered.iter().enumerate() {
             // (a triggered sound keeps a zero velocity, as LLAudioSource)
-            active.push((t.pos.distance(l.pos), 1, Uuid::from_u128(i as u128), t.pos, true, false, Vec3::ZERO));
+            let held = world.rlva_sound_gain(&t.source, &t.owner, t.pos);
+            active.push((
+                t.pos.distance(l.pos),
+                1,
+                Uuid::from_u128(i as u128),
+                t.pos,
+                true,
+                false,
+                Vec3::ZERO,
+                held,
+            ));
         }
         // the nearest within their cut-off radius play (unplaced voices
         // playing on from their last placement count here like any voice)
@@ -1625,7 +1647,7 @@ impl SoundManager {
         let mut in_mixer = self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len() + self.replaced.len();
         self.audible.clear();
         let glide = self.heard.step(now);
-        for (_, kind, key, pos, within_radius, at_listener, velocity) in active {
+        for (_, kind, key, pos, within_radius, at_listener, velocity, held) in active {
             let (sound, gain, looped, playing, emitter, prev_voice, asked) = if kind == 0 {
                 let Some(s) = self.sources.get(&key) else {
                     continue;
@@ -1657,6 +1679,7 @@ impl SoundManager {
                     t.asked,
                 )
             };
+            let gain = gain * held;
             // a restart waits while its own previous voice's stop is
             // still unqueued (the mixer would admit it alongside the old
             // rendition); other sounds' starts do not wait for it

@@ -7673,6 +7673,15 @@ impl App {
             s.hide_own = false;
             s.lines = true;
         }
+        // Idyll: `@showlookat` hides the look-at targets of others,
+        // `@sendlookat` keeps ours sent whatever the preferences say
+        if self.world.rlva.has("showlookat") {
+            s.show_targets = false;
+        }
+        if self.world.rlva.has("sendlookat") {
+            s.private = false;
+            s.private_local = false;
+        }
         s
     }
 
@@ -8447,7 +8456,7 @@ impl App {
         let flash = hold.unwrap_or(self.thunder.flash);
         // @setenv owns the scene's light (RlvEnvironment, rlvenvironment.cpp):
         // the flash lights nothing while it is held, its sound stays
-        if flash <= 0.001 || self.world.rlva.has("setenv") {
+        if flash <= 0.001 || self.world.rlva.environment_locked() {
             return;
         }
         let lum = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
@@ -8481,7 +8490,7 @@ impl App {
     fn update_weather_now(&mut self) {
         // what the window's switches turn off is not drawn
         let chosen = self.settings.weather.in_effect();
-        rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.has("setenv"));
+        rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.environment_locked());
     }
 
     /// How much of what falls a camera at `eye` sees (`weather::fall_seen`):
@@ -12300,6 +12309,7 @@ impl App {
                 ui::widgets::toggle_floater(&self.egui_ctx, ui::group_titles::WINDOW, &mut self.panels.group_titles);
             }
             ContactsAction::Conference(ids) => self.on_ctx_action(ui::context::CtxAction::Conference(ids)),
+            ContactsAction::SearchGroups if self.world.rlva.has("showsearch") => {}
             ContactsAction::SearchGroups => {
                 ui::widgets::open_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);
                 self.search_ui.open_tab(crate::world::search::Tab::Groups);
@@ -21801,6 +21811,13 @@ impl App {
                     message,
                     item,
                 } => {
+                    if self.world.rlva.has("sendgroupnotice") {
+                        self.world.system_notice(
+                            aurora_i18n::tr!("rlva-blocked-group-notice"),
+                            crate::world::notice_topics::Topic::Warning,
+                        );
+                        continue;
+                    }
                     if let Err(reason) = crate::text_validation::require(crate::text_validation::Policy::Ascii, &subject) {
                         self.world.notifications.push(
                             crate::world::notifications::Kind::Alert,
@@ -22554,7 +22571,7 @@ impl App {
         // the Fly button and menu entry: `toggle_fly`'s own answer on the
         // ground; World › Environment while @setenv holds the environment
         let fly_locked = !self.world.agent.flying && !crate::autopilot::can_takeoff(&self.world);
-        let env_locked = self.world.rlva.has("setenv");
+        let env_locked = self.world.rlva.environment_locked();
         ui.ctx().data_mut(|data| {
             data.insert_temp(ui::bars::fly_locked_id(), fly_locked);
             data.insert_temp(ui::bars::rlva_env_locked_id(), env_locked);
@@ -24737,6 +24754,7 @@ impl App {
                 });
                 let mut contacts_people = Vec::new();
                 let mut snoozes = Vec::new();
+                let show_contacts_tab = self.settings.show_contacts_tab && !self.world.rlva.has("showcontacts");
                 let conversation_actions = ui::chat::show(
                     &ctx,
                     &p,
@@ -24749,7 +24767,7 @@ impl App {
                     &mut self.chat_ui,
                     &mut self.contacts_ui,
                     &mut self.settings.contacts,
-                    self.settings.show_contacts_tab,
+                    show_contacts_tab,
                     friends,
                     &mut open,
                 );
@@ -25085,6 +25103,7 @@ impl App {
                                 self.world.unblock(id, &name, flag);
                             }
                         }
+                        ui::people::PeopleAction::SearchGroups if self.world.rlva.has("showsearch") => {}
                         ui::people::PeopleAction::SearchGroups => {
                             ui::widgets::open_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);
                             self.search_ui.open_tab(crate::world::search::Tab::Groups);
@@ -26011,9 +26030,18 @@ impl App {
                         // the profile takes the drop itself
                         ui::profile::ProfileAction::Share(id) => self.share_with(id, false),
                         ui::profile::ProfileAction::Save { target, data } => {
+                            let edit = NetCommand::UpdateProfile {
+                                target,
+                                data: data.clone(),
+                            };
+                            if self.rlva_profile_edit_refused(&edit) {
+                                continue;
+                            }
                             let cmd = self.world.save_profile(target, data);
                             self.send(cmd);
                         }
+                        ui::profile::ProfileAction::Net(cmd @ (NetCommand::PickUpdate(_) | NetCommand::PickDelete(_)))
+                            if self.rlva_profile_edit_refused(&cmd) => {}
                         ui::profile::ProfileAction::Net(cmd) => {
                             self.world.profile_command(&cmd);
                             self.send(cmd);
@@ -26361,7 +26389,7 @@ impl App {
                 }
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;
-                self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
+                self.env_ui.rlva_locked = self.world.rlva.environment_locked() || self.world.rlva.has("setsphere");
                 let water_before = self.settings.water_effects.clone();
                 let env_actions = self.env_ui.show_selector(
                     &ctx,

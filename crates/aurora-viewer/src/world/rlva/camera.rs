@@ -7,7 +7,8 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam)
+//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam) and by
+//     Five (Amalthea Skydancer) (RLVa:ID, limits of the mouselook view)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -54,6 +55,18 @@ pub struct CameraView {
     /// RlvActions::isCameraPresetLocked: the user's offsets are not theirs
     /// to change for now.
     pub preset_locked: bool,
+    /// Idyll's `@setcam_pitchmin`, `@setcam_pitchmax` and `@setcam_yaw`.
+    pub look: LookLimits,
+}
+
+/// How far mouselook may turn (Idyll, LLAgent::pitch and LLAgent::yaw,
+/// indra/newview/llagent.cpp), radians: above and below the horizon, and to
+/// either side of the way we sat down. None leaves the viewer's own limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LookLimits {
+    pub up: Option<f32>,
+    pub down: Option<f32>,
+    pub yaw: Option<f32>,
 }
 
 /// The single constraint used for both camera placement and zoom input.
@@ -194,6 +207,9 @@ impl Rlva {
                 "setcam_mouselook",
                 "setcam_fovmin",
                 "setcam_fovmax",
+                "setcam_pitchmin",
+                "setcam_pitchmax",
+                "setcam_yaw",
             ]
             .iter()
             .any(|name| self.has(name))
@@ -404,6 +420,11 @@ impl Rlva {
             no_mouselook: !self.can_mouselook(),
             distance: self.active_distance_limit(),
             preset_locked: self.camera_preset_locked(Uuid::nil()),
+            look: LookLimits {
+                up: self.camera_number("setcam_pitchmin", false),
+                down: self.camera_number("setcam_pitchmax", false),
+                yaw: self.camera_number("setcam_yaw", false),
+            },
         }
     }
 

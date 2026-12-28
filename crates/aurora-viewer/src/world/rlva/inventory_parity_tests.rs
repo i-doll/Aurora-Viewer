@@ -163,6 +163,24 @@ fn shared_wear_locks_keep_items_in_place() {
     }
 }
 
+/// Idyll's `@sharedunwear:<path>` (RlvFolderLocks::addFolderLock,
+/// rlvhandler.cpp): the folder escapes the rule of the object that says so,
+/// never another object's.
+#[test]
+fn a_shared_path_escapes_its_own_objects_lock() {
+    let mut l = linked();
+    let (collar, issuer) = (l.collar, l.issuer);
+    let (nil, other) = (Uuid::nil(), Uuid::from_u128(0xC0F6));
+    say(&mut l.world, issuer, "@sharedunwear=n");
+    assert!(!l.world.rlva_can_remove(collar, nil), "locked with the rest of #RLV");
+    say(&mut l.world, issuer, "@sharedunwear:Nowhere=n");
+    assert!(!l.world.rlva_can_remove(collar, nil), "a path that names no folder does nothing");
+    say(&mut l.world, issuer, "@sharedunwear:Collar=n");
+    assert!(l.world.rlva_can_remove(collar, nil), "excepted");
+    say(&mut l.world, other, "@sharedunwear=n");
+    assert!(!l.world.rlva_can_remove(collar, nil), "the other object's lock holds");
+}
+
 /// The Delete of an old-style outfit (`World::rlva_outfit_removable`, which
 /// the Appearance menu and its dispatch read) follows the same
 /// RlvFolderLocks::canRemoveFolder rule: a locked folder stays, one outside

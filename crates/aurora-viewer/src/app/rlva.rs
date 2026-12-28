@@ -14,6 +14,8 @@
 //   newview/rlvenvironment.cpp, newview/rlvenvironment.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Trish (FS:Trish, window restrictions) and Five
+//     (Amalthea Skydancer) (RLVa:ID, profile and environment locks)
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
@@ -62,13 +64,23 @@ impl HiddenMinimap {
 /// drawn, whose buttons and menus open a window in the frame it is drawn.
 /// @edit hides the beacons window and refuses it, without a notice
 /// (RlvBehaviourToggleHandler<RLV_BHVR_EDIT>::onCommandToggle,
-/// rlvhandler.cpp: addGenericFloaterFilter("beacons")).
+/// rlvhandler.cpp: addGenericFloaterFilter("beacons")). Idyll's
+/// @showpeople, @showcontacts, @showsearch, @showareasearch and @showfavwear
+/// do the same to theirs (RlvUIEnabler, rlvui.cpp).
 pub(super) fn keep_windows_closed(rlva: &crate::world::rlva::Rlva, panels: &mut ui::Panels) {
     let closed = closed_windows(rlva);
     panels.inventory &= !closed.inventory;
     panels.minimap &= !closed.minimap;
     panels.world_map &= !closed.world_map;
     panels.beacons &= !closed.beacons;
+    panels.people &= !closed.people;
+    panels.contacts &= !closed.contacts;
+    panels.search &= !closed.search;
+    panels.area_search &= !closed.area_search;
+    panels.wearable_favorites &= !closed.wearable_favorites;
+    if closed.contacts && panels.people_tab == ui::people::TAB_FRIENDS {
+        panels.people_tab = ui::people::TAB_NEARBY;
+    }
 }
 
 /// The windows [`keep_windows_closed`] keeps closed, for the bars to grey
@@ -79,6 +91,12 @@ pub(super) fn closed_windows(rlva: &crate::world::rlva::Rlva) -> ui::bars::RlvaW
         minimap: rlva.has("showminimap"),
         world_map: rlva.has("showworldmap"),
         beacons: rlva.has("edit"),
+        people: rlva.has("showpeople"),
+        contacts: rlva.has("showcontacts"),
+        search: rlva.has("showsearch"),
+        area_search: rlva.has("showareasearch"),
+        wearable_favorites: rlva.has("showfavwear"),
+        property_lines: rlva.has("showpropertylines"),
     }
 }
 
@@ -117,6 +135,11 @@ fn refuses_shortcut(rlva: &crate::world::rlva::Rlva, action: Action) -> bool {
         Action::WorldMap => rlva.has("showworldmap"),
         Action::ShowTransparency => !can_highlight_transparent(rlva),
         Action::Beacons => rlva.has("edit"),
+        Action::People | Action::Groups | Action::ContactSets => rlva.has("showpeople"),
+        Action::Friends => rlva.has("showpeople") || rlva.has("showcontacts"),
+        Action::Contacts => rlva.has("showcontacts"),
+        Action::Search => rlva.has("showsearch"),
+        Action::PropertyLines => rlva.has("showpropertylines"),
         _ => false,
     }
 }
@@ -131,6 +154,20 @@ impl App {
             self.rlva_view_blocked(asset_type);
         }
         refused
+    }
+
+    /// Idyll's `@editprofile`, `@editpfp` and `@editpicks`: an edit of our
+    /// own profile they refuse says so, and our profile is asked again so
+    /// that its windows show what is still published. Checked before the
+    /// edit shows locally.
+    pub(super) fn rlva_profile_edit_refused(&mut self, command: &NetCommand) -> bool {
+        if self.world.rlva_allows_command(command, Uuid::nil()) {
+            return false;
+        }
+        self.world
+            .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        self.world.profiles.refresh(self.world.agent_id);
+        true
     }
 
     /// RlvUtil::notifyBlockedViewXXX, also for the notecards and scripts of a
@@ -388,6 +425,8 @@ impl App {
         self.rlva_minimap
             .apply(self.world.rlva.has("showminimap"), &mut self.panels.minimap);
         keep_windows_closed(&self.world.rlva, &mut self.panels);
+        self.world.social.hide_online(self.world.rlva.has("showcontacts"));
+        self.display_name_ui.open &= !self.world.rlva.has("editdisplayname");
         if self.world.rlva.has("showinv") {
             self.inventory_ui.close_showinv_windows();
         }
@@ -1155,7 +1194,7 @@ impl App {
     /// and water editors, the day cycle editor and My Environments. Aurora
     /// Weather lights the scene the same way, and goes with them.
     pub(super) fn rlva_environment_windows_locked(&self) -> bool {
-        self.world.rlva.has("setenv")
+        self.world.rlva.environment_locked()
     }
 
     fn rlva_environment_windows(&mut self) {
@@ -1207,6 +1246,7 @@ impl App {
         };
         if !self.world.rlva.enabled()
             || self.world.rlva.has_except("setenv", actor)
+            || self.world.rlva.has_except("lockenv", actor)
             || !self.world.rlva.controllers.accepts(actor, command.param)
         {
             return;
@@ -1609,6 +1649,52 @@ mod tests {
                 assert!(!refuses_shortcut(&free, action));
             }
         }
+    }
+
+    /// Idyll's own windows: each command closes and greys its own.
+    #[test]
+    fn rlva_idyll_window_commands_close_and_grey_their_window() {
+        for (command, name, action) in [
+            ("@showpeople=n", "people", Some(Action::People)),
+            ("@showcontacts=n", "friends", Some(Action::Contacts)),
+            ("@showsearch=n", "search", Some(Action::Search)),
+            ("@showareasearch=n", "areasearch", None),
+            ("@showfavwear=n", "wearable_favorites", None),
+        ] {
+            let rlva = restricted(command);
+            let mut panels = ui::Panels::from_settings(&crate::settings::Settings::default());
+            (panels.people, panels.contacts, panels.search) = (true, true, true);
+            (panels.area_search, panels.wearable_favorites) = (true, true);
+            panels.people_tab = ui::people::TAB_FRIENDS;
+            keep_windows_closed(&rlva, &mut panels);
+            assert_eq!(
+                [
+                    panels.people,
+                    panels.contacts,
+                    panels.search,
+                    panels.area_search,
+                    panels.wearable_favorites
+                ],
+                [
+                    command != "@showpeople=n",
+                    command != "@showcontacts=n",
+                    command != "@showsearch=n",
+                    command != "@showareasearch=n",
+                    command != "@showfavwear=n"
+                ],
+                "{command}"
+            );
+            assert_eq!(
+                panels.people_tab == ui::people::TAB_FRIENDS,
+                command != "@showcontacts=n",
+                "{command}"
+            );
+            assert!(closed_windows(&rlva).refuses(name), "{command}");
+            if let Some(action) = action {
+                assert!(refuses_shortcut(&rlva, action), "{command}");
+            }
+        }
+        assert!(refuses_shortcut(&restricted("@showpropertylines=n"), Action::PropertyLines));
     }
 
     /// RlvActions::canHighlightTransparent and the @viewtransparent toggle.

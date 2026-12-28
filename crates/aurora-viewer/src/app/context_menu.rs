@@ -440,6 +440,7 @@ impl App {
             edit_linked: self.settings.build.edit_linked,
             rlva_enabled: w.rlva.enabled(),
             property_lines: self.settings.world_overlays.property_lines,
+            property_lines_held: w.rlva.has("showpropertylines"),
             voice: self.settings.audio.voice_enabled,
             particle_sources: self.particle_menu_sources(),
             particle_only: self.object_menu.particle_only,

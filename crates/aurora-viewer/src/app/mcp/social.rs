@@ -195,11 +195,13 @@ pub(super) fn gate(app: &App, name: &str, a: &Value) -> Result<(), Error> {
                 guard(!w.rlva_allows_im("recvim", peer), "recvim")?;
             }
         }
+        "people.getFriends" => guard(r.has("showcontacts"), "showcontacts")?,
         "group.activate" => guard(!w.rlva_can_change_group(), "setgroup")?,
         "group.sendIM" | "group.sendNotice" => {
             let group = id(a, "group_id")?;
             guard(!w.rlva_can_start_im(group), "startim")?;
             guard(!w.rlva_can_send_session(group), "sendim")?;
+            guard(name == "group.sendNotice" && r.has("sendgroupnotice"), "sendgroupnotice")?;
         }
         "notifications.respond" => notices::gate(app, a)?,
         _ => {}

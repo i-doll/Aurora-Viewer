@@ -272,7 +272,7 @@ impl Rlva {
         if blocked(c.param) {
             return Some("blocked object");
         }
-        if c.behaviour == "setenv" && matches!(c.param, Param::Add | Param::Remove) && !self.preferences.allow_environment_locks {
+        if self.disabled(c) {
             return Some("disabled command");
         }
         let available = self.preferences.command_available(&c.behaviour);

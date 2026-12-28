@@ -974,6 +974,102 @@ fn command(r: &mut Rlva, source: Uuid, text: &str) {
 }
 
 #[test]
+fn rlva_profile_commands_wait_for_the_users_consent() {
+    use aurora_llsd::llsd_map;
+    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.agent_id = TARGET;
+    world.rlva.configure(true);
+    let nil = Uuid::nil();
+    let about = |target| NetCommand::UpdateProfile {
+        target,
+        data: llsd_map! { "sl_about_text" => "Hello" },
+    };
+    let picture = NetCommand::UpdateProfile {
+        target: TARGET,
+        data: llsd_map! { "sl_image_id" => B },
+    };
+    let name = NetCommand::SetDisplayName {
+        old: "Old".into(),
+        new: "New".into(),
+    };
+    let rules = "@editprofile=n,editpicks=n,editdisplayname=n,editpfp=n";
+    command(&mut world.rlva, A, rules);
+    assert!(world.rlva.restrictions().is_empty(), "off by default");
+    world.rlva.preferences.profile_commands = true;
+    command(&mut world.rlva, A, rules);
+    for refused in [&about(TARGET), &picture, &name, &NetCommand::PickDelete(B)] {
+        assert!(!world.rlva_allows_command(refused, nil), "{refused:?}");
+    }
+    assert!(world.rlva_allows_command(&about(B), nil), "notes on someone else stay ours");
+    // turned off again, what is held can still be lifted
+    world.rlva.preferences.profile_commands = false;
+    command(&mut world.rlva, A, "@editprofile=y,editpicks=y,editdisplayname=y,editpfp=y");
+    for allowed in [&about(TARGET), &picture, &name, &NetCommand::PickDelete(B)] {
+        assert!(world.rlva_allows_command(allowed, nil), "{allowed:?}");
+    }
+}
+
+#[test]
+fn rlva_group_notices_and_sound_aliases_follow_idyll() {
+    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    let notice = NetCommand::SendImDialog {
+        to: TARGET,
+        dialog: crate::world::notifications::im::GROUP_NOTICE,
+        id: Uuid::nil(),
+        message: "Subject|Text".into(),
+        bucket: Vec::new(),
+    };
+    assert!(world.rlva_allows_command(&notice, Uuid::nil()));
+    command(&mut world.rlva, A, "@sendgroupnotice=n");
+    assert!(!world.rlva_allows_command(&notice, Uuid::nil()));
+    command(&mut world.rlva, A, "@worldsound=n");
+    assert!(world.rlva.has("worldsounds"));
+    command(&mut world.rlva, A, &format!("@worldsounds:{B}=add"));
+    assert!(world.rlva.allows("worldsounds", &B.to_string()));
+}
+
+#[test]
+fn rlva_blocked_im_text_is_the_objects_until_it_goes() {
+    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    world.rlva.preferences.profile_commands = true;
+    let usual = world.rlva_blocked_im_text().to_owned();
+    world.on_chat(chat("@sendim=n,blockedimmsg:Mmph!=force"));
+    world.rlva_pending();
+    assert_eq!(world.rlva_outgoing_im_text(TARGET, false, "secret"), "mmph!");
+    world.on_chat(chat("@blockedimmsg=force"));
+    world.rlva_pending();
+    assert_eq!(world.rlva_blocked_im_text(), usual);
+    world.on_chat(chat("@blockedimmsg:Mmph!=force"));
+    world.rlva_pending();
+    world.on_chat(chat("@clear"));
+    assert_eq!(world.rlva_blocked_im_text(), usual);
+}
+
+#[test]
+fn rlva_lockenv_gives_the_shared_environment_back_and_holds_it() {
+    use crate::world::{World, eep::SkyFrame, eep_env::SourceRights};
+    let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    world.eep.apply_local_sky(SkyFrame::default(), SourceRights::Flags(0));
+    assert!(world.eep.has_local());
+    world.on_chat(chat("@lockenv=n"));
+    world.rlva_sync_environment_lock();
+    assert!(!world.eep.has_local() && world.eep.rlva_locked);
+    assert!(world.rlva.environment_locked());
+    world.on_chat(ChatMessage {
+        source_id: B,
+        ..chat("@setenv_ambient:0.2/0.4/0.6=force")
+    });
+    world.rlva_pending();
+    assert!(world.rlva.environment.is_none(), "another object's sky");
+    world.on_chat(chat("@lockenv=y"));
+    world.rlva_sync_environment_lock();
+    assert!(!world.eep.rlva_locked);
+}
+
+#[test]
 fn rlva_no_op_updates_keep_the_shared_receipt_revision() {
     let mut r = enabled();
     command(&mut r, A, "@fly=n");

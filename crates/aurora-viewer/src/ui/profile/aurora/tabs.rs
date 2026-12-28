@@ -329,7 +329,7 @@ fn pick_view(env: &mut Env, w: &mut Window, id: Uuid) -> Option<PickView> {
 
 /// Start a new pick at our position (LLPanelProfilePicks::onClickNewBtn).
 fn start_new_pick(w: &mut Window, world: &World) {
-    if world.rlva.has("showloc") || w.pick_save_waits() {
+    if world.rlva.has("showloc") || world.rlva.has("editpicks") || w.pick_save_waits() {
         return;
     }
     w.editing = true;
@@ -349,7 +349,7 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
         return;
     };
     let limit = picks_limit(world);
-    let editing = own && w.editing;
+    let editing = own && w.editing && !world.rlva.has("editpicks");
     if !editing && w.pick_edit.as_ref().is_some_and(|(e, base)| e == base) {
         w.pick_edit = None;
     }
@@ -1694,14 +1694,14 @@ pub(in super::super) fn first_life(ui: &mut egui::Ui, env: &mut Env, w: &mut Win
                 );
             }
         }
-        if editing {
+        if editing && !env.world.rlva.has("editpfp") {
             photo_menu(ui, env, rect, image);
         } else if !image.is_nil() && response.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
             w.open_photo(PictureSlot::FirstLife, image);
         }
     };
     let text = |ui: &mut egui::Ui, env: &mut Env, w: &mut Window| {
-        if editing {
+        if editing && !env.world.rlva.has("editprofile") {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.horizontal(|ui| {

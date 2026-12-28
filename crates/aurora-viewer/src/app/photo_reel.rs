@@ -649,6 +649,10 @@ impl App {
             .and_then(|item| self.world.inventory.items.get(&item))
             .map(|item| item.asset_id)
             .filter(|asset| !asset.is_nil());
+        if self.world.rlva.has("editpfp") {
+            self.photo_reel_say(aurora_i18n::tr!("rlva-blocked").to_owned(), true);
+            return;
+        }
         let Some(asset) = asset else {
             log::warn!("photo reel: photo {id} has no uploaded texture to apply");
             self.photo_reel_say(aurora_i18n::tr!("photo-reel-apply-failed").to_owned(), true);

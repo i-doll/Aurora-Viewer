@@ -371,6 +371,8 @@ pub struct Facts {
     pub edit_linked: bool,
     /// ShowPropertyLines, shared with the World menu and terrain editor.
     pub property_lines: bool,
+    /// `@showpropertylines` hides them.
+    pub property_lines_held: bool,
     /// The clicked emitter and distinct emitters whose particles crossed the click.
     pub particle_sources: Vec<ParticleMenuSource>,
     /// A particle over the sky: show only the Particles submenu.

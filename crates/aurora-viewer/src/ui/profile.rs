@@ -1723,6 +1723,7 @@ fn second_life_tab(
             });
         });
         if own
+            && !world.rlva.has("editdisplayname")
             && icon(ui, p, "pencil-filled", 20.0, p.muted)
                 .on_hover_text(aurora_i18n::tr!("common-set-display-name"))
                 .clicked()
@@ -1811,7 +1812,10 @@ fn second_life_tab(
         .unwrap_or(0.0);
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(Vec2::new(52.0, 162.0), egui::Layout::top_down(egui::Align::Max), |ui| {
-            if own && let Some(pr) = profile {
+            if own
+                && !world.rlva.has("editpfp")
+                && let Some(pr) = profile
+            {
                 // menu_fs_profile_image_actions.xml
                 widgets::icon_menu(ui, p, "settings-filled", aurora_i18n::tr!("ui-profile-profile-picture"), |ui| {
                     let soon = aurora_i18n::tr!("ui-profile-coming-soon");
@@ -1850,6 +1854,7 @@ fn second_life_tab(
             aurora_i18n::tr!("ui-profile-profile-picture"),
         );
         if own
+            && !world.rlva.has("editpfp")
             && let Some(pr) = profile
             && r.clone()
                 .on_hover_text(aurora_i18n::tr!("ui-profile-click-change-picture"))
@@ -1939,7 +1944,7 @@ fn second_life_tab(
                 world,
                 want_names,
                 &mut w.about,
-                own && !w.about_preview,
+                own && !w.about_preview && !world.rlva.has("editprofile"),
                 Vec2::new(field_w, info_h),
                 65_000,
                 egui::Id::unique(("sl_about", id)),
@@ -1985,7 +1990,7 @@ fn second_life_tab(
         });
         ui.add_space(4.0);
         if own {
-            own_bottom(ui, p, w, profile, now, actions);
+            own_bottom(ui, p, w, profile, now, world.rlva.has("editprofile"), actions);
         } else {
             action_buttons(ui, p, world, w, friend.is_some(), actions);
         }
@@ -2026,7 +2031,15 @@ fn groups_list(ui: &mut egui::Ui, p: &Palette, world: &World, profile: Option<&A
 
 /// Own profile bottom: "Show in search", "Show full birth
 /// date", Save / Cancel of "Info".
-fn own_bottom(ui: &mut egui::Ui, p: &Palette, w: &mut Window, profile: Option<&AvatarProfile>, now: f64, actions: &mut Vec<ProfileAction>) {
+fn own_bottom(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    w: &mut Window,
+    profile: Option<&AvatarProfile>,
+    now: f64,
+    about_locked: bool,
+    actions: &mut Vec<ProfileAction>,
+) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         if let Some(pr) = profile {
@@ -2052,7 +2065,7 @@ fn own_bottom(ui: &mut egui::Ui, p: &Palette, w: &mut Window, profile: Option<&A
         }
     });
     ui.horizontal(|ui| {
-        if save_buttons(ui, p, &mut w.about) {
+        if !about_locked && save_buttons(ui, p, &mut w.about) {
             actions.push(ProfileAction::Save {
                 target: w.id,
                 data: llsd_map! { "sl_about_text" => w.about.text.clone() },
@@ -2456,7 +2469,8 @@ fn picks_tab(
         // wrapped: the delete question carries the pick's name
         ui.horizontal_wrapped(|ui| {
             let creating = w.pick_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil());
-            let can_add = pr.picks.len() < picks_limit(world) && !creating && !w.pick_save_waits() && !world.rlva.has("showloc");
+            let can_add =
+                pr.picks.len() < picks_limit(world) && !creating && !w.pick_save_waits() && !world.rlva.has("showloc") && !picks_locked;
             let demo_click = can_add && std::mem::take(&mut w.demo_new_pick);
             if ui
                 .add_enabled(can_add, egui::Button::new(aurora_i18n::tr!("ui-profile-new")))
@@ -2467,7 +2481,10 @@ fn picks_tab(
                 w.pick_sel = Some(Uuid::nil());
             }
             if ui
-                .add_enabled(w.pick_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
+                .add_enabled(
+                    w.pick_sel.is_some() && !picks_locked,
+                    egui::Button::new(aurora_i18n::tr!("common-delete-2")),
+                )
                 .clicked()
             {
                 w.confirm_delete = w.pick_sel;
@@ -3013,8 +3030,9 @@ fn first_life_tab(
             "user-filled",
             aurora_i18n::tr!("ui-profile-rl-picture"),
         );
+        let photo_locked = c.world.rlva.has("editpfp");
         if c.own {
-            if r.on_hover_text(aurora_i18n::tr!("ui-profile-click-change-image")).clicked() {
+            if !photo_locked && r.on_hover_text(aurora_i18n::tr!("ui-profile-click-change-image")).clicked() {
                 *pick_picture = Some((PictureSlot::FirstLife, pr.fl_image));
             }
         } else if !pr.fl_image.is_nil() && r.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
@@ -3028,14 +3046,17 @@ fn first_life_tab(
                 ui.add_enabled(false, egui::Button::new(aurora_i18n::tr!("ui-profile-load-image")).min_size(size))
                     .on_disabled_hover_text(aurora_i18n::tr!("ui-profile-coming-soon"));
                 if ui
-                    .add(egui::Button::new(aurora_i18n::tr!("ui-profile-change-image")).min_size(size))
+                    .add_enabled(
+                        !photo_locked,
+                        egui::Button::new(aurora_i18n::tr!("ui-profile-change-image")).min_size(size),
+                    )
                     .clicked()
                 {
                     *pick_picture = Some((PictureSlot::FirstLife, pr.fl_image));
                 }
                 if ui
                     .add_enabled(
-                        !pr.fl_image.is_nil(),
+                        !pr.fl_image.is_nil() && !photo_locked,
                         egui::Button::new(aurora_i18n::tr!("ui-profile-remove-image")).min_size(size),
                     )
                     .clicked()
@@ -3062,12 +3083,12 @@ fn first_life_tab(
         c.world,
         want_names,
         &mut w.fl_about,
-        c.own && !w.fl_preview,
+        c.own && !w.fl_preview && !c.world.rlva.has("editprofile"),
         Vec2::new(width, h),
         65_000,
         egui::Id::unique(("fl_about", w.id)),
     );
-    if c.own {
+    if c.own && !c.world.rlva.has("editprofile") {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if save_buttons(ui, p, &mut w.fl_about) {

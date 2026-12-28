@@ -74,6 +74,9 @@ impl App {
     /// pane of Conversations, or its torn-off window. A command, not a
     /// switch: shown already, it stays and comes to the front.
     pub(super) fn reveal_contacts(&mut self) {
+        if self.world.rlva.has("showcontacts") {
+            return;
+        }
         match crate::ui::contacts::placement(self.settings.contacts.torn_off) {
             crate::ui::contacts::Placement::TornOff => {
                 crate::ui::widgets::drop_close(&self.egui_ctx, "contacts");
@@ -95,6 +98,9 @@ impl App {
     /// Contacts goes back into Conversations (LLMultiFloater::addFloater),
     /// the Conversations window left as it is.
     pub(super) fn dock_contacts(&mut self) {
+        if self.world.rlva.has("showcontacts") {
+            return;
+        }
         // LLMultiFloater::addFloater(this, true): docked into Conversations,
         // selected
         crate::ui::contacts::dock_back(&self.egui_ctx, &mut self.settings.contacts);

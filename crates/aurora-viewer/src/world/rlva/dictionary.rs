@@ -3,6 +3,8 @@
 //   newview/rlvdefines.h, newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID) and Trish
+//     (FS:Trish): Idyll's own commands
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
@@ -249,6 +251,7 @@ const ENTRIES: &[Row] = &[
     world("editworld", ADD),
     world("viewtransparent", ADD | EXPERIMENTAL),
     world("viewwireframe", ADD | EXPERIMENTAL),
+    world("showpropertylines", ADD),
     world("emote", ADD),
     world("fartouch", ADD),
     world("fly", ADD),
@@ -276,6 +279,7 @@ const ENTRIES: &[Row] = &[
     world("sendgesture", ADD | EXPERIMENTAL),
     world("setdebug", ADD),
     world("setenv", ADD),
+    world("lockenv", ADD),
     world("setgroup", ADD),
     world("share", ADD | STRICT),
     world("sharedunwear", ADD),
@@ -290,6 +294,18 @@ const ENTRIES: &[Row] = &[
     world("shownames", ADD | STRICT),
     world("shownametags", ADD | STRICT),
     world("shownearby", ADD | EXPERIMENTAL),
+    world("showareasearch", ADD),
+    world("showlookat", ADD),
+    world("sendlookat", ADD),
+    world("showfavwear", ADD),
+    world("showcontacts", ADD),
+    world("showsearch", ADD),
+    world("worldsounds", ADD | STRICT),
+    world("worldsound", ADD | STRICT),
+    world("soundothers", ADD | STRICT),
+    world("soundself", ADD | STRICT),
+    world("sendgroupnotice", ADD),
+    world("showpeople", ADD),
     world("showself", ADD | EXPERIMENTAL),
     world("showselfhead", ADD | EXPERIMENTAL),
     world("showworldmap", ADD),
@@ -315,6 +331,10 @@ const ENTRIES: &[Row] = &[
     world("tprequest", ADD | STRICT),
     world("unsharedunwear", ADD),
     world("unsharedwear", ADD),
+    world("editprofile", ADD),
+    world("editpicks", ADD),
+    world("editdisplayname", ADD),
+    world("editpfp", ADD),
     world("unsit", ADD),
     world("viewnote", ADD),
     world("viewscript", ADD),
@@ -330,6 +350,9 @@ const ENTRIES: &[Row] = &[
     world("setcam_focusoffset", ADD),
     world("setcam_fovmin", ADD),
     world("setcam_fovmax", ADD),
+    world("setcam_pitchmin", ADD),
+    world("setcam_pitchmax", ADD),
+    world("setcam_yaw", ADD),
     world("setcam_mouselook", ADD),
     world("setcam_textures", ADD),
     world("setcam_unlock", ADD),
@@ -393,10 +416,12 @@ const ENTRIES: &[Row] = &[
     viewer("setcam_fov", FORCE | EXPERIMENTAL),
     viewer("setcam_mode", FORCE | EXPERIMENTAL),
     world("setgroup", FORCE),
+    world("setprofileimage", FORCE),
     world("sit", FORCE),
     world("sitground", FORCE),
     world("tpto", FORCE),
     world("unsit", FORCE),
+    world("blockedimmsg", FORCE),
     world("findfolder", REPLY),
     world("findfolders", REPLY),
     world("getaddattachnames", REPLY | EXPERIMENTAL),
@@ -492,8 +517,8 @@ fn rlva_catalogue_drives_all_forms_and_feature_gates() {
             assert_eq!(indexed.route, row.route);
         }
     }
-    assert_eq!(ENTRIES.iter().filter(|row| row.visible()).count(), 191);
-    assert_eq!(ENTRIES.iter().filter(|row| row.flags & STRICT != 0).count(), 19);
+    assert_eq!(ENTRIES.iter().filter(|row| row.visible()).count(), 214);
+    assert_eq!(ENTRIES.iter().filter(|row| row.flags & STRICT != 0).count(), 23);
     assert_eq!(ENTRIES.iter().filter(|row| row.flags & EXPERIMENTAL != 0).count(), 29);
     assert!(queued("setrot", true));
     assert!(queued("getdebug_unknown", false));

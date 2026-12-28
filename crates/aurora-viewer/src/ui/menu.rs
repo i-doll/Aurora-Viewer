@@ -1683,12 +1683,16 @@ pub fn item_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: bool)
 /// Entry with the keys of its shortcut at the right end; true when clicked
 /// (the menu closes).
 pub fn item_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, keys: &str) -> bool {
+    item_keys_if(ui, p, icon, label, keys, true)
+}
+
+pub fn item_keys_if(ui: &mut Ui, p: &Palette, icon: &str, label: &str, keys: &str, enabled: bool) -> bool {
     let p = &p.window();
-    let clicked = row(ui, p, icon, label, true, End::Keys(keys), false).clicked();
+    let clicked = row(ui, p, icon, label, enabled, End::Keys(keys), false).clicked();
     if clicked && !super::toolbar::commands::scanning() {
         ui.close();
     }
-    clicked
+    clicked && enabled
 }
 
 /// Entry with a tooltip (an empty `tip` shows none), greyed out when

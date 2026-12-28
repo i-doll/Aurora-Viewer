@@ -216,6 +216,8 @@ pub struct Social {
     typing: HashMap<Uuid, std::time::Instant>,
     /// Grants of rights to friends waiting for the server's answer.
     pub rights_sync: super::friend_rights::RightsSync,
+    /// Who is really online while `@showcontacts` shows everyone offline.
+    hidden_online: Option<std::collections::HashSet<Uuid>>,
 }
 
 /// How long a resident's "is typing" lasts without a new start
@@ -258,7 +260,32 @@ impl Social {
     /// offline (LLAvatarActions::canRequestTeleport,
     /// indra/newview/llavataractions.cpp).
     pub fn can_request_teleport(&self, id: &Uuid) -> bool {
-        self.friends.get(id).is_none_or(|f| f.online)
+        self.friends.get(id).is_none_or(|f| self.really_online(f))
+    }
+
+    /// Idyll's `@showcontacts`: every friend shows as offline and none is
+    /// announced, until it is lifted.
+    pub fn hide_online(&mut self, hide: bool) {
+        if hide {
+            let hidden = self.hidden_online.get_or_insert_default();
+            if self.friends.iter().any(|f| f.online) {
+                for f in self.friends.iter_mut().filter(|f| f.online) {
+                    f.online = false;
+                    hidden.insert(f.id);
+                }
+            }
+            self.online_notices.clear();
+        } else if let Some(hidden) = self.hidden_online.take() {
+            for f in self.friends.iter_mut() {
+                f.online = hidden.contains(&f.id);
+            }
+        }
+    }
+
+    /// Whether the friend is online, even while `@showcontacts` hides it:
+    /// for what decides, not for what shows.
+    pub fn really_online(&self, f: &Friend) -> bool {
+        self.hidden_online.as_ref().map_or(f.online, |hidden| hidden.contains(&f.id))
     }
 
     /// Complete name ("Jane Doe (janedoe)"), else the legacy name, of
@@ -293,6 +320,16 @@ impl Social {
 
     /// Friends going on / off line; their notices wait for the names.
     pub fn set_online(&mut self, ids: &[Uuid], online: bool) {
+        if let Some(hidden) = &mut self.hidden_online {
+            for id in ids {
+                if online {
+                    hidden.insert(*id);
+                } else {
+                    hidden.remove(id);
+                }
+            }
+            return;
+        }
         let now = std::time::Instant::now();
         for f in self.friends.iter_mut() {
             if ids.contains(&f.id) && f.online != online {
@@ -433,6 +470,26 @@ pub fn online_chat_line(id: Uuid, online: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_online_states_are_kept_up_to_date_and_come_back() {
+        let id = Uuid::from_u128;
+        let mut social = Social::default();
+        for n in 1..=2 {
+            social.form_friendship(id(n));
+        }
+        social.set_online(&[id(1)], true);
+        social.hide_online(true);
+        assert!(social.friends.iter().all(|f| !f.online));
+        assert!(social.can_request_teleport(&id(1)) && !social.can_request_teleport(&id(2)));
+        social.set_online(&[id(1)], false);
+        social.set_online(&[id(2)], true);
+        assert!(social.friends.iter().all(|f| !f.online));
+        assert!(social.online_notices.is_empty());
+        social.hide_online(false);
+        let online: Vec<_> = social.friends.iter().filter(|f| f.online).map(|f| f.id).collect();
+        assert_eq!(online, [id(2)]);
+    }
 
     #[test]
     fn the_nearby_chat_line_of_a_friend_online_links_their_name() {

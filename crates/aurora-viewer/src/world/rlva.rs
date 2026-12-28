@@ -11,6 +11,8 @@
 //   newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID) and Trish
+//     (FS:Trish): Idyll's own commands
 //   newview/rlveffects.cpp
 //     Copyright (c) 2021, Kitty Barnett
 //     originally LGPL 2.1
@@ -79,6 +81,7 @@ mod relative;
 mod rename;
 mod session;
 mod sitting;
+mod sounds;
 pub mod startup;
 pub mod switch;
 mod teleport;
@@ -220,7 +223,9 @@ impl Rule {
     fn general(&self) -> bool {
         self.option.is_empty()
             || (matches!(self.behaviour.as_str(), "sendim" | "recvim" | "startim") && im_range(&self.option).is_some())
-            || (self.behaviour == "shownametags" && numeric::uuid_set(&self.option).is_none() && numeric::stof(&self.option).is_some())
+            || (matches!(canonical(&self.behaviour), "shownametags" | "worldsounds" | "soundothers")
+                && numeric::uuid_set(&self.option).is_none()
+                && numeric::stof(&self.option).is_some())
             || matches!(
                 canonical(&self.behaviour),
                 "setcam_avdist"
@@ -234,6 +239,9 @@ impl Rule {
                     | "setcam_focusoffset"
                     | "setcam_fovmin"
                     | "setcam_fovmax"
+                    | "setcam_pitchmin"
+                    | "setcam_pitchmax"
+                    | "setcam_yaw"
                     | "fartouch"
                     | "sittp"
                     | "tplocal"
@@ -297,6 +305,7 @@ fn canonical(name: &str) -> &str {
         "camzoommax" => "setcam_fovmax",
         "camunlock" => "setcam_unlock",
         "touchfar" => "fartouch",
+        "worldsound" => "worldsounds",
         _ => name,
     }
 }
@@ -313,6 +322,15 @@ fn folder_lock(name: &str) -> bool {
             | "detachallthis"
             | "detachthis_except"
             | "detachallthis_except"
+    )
+}
+
+/// The profile commands, which the user opts in to (Idyll's
+/// FSRLVaProfileCommands, `Preferences::profile_commands`).
+fn profile_command(name: &str) -> bool {
+    matches!(
+        name,
+        "editprofile" | "editpicks" | "editdisplayname" | "editpfp" | "setprofileimage" | "blockedimmsg"
     )
 }
 
@@ -358,7 +376,10 @@ fn valid_option(c: &Command) -> bool {
         | "setcam_avdistmin"
         | "setcam_avdistmax"
         | "setcam_origindistmin"
-        | "setcam_origindistmax" => stof(option).is_some(),
+        | "setcam_origindistmax"
+        | "setcam_pitchmin"
+        | "setcam_pitchmax"
+        | "setcam_yaw" => stof(option).is_some(),
         "setcam_eyeoffset" => scan_floats::<3>(option).is_some(),
         // The modifier's default is an LLVector3d (addModifier
         // RLV_MODIFIER_SETCAM_FOCUSOFFSET, rlvhelper.cpp), a type
@@ -374,13 +395,16 @@ fn valid_option(c: &Command) -> bool {
         // the null key: the restriction is stored, @getstatus lists it, and
         // it names no object.
         "touchthis" | "editobj" | "touchworld" | "touchattach" | "touchattachother" | "touchhud" | "edit" => uuid_set(option).is_some(),
+        // Idyll: a path is an exception for that shared folder and what is
+        // under it; one that names no folder is kept and does nothing.
+        "sharedwear" | "sharedunwear" => !option.split('/').any(|v| matches!(v, "." | "..")),
         "addattach" | "remattach" | "detach" => option.is_empty() || inventory::point(option).is_some(),
         "addoutfit" | "remoutfit" => option.is_empty() || inventory::layer(option).is_some(),
         "recvim" | "sendim" | "startim" => uuid_set(option).is_some() || im_range(option).is_some(),
         // RlvBehaviourHandler<RLV_BHVR_SHOWNAMETAGS>: a key, else a float
         // modifier.
-        "shownametags" => uuid_set(option).is_some() || stof(option).is_some(),
-        "recvchat" | "recvemote" | "share" | "shownames" | "accepttp" | "accepttprequest" | "tplure" | "tprequest" => {
+        "shownametags" | "worldsounds" | "soundothers" => uuid_set(option).is_some() || stof(option).is_some(),
+        "recvchat" | "recvemote" | "share" | "shownames" | "soundself" | "accepttp" | "accepttprequest" | "tplure" | "tprequest" => {
             uuid_set(option).is_some()
         }
         "showhovertext" => uuid_set(option).is_some(),
@@ -477,6 +501,12 @@ pub struct Rlva {
     /// `environment` (DayInstance::NO_ANIMATE_SKY: a sky set over a day
     /// keeps the day in the instance, for the next `daytime`).
     pub environment_day_sky_fixed: bool,
+    /// `@setenv=n` and `@lockenv=n` as last seen
+    /// (`rlva_sync_environment_lock`).
+    environment_held: (bool, bool),
+    /// `@blockedimmsg:<text>=force`: what replaces an IM `@sendim` blocks, by
+    /// the object that set it.
+    blocked_im: BTreeMap<Uuid, String>,
     /// The user's field of view when the first `@setcam_fovmin` /
     /// `@setcam_fovmax` came, given back when the last goes
     /// (RlvBehaviourSetCamFovHandler's `s_nLastCameraAngle`).
@@ -698,6 +728,8 @@ impl Rlva {
         self.diagnostics = Default::default();
         self.recovery.clear();
         self.clear_environment();
+        self.environment_held = Default::default();
+        self.blocked_im.clear();
         self.pseudo_sex = None;
         self.resolution_divisor = None;
         self.appearance_busy = false;
@@ -724,6 +756,7 @@ impl Rlva {
         }
         self.environment_request.cancel(source);
         self.lookups.remove(&source);
+        self.blocked_im.remove(&source);
         if self.live.rules.contains_key(&source) {
             RuleStore::remove(&mut self.live, source, |_| true);
         }
@@ -759,6 +792,7 @@ impl Rlva {
             self.relative.forget(source);
             self.environment_request.cancel(source);
             self.lookups.remove(&source);
+            self.blocked_im.remove(&source);
         }
     }
 
@@ -793,6 +827,7 @@ impl Rlva {
             .chain(self.environment_request.current())
             .chain(self.relative.issuers())
             .chain(self.startup.issuers())
+            .chain(self.blocked_im.keys().copied())
             .filter(|id| !id.is_nil())
             .collect()
     }
@@ -965,8 +1000,26 @@ impl Rlva {
     /// RLV_RET_FAILED_BLOCKED / RLV_RET_FAILED_DISABLED before it runs the
     /// command or tells the @notify listeners.
     fn refused(&self, source: Uuid, c: &Command) -> bool {
-        !self.controllers.accepts(source, c.param)
-            || (c.behaviour == "setenv" && matches!(c.param, Param::Add | Param::Remove) && !self.preferences.allow_environment_locks)
+        !self.controllers.accepts(source, c.param) || self.disabled(c)
+    }
+
+    /// A command a setting turns off. Lifting a profile restriction always
+    /// works, so that turning the setting off leaves none stuck.
+    fn disabled(&self, c: &Command) -> bool {
+        (matches!(c.behaviour.as_str(), "setenv" | "lockenv")
+            && matches!(c.param, Param::Add | Param::Remove)
+            && !self.preferences.allow_environment_locks)
+            || (profile_command(&c.behaviour) && matches!(c.param, Param::Add | Param::Force) && !self.preferences.profile_commands)
+    }
+
+    /// What `@blockedimmsg` puts in place of a blocked IM. Several objects
+    /// can set one: an object that holds a restriction comes first.
+    fn blocked_im_text(&self) -> Option<&str> {
+        self.blocked_im
+            .iter()
+            .find(|(id, _)| self.live.rules.contains_key(id))
+            .or_else(|| self.blocked_im.iter().next())
+            .map(|(_, text)| text.as_str())
     }
 
     /// What the @notify listeners are told about a restriction command, as
@@ -1089,18 +1142,22 @@ impl Rlva {
                 }
                 if !self.live.rules.contains_key(&source) {
                     self.lookups.remove(&source);
+                    if outcome == Outcome::Processed {
+                        self.blocked_im.remove(&source);
+                    }
                 }
             }
             Param::Clear => {
                 RuleStore::remove(&mut self.live, source, |rule| rule_text(rule).contains(&c.option));
                 if !self.live.rules.contains_key(&source) {
                     self.lookups.remove(&source);
+                    self.blocked_im.remove(&source);
                 }
             }
             Param::Force if !c.strict && dictionary::queued(&c.behaviour, true) && self.pending.len() < MAX_QUEUED => {
                 // A foreign environment lock refuses the force when received.
                 // Releasing it before the queue drains must not revive that command.
-                if was_environment_locked && c.behaviour.starts_with("setenv_") && self.has_except("setenv", source) {
+                if c.behaviour.starts_with("setenv_") && self.environment_held_by_another(source) {
                     return (Outcome::Rejected, self.failure(source, Some(&c)));
                 }
                 let received = self.received();
@@ -1169,6 +1226,12 @@ impl Rlva {
         (outcome, None)
     }
 
+    /// `@setenv=n` or Idyll's `@lockenv=n` of another object: only its
+    /// holder may change the sky.
+    fn environment_held_by_another(&self, source: Uuid) -> bool {
+        self.has_except("setenv", source) || self.has_except("lockenv", source)
+    }
+
     /// The queries answered from RLVa's own state: @version*, @getstatus*
     /// and @getcommand (RlvHandler::processReplyCommand, rlvhandler.cpp).
     pub(crate) fn inline_reply(&self, source: Uuid, c: &Command) -> Option<String> {
@@ -1231,6 +1294,12 @@ impl Rlva {
                 .any(|rules| rules.iter().any(|r| canonical(&r.behaviour) == canonical(behaviour) && r.general()))
     }
 
+    /// `@setenv=n` or Idyll's `@lockenv=n` holds the environment: what
+    /// changes it on this viewer alone is closed.
+    pub fn environment_locked(&self) -> bool {
+        self.has("setenv") || self.has("lockenv")
+    }
+
     pub fn has_except(&self, behaviour: &str, actor: Uuid) -> bool {
         self.enabled
             && self
@@ -1258,7 +1327,7 @@ impl Rlva {
             .flatten();
         let exception = |rs: &BTreeSet<Arc<Rule>>| {
             rs.iter().any(|r| {
-                r.behaviour == behaviour
+                canonical(&r.behaviour) == canonical(behaviour)
                     && (option_names(&r.option, target) || channel.is_some_and(|c| numeric::stoi(&r.option) == Some(c)))
             })
         };
@@ -1269,11 +1338,10 @@ impl Rlva {
         let strict = self.has(behaviour)
             && dictionary::strict(behaviour)
             && (all_issuers
-                || self
-                    .view()
-                    .rules
-                    .values()
-                    .any(|rs| rs.iter().any(|r| r.behaviour == behaviour && r.general() && r.strict)));
+                || self.view().rules.values().any(|rs| {
+                    rs.iter()
+                        .any(|r| canonical(&r.behaviour) == canonical(behaviour) && r.general() && r.strict)
+                }));
         if strict {
             // Native object selection checks empty-option restrictions.
             // A range is reference-counted but supplies no required object
@@ -1283,7 +1351,7 @@ impl Rlva {
                 .values()
                 .filter(|rs| {
                     rs.iter()
-                        .any(|r| r.behaviour == behaviour && r.option.is_empty() && (all_issuers || r.strict))
+                        .any(|r| canonical(&r.behaviour) == canonical(behaviour) && r.option.is_empty() && (all_issuers || r.strict))
                 })
                 .all(exception)
         } else {

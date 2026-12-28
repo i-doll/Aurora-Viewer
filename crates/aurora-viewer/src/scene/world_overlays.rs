@@ -174,7 +174,7 @@ impl Scene {
 
     pub fn update_land_overlays(&mut self, renderer: &mut Renderer, world: &World, s: Overlays, p: &Palette) {
         let cache = &mut self.land_overlays;
-        cache.enabled = [s.land_owners, s.property_lines];
+        cache.enabled = [s.land_owners, s.property_lines && !world.rlva.has("showpropertylines")];
         if !cache.enabled.contains(&true) {
             if !cache.textures.is_empty() {
                 cache.clear(renderer);

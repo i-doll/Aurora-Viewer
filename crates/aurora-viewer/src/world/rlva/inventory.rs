@@ -15,6 +15,8 @@
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID, shared folder
+//     exceptions)
 //   newview/rlvhelper.cpp, newview/rlvinventory.cpp, newview/rlvinventory.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -117,6 +119,13 @@ impl FolderLocks {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The folder `rule` excepts from `@sharedwear` or `@sharedunwear`.
+    fn excepted(&self, world: &World, rule: &super::Rule) -> Option<Uuid> {
+        shared_exception(rule)
+            .then(|| self.resolved(world).excepted.get(&rule.option).copied())
+            .flatten()
+    }
+
     /// The (folded) folders of the links to `item` under #RLV.
     fn link_folders(&self, world: &World, item: Uuid) -> &[Uuid] {
         self.resolved(world).links.get(&item).map_or(&[], Vec::as_slice)
@@ -124,7 +133,8 @@ impl FolderLocks {
 
     /// Every folder a "…this" lock or exception names.
     pub(super) fn roots(&self, world: &World) -> Vec<Uuid> {
-        self.resolved(world).rules.values().flatten().copied().collect()
+        let folders = self.resolved(world);
+        folders.rules.values().flatten().chain(folders.excepted.values()).copied().collect()
     }
 }
 
@@ -175,6 +185,15 @@ impl World {
                     .filter(|(_, r)| r.behaviour.contains("this"))
                     .map(|(source, r)| (source, r.option.as_str())),
             ),
+            excepted: self
+                .rlva
+                .view()
+                .rules
+                .values()
+                .flatten()
+                .filter(|r| shared_exception(r))
+                .filter_map(|r| Some((r.option.clone(), resolve(&self.inventory, &r.option)?)))
+                .collect(),
             links: self.rlva_shared_link_folders(),
             free: Mutex::default(),
         });
@@ -435,6 +454,13 @@ fn folded(name: &str, legacy: bool) -> bool {
 /// folder: they reach the whole inventory.
 fn placement_rule(name: &str) -> bool {
     matches!(name, "sharedwear" | "sharedunwear" | "unsharedwear" | "unsharedunwear")
+}
+
+/// Idyll's `@sharedwear:<path>` and `@sharedunwear:<path>`: the folder and
+/// what is under it escape the issuer's own bare rule (RlvHandler::
+/// processAddRemCommand, rlvhandler.cpp).
+fn shared_exception(rule: &super::Rule) -> bool {
+    matches!(rule.behaviour.as_str(), "sharedwear" | "sharedunwear") && !rule.option.is_empty()
 }
 
 /// The rules that lock the inventory root (ST_ROOTFOLDER in RlvFolderLocks,
@@ -772,8 +798,13 @@ impl World {
                 if !global && !name.contains("this") {
                     continue;
                 }
-                let allow = name.ends_with("_except");
-                let distance = if global {
+                let excepted = shared_exception(rule);
+                let allow = excepted || name.ends_with("_except");
+                let distance = if excepted {
+                    locks
+                        .excepted(self, rule)
+                        .and_then(|root| ancestors.iter().position(|id| *id == root))
+                } else if global {
                     Some(usize::MAX)
                 } else {
                     locks
@@ -850,8 +881,13 @@ impl World {
             .iter()
             .filter(|(source, _)| **source != actor)
             .any(|(source, rules)| {
-                rules.iter().filter(|r| r.behaviour.contains("this")).any(|rule| {
-                    locks.folders(self, *source, &rule.option).iter().copied().any(|mut root| {
+                rules.iter().any(|rule| {
+                    let named = if rule.behaviour.contains("this") {
+                        locks.folders(self, *source, &rule.option)
+                    } else {
+                        &[]
+                    };
+                    named.iter().copied().chain(locks.excepted(self, rule)).any(|mut root| {
                         let mut seen = HashSet::new();
                         while seen.insert(root) {
                             if root == folder {

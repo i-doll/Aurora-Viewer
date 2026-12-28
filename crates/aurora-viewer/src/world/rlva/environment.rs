@@ -10,6 +10,7 @@
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID, @lockenv)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -341,7 +342,7 @@ impl World {
         let Some(name) = command.behaviour.strip_prefix(if set { "setenv_" } else { "getenv_" }) else {
             return false;
         };
-        if set && self.rlva.has_except("setenv", source) {
+        if set && self.rlva.environment_held_by_another(source) {
             return true;
         }
         // getTargetEnvironment: ENV_EDIT while `@setenv=n` was held when the
@@ -435,10 +436,19 @@ impl World {
     /// setEnvironment(fixedEnvironment_t) freezes the water shown with it.
     /// Called whenever rules may have changed: on the toggle to locked only
     /// (onCommandToggle runs for the first holder), never again while held.
+    ///
+    /// Idyll's `@lockenv=n` (RlvBehaviourToggleHandler<RLV_BHVR_LOCKENV>)
+    /// gives the shared environment back as it comes, then keeps the user
+    /// from changing it; its holder may still set a sky.
     pub fn rlva_sync_environment_lock(&mut self) {
-        let was = self.eep.rlva_locked;
-        self.eep.rlva_locked = self.rlva.has("setenv");
-        if was || !self.eep.rlva_locked {
+        let (setenv, lockenv) = (self.rlva.has("setenv"), self.rlva.has("lockenv"));
+        let (was_setenv, was_lockenv) = std::mem::replace(&mut self.rlva.environment_held, (setenv, lockenv));
+        if lockenv && !was_lockenv {
+            self.eep.rlva_locked = false;
+            self.eep.clear_local();
+        }
+        self.eep.rlva_locked = setenv || lockenv;
+        if was_setenv || !setenv {
             return;
         }
         let Some(holder) = self.rlva.rules_for("setenv", Uuid::nil()).next().map(|(id, _)| id) else {

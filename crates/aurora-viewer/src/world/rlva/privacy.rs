@@ -604,7 +604,7 @@ impl World {
                 .social
                 .friends
                 .iter()
-                .any(|f| f.id == id && f.online && f.rights_given & super::super::social::rights::MAP_LOCATION != 0)
+                .any(|f| f.id == id && self.social.really_online(f) && f.rights_given & super::super::social::rights::MAP_LOCATION != 0)
     }
 
     /// LLAvatarActions::offerTeleport filters the recipients separately, so

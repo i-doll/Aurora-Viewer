@@ -22,7 +22,8 @@
 //     reset on movement), Liny Odell (no camera reset on teleport) and Zi
 //     Ree (FS:Zi, view reset turns the avatar, framing an avatar's face,
 //     FIRE-5537 Ctrl / Shift wheel offsets)
-//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam)
+//     with changes by Trish (RLVa:Trish, RLVa limits of the flycam) and Five
+//     (Amalthea Skydancer) (RLVa:ID, limits of the mouselook view)
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD
@@ -473,6 +474,9 @@ struct SitCamera {
 struct Seat {
     local_yaw: f32,
     written_yaw: f32,
+    /// The heading we sat down with, in the seat: `@setcam_yaw` turns
+    /// around it (Idyll's LLAgentCamera::getInitSitRot).
+    initial_yaw: f32,
     /// The linkset sat on: another one is a new sit, from the heading the
     /// agent has then (getOffObject then sitOnObject's setupSitCamera).
     object: Option<Uuid>,
@@ -2913,7 +2917,30 @@ impl Camera {
     pub fn look(&mut self, dx: f32, dy: f32, sensitivity: f32, agent: &mut AgentState) {
         let k = DRAG_RATE * sensitivity;
         agent.yaw -= dx * k;
-        agent.pitch = crate::agent::clamp_pitch(agent.pitch - dy * k);
+        agent.pitch = self.held_pitch(crate::agent::clamp_pitch(agent.pitch - dy * k));
+    }
+
+    /// Idyll's LLAgent::pitch: `@setcam_pitchmin` and `@setcam_pitchmax`
+    /// bound how far mouselook tilts above and below the horizon.
+    fn held_pitch(&self, pitch: f32) -> f32 {
+        let look = self.rlva.look;
+        let pitch = look.up.map_or(pitch, |up| pitch.min(up.max(0.0)));
+        look.down.map_or(pitch, |down| pitch.max(-down.max(0.0)))
+    }
+
+    /// Idyll's LLAgent::yaw: while seated in mouselook, `@setcam_yaw` bounds
+    /// the turn to either side of the heading we sat down with.
+    fn held_seat_yaw(&self, local_yaw: f32, initial_yaw: f32) -> f32 {
+        let Some(limit) = self.rlva.look.yaw.filter(|_| self.mouselook()) else {
+            return local_yaw;
+        };
+        let turned = (local_yaw - initial_yaw + PI).rem_euclid(TAU) - PI;
+        let limit = limit.max(0.0);
+        if turned.abs() <= limit {
+            local_yaw
+        } else {
+            initial_yaw + turned.clamp(-limit, limit)
+        }
     }
 
     /// Camera keys held this frame (LLAgentCamera::updateCamera).
@@ -3562,6 +3589,9 @@ impl Camera {
     /// LLVOAvatar::sitOnObject / getOffObject); `agent.yaw` stays a world
     /// heading for the rest of the viewer.
     fn sync_seat(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        if self.mouselook() {
+            agent.pitch = self.held_pitch(agent.pitch);
+        }
         let flat = |v: Vec3| (v.truncate().length_squared() > 1e-6).then(|| v.y.atan2(v.x));
         // another linkset while seated: its frame starts over, the old
         // seat's sit camera and pitch kept as getOffObject leaves them
@@ -3571,9 +3601,11 @@ impl Camera {
         match (self.avatar.seat, current) {
             (Some(rot), None) => {
                 let at = rot.inverse() * Vec3::new(agent.yaw.cos(), agent.yaw.sin(), 0.0);
+                let local_yaw = flat(at).unwrap_or(0.0);
                 self.seat = Some(Seat {
-                    local_yaw: flat(at).unwrap_or(0.0),
+                    local_yaw,
                     written_yaw: agent.yaw,
+                    initial_yaw: local_yaw,
                     object: self.avatar.seat_id,
                 });
                 self.seat_camera_aside = false;
@@ -3591,14 +3623,19 @@ impl Camera {
                 // cleared, or mouselook left, while the agent remains seated.
                 let world_heading = Vec3::new(agent.yaw.cos(), agent.yaw.sin(), 0.0);
                 if let Some(local_yaw) = flat(rot.inverse() * world_heading) {
-                    seat.local_yaw = local_yaw;
+                    seat.local_yaw = self.held_seat_yaw(local_yaw, seat.initial_yaw);
+                    if seat.local_yaw != local_yaw
+                        && let Some(yaw) = flat(rot * Vec3::new(seat.local_yaw.cos(), seat.local_yaw.sin(), 0.0))
+                    {
+                        agent.yaw = yaw;
+                    }
                 }
                 seat.written_yaw = agent.yaw;
                 self.seat = Some(seat);
             }
             (Some(rot), Some(mut seat)) => {
                 // turning keys and steering change the heading inside the seat
-                seat.local_yaw += agent.yaw - seat.written_yaw;
+                seat.local_yaw = self.held_seat_yaw(seat.local_yaw + agent.yaw - seat.written_yaw, seat.initial_yaw);
                 if let Some(yaw) = flat(rot * Vec3::new(seat.local_yaw.cos(), seat.local_yaw.sin(), 0.0)) {
                     agent.yaw = yaw;
                 }
@@ -4732,6 +4769,25 @@ pub fn view_eye_gap(view: Mat4, position: Vec3) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rlva_look_limits_bound_mouselook_only() {
+        let mut cam = Camera::default();
+        assert_eq!(cam.held_pitch(1.2), 1.2);
+        cam.rlva.look = crate::world::rlva::camera::LookLimits {
+            up: Some(0.5),
+            down: Some(0.2),
+            yaw: Some(0.3),
+        };
+        assert_eq!((cam.held_pitch(1.2), cam.held_pitch(-1.2), cam.held_pitch(0.1)), (0.5, -0.2, 0.1));
+        cam.mode = CameraMode::ThirdPerson;
+        assert_eq!(cam.held_seat_yaw(2.0, 0.0), 2.0);
+        cam.mode = CameraMode::Mouselook;
+        assert!((cam.held_seat_yaw(2.0, 0.0) - 0.3).abs() < 1e-5);
+        assert_eq!(cam.held_seat_yaw(0.2, 0.0), 0.2);
+        // across the half turn, from the side it left
+        assert!((cam.held_seat_yaw(PI - 1.0, -PI + 0.1) - (-PI - 0.2)).abs() < 1e-5);
+    }
 
     #[test]
     fn free_zoom_slider_is_logarithmic_and_round_trips() {

@@ -42,6 +42,9 @@ pub struct Preferences {
     pub link_relayed_chat: bool,
     pub replace_unlocked: bool,
     pub experimental_commands: bool,
+    /// Idyll's FSRLVaProfileCommands: scripts may lock the profile, set its
+    /// picture and word the reply to a blocked IM.
+    pub profile_commands: bool,
     pub lock_mouselook: bool,
     pub debug_commands: bool,
     pub debug_hide_unset_duplicate: bool,
@@ -75,6 +78,7 @@ impl Default for Preferences {
             link_relayed_chat: false,
             replace_unlocked: true,
             experimental_commands: true,
+            profile_commands: false,
             lock_mouselook: false,
             debug_commands: false,
             debug_hide_unset_duplicate: false,
@@ -120,7 +124,7 @@ mod tests {
         assert!(!settings.rlva_enabled);
         assert!(settings.rlva.allow_ooc && settings.rlva.show_ellipsis);
         assert!(!settings.rlva.split_redirect_chat && settings.rlva.compatibility_list.is_empty());
-        assert!(!settings.rlva.lock_mouselook);
+        assert!(!settings.rlva.lock_mouselook && !settings.rlva.profile_commands);
         assert!(!settings.rlva.link_relayed_chat);
         assert!(!settings.rlva.show_redirect_typing && settings.rlva.replace_unlocked && settings.rlva.experimental_commands);
         assert!(!settings.rlva.debug_commands && !settings.rlva.debug_hide_unset_duplicate);

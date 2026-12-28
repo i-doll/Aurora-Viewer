@@ -591,6 +591,9 @@ pub fn people_window(
     floater.show(ctx, p, &mut open, |ui| {
         if aurora {
             panels.people_tab = aurora_tabs(ui, p, world, radar, panels.people_tab);
+            if panels.people_tab == TAB_FRIENDS && world.rlva.has("showcontacts") {
+                panels.people_tab = TAB_NEARBY;
+            }
             let mut c = Ctx {
                 p,
                 world,
@@ -621,7 +624,7 @@ pub fn people_window(
         let mut tab = panels.people_tab as usize;
         let labels = [
             (aurora_i18n::tr!("ui-people-near-you"), true),
-            (aurora_i18n::tr!("common-friends"), true),
+            (aurora_i18n::tr!("common-friends"), !world.rlva.has("showcontacts")),
             (aurora_i18n::tr!("common-groups"), true),
             (aurora_i18n::tr!("common-recent"), false),
             (aurora_i18n::tr!("common-blocked"), true),

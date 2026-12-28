@@ -615,7 +615,15 @@ pub fn parcel_panel(
     {
         tool.ui.requests.push(Request::AboutLand);
     }
-    if let Some(v) = check(ui, p, *property_lines, false, aurora_i18n::tr!("common-show-boundaries"), true) {
+    let lines_allowed = !world.rlva.has("showpropertylines");
+    if let Some(v) = check(
+        ui,
+        p,
+        *property_lines,
+        false,
+        aurora_i18n::tr!("common-show-boundaries"),
+        lines_allowed,
+    ) {
         *property_lines = v;
     }
     if let Some(v) = check(

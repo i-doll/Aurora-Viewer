@@ -2164,7 +2164,8 @@ temporary camera settings and exclusive ownership. An empty `@setcam_textures`
 locally (`LLViewerTextureManager::init`). Avatars and attachments keep their
 textures. An explicit texture id is still fetched. `modifiers.rs` builds what
 the RLVa tools list: behaviours, exceptions and the global modifiers (`ui/rlva.rs`
-draws them). `events.rs` handles
+draws them). `sounds.rs` answers what gain Idyll's sound restrictions leave a
+sound; `scene/sounds.rs` asks it every frame. `events.rs` handles
 permission/teleport consent, command notifications and stand returns.
 Script attachment permission requires an actual addable point. Auto-accept
 uses simulator ownership flags and distinguishes worn objects without relying
