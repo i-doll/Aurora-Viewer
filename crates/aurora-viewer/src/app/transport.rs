@@ -299,6 +299,9 @@ impl Transport {
     pub(super) fn set_bandwidth(&self, kbps: f32) {
         self.client.set_bandwidth(kbps)
     }
+    pub(super) fn set_asset_connections(&self, mode: aurora_net::AssetConnections) {
+        self.client.set_asset_connections(mode)
+    }
     pub(super) fn set_agent_language(&self, language: &str, public: bool) {
         self.client.set_agent_language(language, public)
     }
@@ -377,6 +380,8 @@ impl App {
                 return;
             }
         }
+        // (not before: a payment refused above waits for no answer)
+        self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
         // one grant of rights in flight per friend (world/friend_rights.rs):
         // a newer choice waits for the server's answer to the one sent
         if let NetCommand::GrantUserRights { friend, rights } = cmd
@@ -405,6 +410,12 @@ impl App {
         }
         if let NetCommand::Build(aurora_net::build::BuildCmd::Transform { handle, updates }) = &cmd {
             self.world.objects.note_sent_transforms(*handle, updates, Instant::now());
+        }
+        if let NetCommand::Build(
+            aurora_net::build::BuildCmd::Undo { handle, ids, .. } | aurora_net::build::BuildCmd::Redo { handle, ids, .. },
+        ) = &cmd
+        {
+            self.world.objects.note_undone(*handle, ids);
         }
         self.world.rlva_note_sent(&mut cmd, actor, Instant::now());
         self.world.rlva_filter_lure(&mut cmd);
@@ -485,6 +496,11 @@ impl App {
         ) {
             let show_progress = self.world.tp_show_progress;
             self.world.teleport_access.sent(&cmd, actor, self.tp_dest.clone(), show_progress);
+            self.scene.travels(crate::scene::Travel::Asked(self.world.teleport_region(&cmd)));
+            // LLAgent::teleportCore, for a teleport no `begin_teleport` came
+            // before (RLVa's @tpto): off the seat, its motions stopped first
+            self.world.leave_seat_for_request(&cmd);
+            self.send_animation_stops();
         }
         // AURORA_DEMO_EXPERIENCE: the simulator and the capabilities
         if self.demo
@@ -547,11 +563,14 @@ impl App {
                 let code = blocked.code.clone();
                 self.world.apply(NetEvent::TeleportAccessBlocked(blocked));
                 // the prompt replaces the simulator's reason and its popup
-                self.world.apply(NetEvent::TeleportFailed {
+                let failed = self.world.apply(NetEvent::TeleportFailed {
                     reason: String::new(),
                     code: Some(code),
                     region: String::new(),
                 });
+                if let Some(e) = failed {
+                    self.on_app_event(e);
+                }
                 return;
             }
         }
@@ -599,10 +618,21 @@ impl App {
                 return;
             }
             if let NetCommand::QuoteMesh { request, .. } = &cmd {
+                // `bulk-mesh-refused`: the first price asked is refused
+                let refused =
+                    self.imports.demo_mode == "bulk-mesh-refused" && !std::mem::replace(&mut self.imports.demo_price_refused, true);
                 self.on_app_event(NetEvent::MeshQuoted {
                     request: *request,
                     result: if self.imports.demo_mode == "bulk-mesh-denied" {
                         Err(aurora_net::inventory::upload::Error::MeshPermission)
+                    } else if refused {
+                        Err(aurora_net::inventory::upload::Error::Refused(
+                            aurora_net::inventory::upload::Rejection {
+                                status: Some(500),
+                                identifier: String::new(),
+                                messages: Vec::new(),
+                            },
+                        ))
                     } else {
                         Ok(aurora_net::inventory::mesh_upload::Quote {
                             token: uuid::Uuid::new_v4(),
@@ -625,6 +655,7 @@ impl App {
                 {
                     log::info!("demo color ObjectImage: prim={local_id}");
                 }
+                NetCommand::AcceptLure { .. } if self.demo_teleport_offer_accepted() => return,
                 NetCommand::TeleportTo { handle, position, look_at } => {
                     if Some(*handle) == self.world.main_region {
                         self.demo_unseat_on_teleport();
@@ -739,8 +770,8 @@ impl App {
                     objects: vec![crate::demo::action_avatar(false)],
                 });
             }
-            if let NetCommand::RequestObjects { handle, local_ids } = &cmd {
-                let objects = local_ids
+            if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
+                let objects: Vec<_> = local_ids
                     .iter()
                     .filter_map(|local_id| {
                         self.world
@@ -753,6 +784,9 @@ impl App {
                             .map(crate::build::replace::demo_update)
                     })
                     .collect();
+                if let NetCommand::CheckObjects { check, .. } = &cmd {
+                    self.on_objects_answered(*handle, *check, &objects);
+                }
                 self.world.apply(NetEvent::ObjectUpdates { handle: *handle, objects });
                 return;
             }
@@ -1090,6 +1124,9 @@ impl App {
                     next_owner_mask: permissions.map_or(0x7fff_ffff, |p| p.next_owner),
                     group_mask: permissions.map_or(0, |p| p.group),
                     everyone_mask: permissions.map_or(0, |p| p.everyone),
+                    // the server dates every item it creates: the Recent
+                    // tab leaves out an undated one (#5891)
+                    created_at: crate::ui::inventory::view::now(),
                     ..Default::default()
                 };
                 self.on_app_event(NetEvent::InventoryCreated(item));
@@ -1292,6 +1329,7 @@ mod tests {
                     status: 200,
                     complete: true,
                     offset: 0,
+                    total: None,
                     data: Ok(vec![value]),
                     cancelled: false,
                 })

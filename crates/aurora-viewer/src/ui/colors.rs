@@ -106,6 +106,20 @@ fn chat_appearance<'a>(line: &ChatLine, world: &'a World) -> Option<&'a crate::w
     }
 }
 
+/// A friend's name in a friends list: the name colour of their contact
+/// sets (Aurora's own, whatever the option says), else, with `colorize`
+/// (FSContactSetsColorizeFriends), the colour of their set (Firestorm's
+/// LLAvatarListItem::setNameInternal under setUseContactSetColors,
+/// indra/newview/llavatarlistitem.cpp), else `fallback`.
+pub fn friend_name(world: &World, id: &Uuid, colorize: bool, fallback: Color32) -> Color32 {
+    let set = (colorize && world.rlva_can_name(*id))
+        .then(|| world.contact_sets.color_to_show(id, |id| world.social.is_friend(id)))
+        .flatten()
+        .map(|c| crate::colorblind::adapt(crate::ui::contacts::color32(c), crate::colorblind::current()))
+        .map(crate::interface_colors::on_panel);
+    resident_name(world, id, set.unwrap_or(fallback))
+}
+
 pub fn contact_chat_color(line: &ChatLine, world: &World) -> Option<Color32> {
     chat_appearance(line, world)?
         .chat_text

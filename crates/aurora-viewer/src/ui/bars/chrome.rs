@@ -682,8 +682,11 @@ pub fn show(
                     action = next;
                 }
                 if st.favorites.access == crate::settings::FavoritesAccess::Row {
-                    let (_, next) =
-                        super::favorites::row(child.ctx(), p, icons, st.favorites, rect, slot.bar == Bar::Top && !slot.floating);
+                    let top_bar = slot.bar == Bar::Top && !slot.floating;
+                    let (favorites, next) = super::favorites::row(child.ctx(), usual, icons, st.favorites, rect, top_bar);
+                    if slot.bar == Bar::Top {
+                        super::islands::set_favorites_row_bottom(child.ctx(), Some(favorites.bottom()));
+                    }
                     if let Some(next) = next {
                         action = next;
                     }

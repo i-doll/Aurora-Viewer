@@ -456,7 +456,7 @@ pub fn top(
     // the favourites' row (F2) under the place island: the windows stay
     // under it too
     if st.favorites.access == crate::settings::FavoritesAccess::Row {
-        let (row, a) = super::favorites::row(&ctx, p, icons, st.favorites, place_rect, true);
+        let (row, a) = super::favorites::row(&ctx, usual, icons, st.favorites, place_rect, true);
         if let Some(a) = a {
             action = a;
         }

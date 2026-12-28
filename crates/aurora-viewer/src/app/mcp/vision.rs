@@ -452,6 +452,7 @@ impl App {
             aspect,
             tile: Mat4::IDENTITY,
             height,
+            reduced: 1,
             look: None,
             cube_face: false,
             context: aurora_render::PhotoContext::None,

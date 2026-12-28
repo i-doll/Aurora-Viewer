@@ -1967,6 +1967,9 @@ impl Camera {
         if self.rlva_mouselook_locked {
             return;
         }
+        if self.photo_framing_lens.is_some() {
+            self.photo_framing_lens = Some(PhotoFramingLens::NewFlight);
+        }
         self.clear_avatar_pan();
         // A mode switch precedes the next camera update: fov_y still holds
         // the previous frame's first-person zoom, even after its lens resets.

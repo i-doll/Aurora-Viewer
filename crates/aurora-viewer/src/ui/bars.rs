@@ -19,8 +19,10 @@
 //   llui/llurlregistry.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Liny Odell (Phoenix, quickjump) and Arrehn Oberlander
-//     (fly override), Trish (RLVa:Trish, RLVa limits of the flycam)
+//     with changes by Liny Odell (Phoenix, quickjump), Arrehn Oberlander
+//     (fly override), Trish (RLVa:Trish, RLVa limits of the flycam), Ansariel
+//     Hiller (FS:Ansariel, FIRE-14482, frame rate in the status bar) and Beq
+//     Janus (its colors)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -3055,7 +3057,7 @@ pub fn top_bars(
         super::widgets::finish_bar_glass(&painter, slot, bar.response.rect, p);
     }
     if st.favorites.access == crate::settings::FavoritesAccess::Row {
-        let (row, a) = favorites::row(ui.ctx(), p, icons, st.favorites, bar.response.rect, false);
+        let (row, a) = favorites::row(ui.ctx(), usual, icons, st.favorites, bar.response.rect, false);
         if let Some(a) = a {
             action = a;
         }

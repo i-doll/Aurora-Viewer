@@ -1459,8 +1459,20 @@ mod tests {
         let clock = LineClock::default();
         let mut view = View::default();
         let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        // Shrink the window while earlier rows are still wrapping. The next
+        // frame must keep the end too, after egui applies the scroll delta.
+        measure_rows_per_frame(Some(2));
         let mut bottoms = Vec::new();
-        for width in [400.0, 400.0, 400.0, 300.0, 300.0, 400.0, 300.0, 250.0, 400.0, 400.0] {
+        for (width, height) in std::iter::repeat_n((400.0, 300.0), 24).chain([
+            (300.0, 300.0),
+            (300.0, 180.0),
+            (300.0, 180.0),
+            (400.0, 180.0),
+            (300.0, 300.0),
+            (250.0, 300.0),
+            (400.0, 300.0),
+            (400.0, 300.0),
+        ]) {
             let mut last = None;
             frames.run(Vec::new(), |ui| {
                 ui.set_max_width(width);
@@ -1468,8 +1480,8 @@ mod tests {
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
-                    .max_height(300.0)
-                    .min_scrolled_height(300.0)
+                    .max_height(height)
+                    .min_scrolled_height(height)
                     .show_viewport(ui, |ui, viewport| {
                         let source = Source {
                             lines: &lines,
@@ -1482,18 +1494,19 @@ mod tests {
                         };
                         view.sync(&source, width);
                         view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
-                            // a message in sight wraps on two lines when narrow
+                            // both visible and offscreen messages wrap when narrow
                             let narrow = ui.max_rect().width() < 350.0;
-                            let h = if row.line == 37 && narrow { 40.0 } else { 20.0 };
+                            let h = if narrow { 40.0 } else { 20.0 };
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), h), egui::Sense::hover());
                             if painted && row.line == 39 {
-                                last = Some(rect.bottom());
+                                last = Some(rect.bottom() - height);
                             }
                         });
                     });
             });
             bottoms.push(last.expect("the last message is drawn"));
         }
+        measure_rows_per_frame(None);
         let first = bottoms[1];
         assert!(bottoms[1..].iter().all(|b| (b - first).abs() < 0.5), "{bottoms:?}");
     }

@@ -329,13 +329,13 @@ pub(crate) struct FrameGen {
     mix_group: wgpu::BindGroup,
     mix_layout: wgpu::BindGroupLayout,
     /// The world labels moved onto the generated frame (fg_labels.rs): its
-    /// images, made at the first frame with labels
-    labelled: Option<Labelled>,
-    /// a refusal of the video memory is tried again later, the frames
-    /// shown as before meanwhile
-    labelled_backoff: crate::gpu_alloc::Backoff,
-    /// this frame's window image after its labels is in `labelled`
-    labelled_now: bool,
+    /// image, made at the first frame with labels
+    moved: Option<MovedLabels>,
+    /// a refusal of the video memory is tried again later, the labels
+    /// shown where the real frame has them meanwhile
+    moved_backoff: crate::gpu_alloc::Backoff,
+    /// this frame's labels are to be moved
+    moved_now: bool,
     /// `AURORA_DLSS_FG_DUMP`: the frame as shown drawn aside in [`FORMAT`]
     /// instead, for the dump, then copied into the window's image
     dump_mix: Option<(wgpu::TextureView, wgpu::RenderPipeline)>,
@@ -357,15 +357,11 @@ pub(crate) struct FrameGen {
     dump: Option<Dump>,
 }
 
-/// [`FrameGen`]'s images for the world labels moved onto the generated
-/// frame (fg_labels.rs): the window's image right after its labels
-/// (`labelled`, [`FORMAT`], blitted as `hudless` and `back` are, so that
-/// the three compare as they are), and NGX's frame with its labels moved
-/// (`moved`, the window's format, the labels drawn on it as on the window);
-/// the mix reads them in the place of `hudless` and `out`.
-struct Labelled {
-    labelled: wgpu::TextureView,
-    moved: wgpu::TextureView,
+/// NGX's frame with the world labels drawn on it where that frame has them
+/// (fg_labels.rs), in the window's format. The mix reads it in the place of
+/// `out`, with [`Labels`] emptied: the labels are in it already.
+struct MovedLabels {
+    view: wgpu::TextureView,
     group: wgpu::BindGroup,
 }
 
@@ -451,7 +447,7 @@ impl FrameGen {
             format,
         );
         let formats = [format, FORMAT];
-        let (mut pipelines, mix_group) = mix(
+        let (mut pipelines, mix_group, mix_layout) = mix(
             device,
             [&back, &labeled, &out, &labels.view],
             &formats[..1 + usize::from(dump.is_some())],
@@ -483,9 +479,9 @@ impl FrameGen {
             mix_pipeline,
             mix_group,
             mix_layout,
-            labelled: None,
-            labelled_backoff: Default::default(),
-            labelled_now: false,
+            moved: None,
+            moved_backoff: Default::default(),
+            moved_now: false,
             dump_mix,
             blit: wgpu::util::TextureBlitter::new(device, FORMAT),
             last: None,
@@ -665,6 +661,11 @@ impl FrameGen {
             Some((mixed, pipeline)) => (mixed, pipeline),
             None => (&target, &self.mix_pipeline),
         };
+        let moved = self.moved.as_ref().filter(|_| moved && self.moved_now);
+        if moved.is_some() {
+            // (the window has them already: `Labels::over`)
+            self.labels.clear(encoder);
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("DLSS FG interface"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -682,11 +683,7 @@ impl FrameGen {
             multiview_mask: None,
         });
         pass.set_pipeline(pipeline);
-        let group = match &self.labelled {
-            Some(labelled) if moved && self.labelled_now => &labelled.group,
-            _ => &self.mix_group,
-        };
-        pass.set_bind_group(0, group, &[]);
+        pass.set_bind_group(0, moved.map_or(&self.mix_group, |moved| &moved.group), &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
         if let Some((mixed, _)) = &self.dump_mix {
@@ -696,7 +693,7 @@ impl FrameGen {
 
     /// The window's image before the interface.
     pub fn copy_hudless(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::TextureView) {
-        self.labelled_now = false;
+        self.moved_now = false;
         self.blit.copy(device, encoder, scene, &self.hudless);
     }
 
@@ -739,6 +736,72 @@ impl FrameGen {
     /// The window's image once [`Labels::over`] laid the labels on it.
     pub fn copy_labeled(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shown: &wgpu::TextureView) {
         self.blit.copy(device, encoder, shown, &self.labeled);
+    }
+
+    /// This frame's labels are to be moved onto the generated frame
+    /// ([`Self::moved_target`]), after [`Self::copy_labeled`]. Nothing while
+    /// the video memory refuses the image they are drawn on (`lost`: the
+    /// device is lost, not the memory full), or with `AURORA_DLSS_FG_DUMP`
+    /// (its frame as shown is the old mix's): they then lie where the real
+    /// frame has them.
+    pub fn prepare_moved(&mut self, device: &wgpu::Device, lost: bool) {
+        // (an sRGB window, which the renderer takes only when the surface
+        // offers no other 8-bit format, would have the labels drawn in
+        // another encoding than NGX's frame they are drawn on: as before)
+        if self.dump_mix.is_some() || self.format.is_srgb() {
+            return;
+        }
+        if self.moved.is_none() {
+            let now = std::time::Instant::now();
+            if !self.moved_backoff.ready(now) {
+                return;
+            }
+            let (made, refused) = crate::gpu_alloc::scoped(device, || self.make_moved(device));
+            if refused {
+                if !lost {
+                    log::warn!(
+                        "DLSS frame generation: the video memory refused the copies that move the name tags: they show as before for now"
+                    );
+                    self.moved_backoff.failed_try(now);
+                }
+                return;
+            }
+            self.moved_backoff.succeeded();
+            self.moved = Some(made);
+        }
+        self.moved_now = true;
+    }
+
+    fn make_moved(&self, device: &wgpu::Device) -> MovedLabels {
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("DLSS FG labels moved"),
+                size: wgpu::Extent3d {
+                    width: self.size.0,
+                    height: self.size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let views = [&self.back, &self.labeled, &view, &self.labels.view];
+        let group = textures_group(device, "DLSS FG interface, labels moved", &self.mix_layout, &views);
+        MovedLabels { view, group }
+    }
+
+    /// With [`Self::prepare_moved`] done this frame: NGX's frame copied into
+    /// the image the labels are drawn on, moved (label_depth.rs
+    /// `render_moved`), after generation's commands; that image, in the
+    /// window's format. None otherwise.
+    pub fn moved_target(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> Option<&wgpu::TextureView> {
+        let moved = self.moved.as_ref().filter(|_| self.moved_now)?;
+        self.present_blit.copy(device, encoder, &self.out, &moved.view);
+        Some(&moved.view)
     }
 
     /// The window's image as shown.
@@ -865,10 +928,10 @@ impl FrameGen {
     }
 }
 
-/// A bind group of `views`, each read whole by a fragment shader at
-/// bindings 0, 1, 2… in order, and its layout.
-fn textures_group(device: &wgpu::Device, label: &str, views: &[&wgpu::TextureView]) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
-    let entries: Vec<_> = (0..views.len() as u32)
+/// The layout of `count` images, each read whole by a fragment shader, at
+/// bindings 0, 1, 2… in order.
+fn textures_layout(device: &wgpu::Device, label: &str, count: usize) -> wgpu::BindGroupLayout {
+    let entries: Vec<_> = (0..count as u32)
         .map(|binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -880,10 +943,14 @@ fn textures_group(device: &wgpu::Device, label: &str, views: &[&wgpu::TextureVie
             count: None,
         })
         .collect();
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(label),
         entries: &entries,
-    });
+    })
+}
+
+/// `views` bound in the order of `layout` ([`textures_layout`]).
+fn textures_group(device: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, views: &[&wgpu::TextureView]) -> wgpu::BindGroup {
     let entries: Vec<_> = views
         .iter()
         .zip(0..)
@@ -892,23 +959,24 @@ fn textures_group(device: &wgpu::Device, label: &str, views: &[&wgpu::TextureVie
             resource: wgpu::BindingResource::TextureView(view),
         })
         .collect();
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
-        layout: &layout,
+        layout,
         entries: &entries,
-    });
-    (layout, group)
+    })
 }
 
 /// The pass that lays the real frame's interface over the generated frame:
-/// its pipeline for each of `formats`, and its images bound (shown,
-/// labeled, generated, labels), which live as long as the `FrameGen`.
+/// its pipeline for each of `formats`, its images bound (shown, labeled,
+/// generated, labels), which live as long as the `FrameGen`, and their
+/// layout.
 fn mix(
     device: &wgpu::Device,
     views: [&wgpu::TextureView; 4],
     formats: &[wgpu::TextureFormat],
-) -> (Vec<wgpu::RenderPipeline>, wgpu::BindGroup) {
-    let (layout, group) = textures_group(device, "DLSS FG interface", &views);
+) -> (Vec<wgpu::RenderPipeline>, wgpu::BindGroup, wgpu::BindGroupLayout) {
+    let layout = textures_layout(device, "DLSS FG interface", views.len());
+    let group = textures_group(device, "DLSS FG interface", &layout, &views);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("DLSS FG interface"),
         source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_fg_mix.wgsl").into()),
@@ -978,7 +1046,8 @@ impl Labels {
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let (layout, group) = textures_group(device, "DLSS FG labels", &[&view]);
+        let layout = textures_layout(device, "DLSS FG labels", 1);
+        let group = textures_group(device, "DLSS FG labels", &layout, &[&view]);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("DLSS FG labels"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_fg_labels.wgsl").into()),
@@ -1244,7 +1313,8 @@ fn interface_pass(
     format: wgpu::TextureFormat,
     views: [&wgpu::TextureView; 3],
 ) -> (wgpu::RenderPipeline, wgpu::BindGroup) {
-    let (layout, group) = textures_group(device, "DLSS FG interface alone", &views);
+    let layout = textures_layout(device, "DLSS FG interface alone", views.len());
+    let group = textures_group(device, "DLSS FG interface alone", &layout, &views);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("DLSS FG interface alone"),
         source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_fg_ui.wgsl").into()),

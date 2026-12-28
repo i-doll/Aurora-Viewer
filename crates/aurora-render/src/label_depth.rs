@@ -674,8 +674,8 @@ fn collect(
                     };
                 } else if let Some(Along(a, b)) = line {
                     along = line_plane(*a, *b, view);
-                    shift = 0.0;
-                    shift_line = view.eye_shift.and_then(|_| centre_line(*a, *b, view));
+                    eye_dx = 0.0;
+                    eye_line = view.eye_shift.and_then(|_| centre_line(*a, *b, view));
                 }
             }
             Primitive::Mesh(mesh) => {
@@ -1638,14 +1638,14 @@ mod tests {
 
     /// Projection and view of the tests' camera, at the origin looking
     /// along +X: a point's distance is its x.
-    fn camera() -> (Mat4, Mat4) {
+    fn centre_camera() -> (Mat4, Mat4) {
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 800.0 / 600.0, 0.1);
         let look = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::X, Vec3::Z);
         (proj, look)
     }
 
     fn view() -> LabelView {
-        let (proj, look) = camera();
+        let (proj, look) = centre_camera();
         LabelView {
             view_proj: proj * look,
             centre_view_proj: proj * look,
@@ -1694,7 +1694,7 @@ mod tests {
 
     fn collected_in(primitives: &mut [ClippedPrimitive], view: &LabelView) -> (Vec<Vertex>, Vec<u32>, Vec<Draw>) {
         let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
-        collect(primitives, view, &mut vertices, &mut indices, &mut draws);
+        collect(primitives, view, &mut Places::default(), &mut vertices, &mut indices, &mut draws);
         (vertices, indices, draws)
     }
 
@@ -1708,7 +1708,7 @@ mod tests {
     /// An eye of the side-by-side mode around the camera of [`view`],
     /// whose labels the interface placed.
     fn eye_view(eye: usize, pixels_per_point: f32) -> LabelView {
-        let (proj, look) = camera();
+        let (proj, look) = centre_camera();
         let eyes = crate::sbs::eye_views(look, proj, sbs_params());
         LabelView {
             view_proj: eyes[eye].projection * eyes[eye].view,
@@ -2528,7 +2528,7 @@ mod tests {
         let one = move_of(&moves(&far, &eye_view(0, 1.0)), 1);
         let one_and_a_half = move_of(&moves(&far, &eye_view(0, 1.5)), 1);
         assert!((one_and_a_half * 1.5 - one).abs() < 1e-3, "{one_and_a_half} {one}");
-        let px = crate::sbs::eye_shift_px(0, 1000.0, 0.1, sbs_params(), crate::sbs::focal_px(camera().0, 800.0));
+        let px = crate::sbs::eye_shift_px(0, 1000.0, 0.1, sbs_params(), crate::sbs::focal_px(centre_camera().0, 800.0));
         assert!((one_and_a_half - px / 1.5).abs() < 1e-3);
     }
 

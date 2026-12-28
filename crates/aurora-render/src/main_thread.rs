@@ -2776,7 +2776,7 @@ impl Renderer {
             surface: SurfaceState {
                 width: self.surface_size.0,
                 height: self.surface_size.1,
-                vsync: self.vsync,
+                presentation: self.presentation,
                 fg_allowed: self.fg_allowed,
                 fg_rate: self.fg_rate,
                 minimised: self.minimised,

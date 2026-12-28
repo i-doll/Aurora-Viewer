@@ -1553,8 +1553,10 @@ impl Imports {
 
 /// do_bulk_upload / LLMaterialEditor::loadMaterial: accept all materials in
 /// each selected document. A decoded-memory budget must not reject valid files
-/// after their images have already been allocated (#4211).
-fn load_paths(
+/// after their images have already been allocated (#4211): past it, rows let go
+/// of pixels they can decode again (`stored`).
+#[cfg(test)]
+pub(super) fn load_paths(
     paths: Vec<PathBuf>,
     choice: Choice,
     options: import_texture::Options,

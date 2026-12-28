@@ -1638,6 +1638,7 @@ pub fn toolbar_command_check(ui: &mut Ui, p: &Palette, id: &'static str, checked
 }
 
 pub fn toolbar_command_check_if(ui: &mut Ui, p: &Palette, id: &'static str, checked: bool, enabled: bool) -> bool {
+    let p = &p.window();
     catalogue_row(ui, p, id, None, enabled, End::Check(checked), "")
 }
 

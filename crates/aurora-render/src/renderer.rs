@@ -4611,6 +4611,7 @@ fn aim_eye_packet(p: &mut FramePacket, eye: crate::stereo_view::EyeView, output:
     p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
     p.params.photo_tile = Mat4::IDENTITY;
     p.params.photo_scale = 1.0;
+    p.params.photo_reduced = 1;
     p.params.photo_context = crate::types::PhotoContext::None;
     p.params.photo_job = None;
     p.params.film_job = None;
@@ -4649,11 +4650,14 @@ fn split_eye_packet(packet: &FramePacket) -> FramePacket {
         drawn: Vec::new(),
         drawn_forgotten: Vec::new(),
         capture: None,
+        capture_under_way: packet.capture_under_way,
+        film_begins: false,
         memory_free: None,
         equirect: None,
         histogram: None,
         thumbnail: None,
         second_view: None,
+        present_gate: None,
         motion_cut: packet.motion_cut,
         world_shift: [0.0; 2],
         input_at: None,
@@ -4790,6 +4794,27 @@ fn merge_window_products(eye0: &mut FrameResult, window: FrameResult) {
     // (the eyes trace nothing: the window's ray tracer waits for the frames
     // after the mode, followed meanwhile by the main thread)
     eye0.rt = rt;
+}
+
+/// `stats` with the probes of both eyes: each has a set of its own, made or
+/// refused on its own, and the viewer places and captures the same probes for
+/// the two.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn with_eye_probes(mut stats: RenderStats, eyes: &[Backend; 2]) -> RenderStats {
+    // (0: nothing was drawn, the last answer stays)
+    if stats.probe_slots != 0 {
+        let [left, right] = eyes.each_ref().map(|eye| (eye.probes.slots, eye.probes.set));
+        (stats.probe_slots, stats.probe_set) = probes_of_both(left, right);
+    }
+    stats
+}
+
+/// The slots and the set to tell of for two eyes, each `(slots, set)`: the
+/// slots both hold, and the set made last. Either eye's new set thus has a
+/// number not told before.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn probes_of_both(left: (u32, u32), right: (u32, u32)) -> (u32, u32) {
+    (left.0.min(right.0), left.1.max(right.1))
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -17290,6 +17315,7 @@ impl Backend {
                 let right = Backend::new(init)?;
                 Ok(XrWorld {
                     backends,
+                    drew: false,
                     mirror: crate::vr_mirror::Mirror::new(&self.device, &self.config, &self.present_modes),
                     grading: ([packet.settings.vr_gamma, packet.settings.vr_vibrancy] != [1.0; 2] && !session.grades_on_submission())
                         .then(|| crate::vr_mirror::HeadsetGrade::new(&self.device, session.output_template())),
@@ -17738,6 +17764,7 @@ impl Backend {
         // out of the right eye's)
         let mut first = world.backends[0].render_view(packet);
         let _second = world.backends[1].render_view(other);
+        first.stats = with_eye_probes(first.stats, &world.backends);
         let mut films = std::mem::take(&mut self.film_reads);
         films.begin(match wanted {
             Some(Capture::Film(tag, None, shutter)) if shutter.is_none_or(|s| s.last()) => Some(tag),
@@ -17761,7 +17788,7 @@ impl Backend {
                             picture.format(),
                             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
                         );
-                        films.encode(&self.device, encoder, picture, bgra, cutout);
+                        films.encode(&self.device, encoder, picture, bgra, cutout, true);
                     }
                     _ => {}
                 },
@@ -27537,6 +27564,7 @@ impl Backend {
             labels.clear(&mut encoder);
         }
         let labels_view = fg_labels.map_or(&surface_view, |labels| labels.view());
+        let labels_drawn = self.label_depth.enabled() && labels_end > 0 && ui.is_some() && self.label_depth.any();
         if !self.label_depth.enabled() {
             // AURORA_LABEL_OCCLUSION=0: over the scene, by egui-wgpu
             if labels_end > 0
@@ -27550,13 +27578,27 @@ impl Backend {
                     primitive.clip_rect = egui::Rect::NOTHING;
                 }
             }
-        } else if labels_end > 0 && ui.is_some() && self.label_depth.any() {
+        } else if labels_drawn {
             self.label_depth.render(&mut encoder, labels_view, &self.egui);
+            // frame generation: the window's image with the world labels,
+            // before the HUD attachments and the windows, to draw them on
+            // the generated frame where it has them (fg_labels.rs). Not
+            // under a modal's blur: its whole frame is interface
+            if self.ui_blur.is_none()
+                && crate::fg_labels::enabled()
+                && let FrameTarget::Offscreen(window) = &surface_tex
+                && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some())
+            {
+                self.fg_labels.capture(&self.device, &mut encoder, window, index, self.lost.get());
+            }
         }
         if let Some(labels) = fg_labels {
             labels.over(&mut encoder, &surface_view);
-            if let Some(fg) = self.fg.as_ref().filter(|_| fg_frame) {
+            if fg_frame && let Some(fg) = &mut self.fg {
                 fg.copy_labeled(&self.device, &mut encoder, &surface_view);
+                if labels_drawn && crate::fg_labels::enabled() {
+                    fg.prepare_moved(&self.device, self.lost.get());
+                }
             }
             #[cfg(windows)]
             if let (FrameTarget::Surface(t), Some(interface)) = (&surface_tex, &self.fg_hudless)
