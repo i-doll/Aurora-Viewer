@@ -175,16 +175,17 @@ fn channel(a: &Value) -> Result<i32, Error> {
 /// @shownearby hides who is around (RlvActions::canShowNearbyAgents,
 /// rlvactions.cpp), never what an object says: it closes the channels
 /// residents speak on, not the scripts' negative ones, whose lines spoken by
-/// an avatar are left out (`bridge::hide_residents`).
+/// an avatar are left out. @shownames and @showloc leave the negative ones
+/// open too, for what the user's own attachments say alone, masked like the
+/// nearby chat (`bridge::hide_restricted`).
 pub(super) fn listen_block(r: &crate::world::rlva::Rlva, channel: i32) -> Option<&'static str> {
     let public: &[&str] = if channel == 0 { &["recvchat", "recvemote"] } else { &[] };
-    let spoken: &[&str] = if channel >= 0 { &["shownearby"] } else { &[] };
-    ["shownames", "showloc"]
-        .iter()
-        .chain(spoken)
-        .chain(public)
-        .copied()
-        .find(|rule| r.has(rule))
+    let spoken: &[&str] = if channel >= 0 {
+        &["shownames", "showloc", "shownearby"]
+    } else {
+        &[]
+    };
+    spoken.iter().chain(public).copied().find(|rule| r.has(rule))
 }
 pub(super) fn gate(app: &App, n: &str, a: &Value) -> Result<(), Error> {
     let r = &app.world.rlva;

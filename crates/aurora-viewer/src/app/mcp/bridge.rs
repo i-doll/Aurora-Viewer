@@ -53,9 +53,24 @@ struct Saying {
 }
 struct Listen {
     expiry: Instant,
-    buffer: VecDeque<Value>,
+    buffer: VecDeque<Line>,
     /// The first received half of a long line, by speaker.
     halves: HashMap<Uuid, (u8, Vec<u8>)>,
+}
+
+struct Line {
+    from: Uuid,
+    name: String,
+    text: String,
+    at: Duration,
+    /// Already masked for @shownames, for @showloc.
+    masked: [bool; 2],
+}
+
+impl Line {
+    fn json(self) -> Value {
+        json!({"from_id":self.from,"from_name":self.name,"text":self.text,"time":self.at.as_secs_f64()})
+    }
 }
 
 impl Listen {
@@ -85,8 +100,13 @@ impl Listen {
         if self.buffer.len() == 100 {
             self.buffer.pop_front();
         }
-        self.buffer
-            .push_back(json!({"from_id":line.from,"from_name":line.name,"text":text,"time":at.as_secs_f64()}));
+        self.buffer.push_back(Line {
+            from: line.from,
+            name: line.name,
+            text,
+            at,
+            masked: [false; 2],
+        });
     }
 }
 
@@ -240,18 +260,29 @@ fn ended(listens: &HashMap<i32, Listen>, rlva: &crate::world::rlva::Rlva, now: I
         .collect()
 }
 
-/// Under @shownearby, leaves out what other residents said (a dialog's button
-/// comes from the avatar who pressed it): it would tell who is around.
-fn hide_residents(listen: &mut Listen, around: &HashSet<Uuid>) {
-    listen.buffer.retain(|line| {
-        !line["from_id"]
-            .as_str()
-            .and_then(|id| id.parse().ok())
-            .is_some_and(|id| around.contains(&id))
+/// Leaves out of what was heard, without a sign of it, what a restriction
+/// hides from the user. Under @shownearby, what other residents said (a
+/// dialog's button comes from the avatar who pressed it): it would tell who is
+/// around. Under @shownames and @showloc, all but what the user's own
+/// attachments said, whose names and places are masked as in the nearby chat.
+fn hide_restricted(listen: &mut Listen, world: &crate::world::World, around: &HashSet<Uuid>) {
+    let active = ["shownames", "showloc"].map(|rule| world.rlva.has(rule));
+    let private = active.contains(&true);
+    listen.buffer.retain_mut(|line| {
+        if around.contains(&line.from) || private && world.rlva_own_attachment_root(line.from).is_none() {
+            return false;
+        }
+        // Once for each restriction: a stand-in is not masked again.
+        if active.iter().zip(line.masked).any(|(active, masked)| *active && !masked) {
+            line.name = world.rlva_filter_script_text(&line.name);
+            line.text = world.rlva_filter_script_text(&line.text);
+            line.masked = active;
+        }
+        true
     });
 }
 
-/// The other residents around, for [`hide_residents`]; none without
+/// The other residents around, for [`hide_restricted`]; none without
 /// @shownearby.
 fn residents_hidden(world: &crate::world::World) -> HashSet<Uuid> {
     if !world.rlva.has("shownearby") {
@@ -301,7 +332,7 @@ pub(super) fn tick(app: &mut App) {
         if link.listens.values().any(|l| !l.buffer.is_empty()) {
             let around = residents_hidden(&app.world);
             for listen in link.listens.values_mut() {
-                hide_residents(listen, &around);
+                hide_restricted(listen, &app.world, &around);
             }
         }
     }
@@ -428,14 +459,13 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
             *s = json!({"until":t+a["wait_seconds"].as_u64().unwrap_or(0).min(30) as f64})
         }
         if !listen.buffer.is_empty() {
-            hide_residents(listen, &residents_hidden(&app.world));
+            hide_restricted(listen, &app.world, &residents_hidden(&app.world));
         }
         if listen.buffer.is_empty() && s["until"].as_f64().unwrap_or(0.) > t {
             return Ok(None);
         }
-        return Ok(Some(
-            json!({"channel":chan,"listening":true,"replies":std::mem::take(&mut listen.buffer)}),
-        ));
+        let replies: Vec<_> = listen.buffer.drain(..).map(Line::json).collect();
+        return Ok(Some(json!({"channel":chan,"listening":true,"replies":replies})));
     }
     if s.is_null() {
         if l.requests.len() >= 32 {
@@ -569,10 +599,10 @@ mod tests {
         }
         let line = heard(Uuid::from_u128(7), 1, 1, b"ok");
         listens.get_mut(&-4).expect("open").hear(line, Duration::from_secs(2));
-        assert_eq!(listens[&-4].buffer[0]["text"], "ok");
+        assert_eq!(listens[&-4].buffer[0].text, "ok");
         assert_eq!(ended(&listens, &rlva, later).len(), 2, "they still expire");
         say("@shownames=n", &mut rlva);
-        assert_eq!(ended(&listens, &rlva, now).len(), 2, "@shownames closes every channel");
+        assert_eq!(ended(&listens, &rlva, now), [5], "@shownames closes the spoken channels");
     }
 
     #[test]
@@ -590,7 +620,7 @@ mod tests {
         for from in [me, other, object] {
             listen.hear(heard(from, 1, 1, b"ok"), Duration::from_secs(2));
         }
-        hide_residents(&mut listen, &residents_hidden(&world));
+        hide_restricted(&mut listen, &world, &residents_hidden(&world));
         assert_eq!(listen.buffer.len(), 3, "unrestricted");
         world.rlva_console_input("@shownearby=n");
         assert_eq!(actions::listen_block(&world.rlva, -7823782), None);
@@ -598,14 +628,87 @@ mod tests {
         let mut closed = ended(&listens, &world.rlva, now);
         closed.sort_unstable();
         assert_eq!(closed, [0, 5]);
-        hide_residents(&mut listen, &residents_hidden(&world));
-        let from: Vec<_> = listen.buffer.iter().map(|l| l["from_id"].clone()).collect();
-        assert_eq!(from, [json!(me), json!(object)]);
-        for rule in ["shownames", "showloc"] {
-            world.rlva_console_input(&format!("@{rule}=n"));
-            assert_eq!(actions::listen_block(&world.rlva, -4), Some(rule));
-            world.rlva_console_input(&format!("@{rule}=y"));
+        hide_restricted(&mut listen, &world, &residents_hidden(&world));
+        let from: Vec<_> = listen.buffer.iter().map(|l| l.from).collect();
+        assert_eq!(from, [me, object]);
+    }
+
+    #[test]
+    fn shownames_and_showloc_leave_what_our_attachments_say_masked() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
         }
+        let region = world.main_region.expect("demo region");
+        world.regions.get_mut(&region).expect("demo region").name = "Quiet Harbour".into();
+        world.parcel_name = "Lantern Pier".into();
+        let near = world
+            .objects
+            .avatars()
+            .map(|(_, o)| o.full_id)
+            .find(|id| *id != world.agent_id)
+            .expect("a resident around");
+        world.social.avatar_names.on_legacy(near, "Near", "Tester");
+        let worn = world.objects.upsert(
+            region,
+            crate::demo::outfit_attachment(&aurora_net::AttachRequest {
+                item_id: Uuid::from_u128(0xa1),
+                point: 31,
+                add: true,
+                owner_id: Uuid::nil(),
+                flags: 31,
+                group_mask: 0,
+                everyone_mask: 0,
+                next_owner_mask: 0,
+                name: String::new(),
+                desc: String::new(),
+            }),
+        );
+        let worn = world.objects.get(worn).expect("worn").full_id;
+        assert!(world.rlva_own_attachment_root(worn).is_some());
+        let stranger = Uuid::from_u128(0xb2);
+        world.rlva.configure(true);
+
+        let now = Instant::now();
+        let said = format!("near tester|{near}|Quiet Harbour, Lantern Pier|https://maps.example.invalid/Quiet%20Harbour/1/2/3|ok");
+        let hear = || {
+            let mut listen = Listen::new(now);
+            for from in [near, stranger, world.agent_id, worn] {
+                listen.hear(heard(from, 1, 1, said.as_bytes()), Duration::ZERO);
+            }
+            listen
+        };
+        let mut heard_free = hear();
+        let mut heard_loc = hear();
+        let mut heard_both = hear();
+        hide_restricted(&mut heard_free, &world, &residents_hidden(&world));
+        assert_eq!(heard_free.buffer.len(), 4);
+        assert!(heard_free.buffer.iter().all(|l| l.text == said));
+
+        world.rlva_console_input("@showloc=n");
+        world.refresh_rlva_privacy();
+        assert_eq!(actions::listen_block(&world.rlva, -7823782), None);
+        for channel in [0, 5] {
+            assert_eq!(actions::listen_block(&world.rlva, channel), Some("showloc"));
+        }
+        for listen in [&mut heard_loc, &mut heard_both] {
+            hide_restricted(listen, &world, &residents_hidden(&world));
+            assert_eq!(listen.buffer.iter().map(|l| l.from).collect::<Vec<_>>(), [worn]);
+            let text = &listen.buffer[0].text;
+            assert!(!text.contains("Harbour") && !text.contains("Lantern"), "{text}");
+            assert!(text.starts_with(&format!("near tester|{near}|")) && text.ends_with("|ok"), "{text}");
+        }
+        let masked = heard_loc.buffer[0].text.clone();
+        hide_restricted(&mut heard_loc, &world, &residents_hidden(&world));
+        assert_eq!(heard_loc.buffer[0].text, masked);
+
+        world.rlva_console_input("@shownames=n");
+        world.refresh_rlva_privacy();
+        assert_eq!(actions::listen_block(&world.rlva, -7823782), None);
+        assert_eq!(actions::listen_block(&world.rlva, 5), Some("shownames"));
+        hide_restricted(&mut heard_both, &world, &residents_hidden(&world));
+        let text = &heard_both.buffer[0].text;
+        assert!(!text.contains("tester") && text.contains(&near.to_string()), "{text}");
     }
 
     #[test]
@@ -687,7 +790,7 @@ mod tests {
         let from = Uuid::from_u128(7);
         let mut listen = Listen::new(Instant::now());
         listen.hear(heard(from, 1, 1, "α|<x>".as_bytes()), Duration::from_secs(2));
-        let reply = listen.buffer.pop_front().expect("reply");
+        let reply = listen.buffer.pop_front().expect("reply").json();
         assert_eq!(reply, json!({"from_id":from,"from_name":"Relais é","text":"α|<x>","time":2.0}));
         for bad in [
             line(from, 1, 1, b"x").replace("</auroraBridgeChat>", "|extra</auroraBridgeChat>"),
@@ -710,8 +813,8 @@ mod tests {
         assert!(listen.buffer.is_empty());
         listen.hear(heard(a, 2, 2, &text[1..]), Duration::ZERO);
         listen.hear(heard(b, 1, 2, &text[..1]), Duration::ZERO);
-        let texts: Vec<_> = listen.buffer.iter().map(|r| (r["from_id"].clone(), r["text"].clone())).collect();
-        assert_eq!(texts, [(json!(a), json!("é")), (json!(b), json!("é"))]);
+        let texts: Vec<_> = listen.buffer.iter().map(|r| (r.from, r.text.as_str())).collect();
+        assert_eq!(texts, [(a, "é"), (b, "é")]);
         assert!(listen.halves.is_empty());
     }
 }

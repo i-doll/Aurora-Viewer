@@ -771,6 +771,19 @@ impl World {
         }
     }
 
+    /// `rlva_filter_text` for a script's text handed to a program: the
+    /// regions `@showloc` hides are also hidden as an address writes them.
+    pub fn rlva_filter_script_text(&self, text: &str) -> String {
+        let mut addresses = TextFilter::default();
+        if let Some((label, regions)) = self.rlva_slurl_hidden_regions() {
+            for region in regions.iter().filter(|name| name.contains(' ')) {
+                addresses.add(&crate::slurl::encode(region), &label);
+                addresses.add(&region.replace(' ', "+"), &label);
+            }
+        }
+        self.rlva_filter_text(&addresses.apply(text)).into_owned()
+    }
+
     pub fn rlva_filter_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
         self.rlva_filter_text_in(NameScope::World, text)
     }
