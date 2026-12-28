@@ -242,8 +242,8 @@ fn core(app: &mut App, n: &str, a: &Value) -> Reply {
             }
             app.world.notifications.push(
                 if a["tip"] == true { Kind::Info } else { Kind::Alert },
-                format!("MCP · {title}"),
-                text,
+                format!("MCP · {}", app.world.rlva_filter_addresses(title)),
+                app.world.rlva_filter_addresses(text),
                 Data::None,
             );
             Ok(json!({"shown":true}))
@@ -285,6 +285,31 @@ fn core(app: &mut App, n: &str, a: &Value) -> Reply {
             }
         }
         _ => Err(error(-32601, "Unknown tool")),
+    }
+}
+const LOCATION_NOTE: &str = "Your user's location is hidden from them by RLV @showloc. Don't tell them the region, parcel, position or a map link, in your replies or in-world.";
+
+/// The tools whose results tell where the user is.
+fn tells_location(name: &str) -> bool {
+    matches!(
+        name,
+        "agent.getLocation"
+            | "agent.isAtPlace"
+            | "camera.get"
+            | "camera.set"
+            | "movement.teleport"
+            | "movement.walkTo"
+            | "object.get"
+            | "objects.getNearby"
+            | "vision.snapshot"
+    )
+}
+fn note_location(name: &str, hidden: bool, result: &mut Value) {
+    if hidden
+        && tells_location(name)
+        && let Some(fields) = result.as_object_mut()
+    {
+        fields.insert("note".into(), json!(LOCATION_NOTE));
     }
 }
 const PLACEMENT_FAILED: i32 = -32005;
@@ -391,6 +416,7 @@ impl App {
             let mut msg = json!({"jsonrpc":"2.0","id":p.req.id});
             match result {
                 Ok(mut v) => {
+                    note_location(&p.req.name, self.world.rlva.has("showloc"), &mut v);
                     let mut content = Vec::new();
                     if p.req.name == "vision.snapshot"
                         && let Some(data) = v.as_object_mut().and_then(|o| o.remove("_image"))
@@ -413,6 +439,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_result_that_tells_the_location_says_it_is_hidden_from_the_user() {
+        for tool in tools() {
+            let name = tool["name"].as_str().unwrap();
+            let described = tool["description"].as_str().unwrap().contains("don't tell them where they are");
+            assert_eq!(tells_location(name), described, "{name}");
+            for hidden in [false, true] {
+                let mut result = json!({"a":1});
+                note_location(name, hidden, &mut result);
+                assert_eq!(result.get("note").is_some(), hidden && described, "{name}");
+            }
+        }
+    }
+
     #[test]
     fn catalogue_and_arguments() {
         let names: std::collections::HashSet<_> = tools().iter().map(|t| t["name"].as_str().unwrap()).collect();

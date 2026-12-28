@@ -545,7 +545,7 @@ fn owner_say(world: &crate::world::World, l: &mut Link, a: &Value, s: &mut Value
         if !query::valid_speaker(speaker) {
             return Err(invalid("The name takes 1–63 printable ASCII characters, without |"));
         }
-        let lines = owner_lines(string(a, "text")?).map_err(invalid)?;
+        let lines = owner_lines(&world.rlva_filter_addresses(string(a, "text")?)).map_err(invalid)?;
         if world.own_object_muted(l.object, speaker) {
             return Err(denied(
                 "Not said: the user's block list hides this name or the bridge, so they would not see it",
