@@ -2511,6 +2511,7 @@ pub(crate) fn reset_page_settings(page: Page, s: &mut Settings) {
 }
 
 /// `reset_page_settings` with the window's state, which holds RLVa's locks.
+#[cfg(test)]
 fn reset_with(page: Page, s: &mut Settings, st: &mut OptionsUi) {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
