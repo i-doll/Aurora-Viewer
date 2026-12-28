@@ -51,7 +51,7 @@ pub(crate) const POINT: u8 = 31;
 // instead of wearing two bridges with competing physics.
 // The suffix tells these scripts from upstream's own 1.45: either viewer
 // replaces the other's.
-const VERSION: &str = "1.45-idyll.1";
+const VERSION: &str = "1.45-idyll.2";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.

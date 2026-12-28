@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn catalogue_and_arguments() {
         let names: std::collections::HashSet<_> = tools().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 123);
+        assert_eq!(names.len(), 124);
         assert_eq!(names.len(), tools().len());
         let faces = &schema("object.setFaces").unwrap()["properties"]["faces"];
         assert!(valid(faces, &json!("all")));
@@ -426,6 +426,8 @@ mod tests {
         assert!(!valid(&json!({"type":"object","minProperties":1}), &json!({})));
         assert!(valid(schema("ping").unwrap(), &json!({})));
         assert!(!valid(schema("chat.send").unwrap(), &json!({"message":"a"})));
+        assert!(valid(schema("chat.ownerSay").unwrap(), &json!({"text":"a"})));
+        assert!(!valid(schema("chat.ownerSay").unwrap(), &json!({"text":"a","channel":0})));
         assert!(!valid(schema("agent.control").unwrap(), &json!({"hold_ms":-1,"controls":["fwd"]})));
         assert!(!valid(schema("money.pay").unwrap(), &json!({"amount":1})));
         assert!(!names.contains("viewer.quit"));

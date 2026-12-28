@@ -53,6 +53,8 @@ class Simulator:
         self.filename = filename
         self.now = 0.0
         self.attached = 31
+        self.name = "#Aurora Bridge v1.0"
+        self.owner_lines = []
         self.permissions = PERMISSIONS
         self.permission_requests = []
         self.messages = []
@@ -93,7 +95,9 @@ class Simulator:
             "llGenerateKey": self.key,
             "llListen": self.listen,
             "llListenRemove": lambda handle: self.listeners.pop(handle, None),
-            "llOwnerSay": self.messages.append,
+            "llOwnerSay": self.owner_say,
+            "llGetObjectName": lambda: self.name,
+            "llSetObjectName": lambda name: setattr(self, "name", name),
             "llHTTPResponse": lambda *args: self.responses.append(args),
             "llRegionSay": self.region_say,
             "llRegionSayTo": lambda *args: self.broadcasts.append(args),
@@ -122,6 +126,10 @@ class Simulator:
             functions[name] = lambda *args: None
         for name, function in functions.items():
             builtins[name] = function
+
+    def owner_say(self, text):
+        self.messages.append(text)
+        self.owner_lines.append((self.name, text))
 
     def key(self):
         self.serial += 1
@@ -279,7 +287,7 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sim.messages, [])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1)
-                self.assertIn("1.45-idyll.1|", sim.messages[0])
+                self.assertIn("1.45-idyll.2|", sim.messages[0])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1, "duplicate probes must be throttled")
 
@@ -607,6 +615,21 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sim.spoken, [(v, -1812221819, text) for v in ("say", "shout", "whisper")])
         for bad in ("send,5,say", "listen,5", "stop", "shutdown"):
             self.assertEqual(await sim.chat(bad), 400)
+
+    async def test_an_owner_say_has_its_own_name_and_the_object_keeps_its(self):
+        sim = await self.paired_query()
+        sim.owner_lines.clear()
+        encode = lambda text: base64.b64encode(text.encode()).decode()
+        name = sim.name
+        text = "é,|" + "x" * 1019
+        self.assertEqual(await sim.chat(f"own,{encode('Iris')},{encode(text)}"), 200)
+        self.assertEqual(sim.owner_lines, [("Iris", text)])
+        self.assertEqual(sim.name, name)
+        for bad in (f"own,{encode('Iris')},{encode('@detach=n')}", f"own,{encode('Iris')},", f"own,{encode('Iris')}"):
+            self.assertEqual(await sim.chat(bad), 400)
+        self.assertEqual(len(sim.owner_lines), 1)
+        self.assertEqual(sim.name, name)
+        self.assertEqual(sim.spoken, [])
 
     async def test_an_open_channel_is_relayed_until_it_is_closed_or_expires(self):
         sim = await self.paired_query()

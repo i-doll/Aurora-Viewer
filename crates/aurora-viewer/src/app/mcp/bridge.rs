@@ -37,6 +37,19 @@ struct Link {
     listens: HashMap<i32, Listen>,
     requests: HashMap<Uuid, (Instant, oneshot::Receiver<bool>)>,
     epoch: Instant,
+    /// One text at a time: the parts of two would mix, and so would their
+    /// lines when [`Saying::seen`] looks for them.
+    saying: Option<Saying>,
+}
+/// A `chat.ownerSay` on its way to the user's chat.
+struct Saying {
+    request: Uuid,
+    until: Instant,
+    object: Uuid,
+    lines: usize,
+    /// The first nearby line that can be one of its own.
+    from: u64,
+    since: std::time::SystemTime,
 }
 struct Listen {
     expiry: Instant,
@@ -79,10 +92,20 @@ impl Listen {
 
 impl Link {
     fn post(&self, request: ChatRequest) -> oneshot::Receiver<bool> {
+        self.post_all(vec![request])
+    }
+    /// One after the other, so that the lines arrive in order.
+    fn post_all(&self, requests: Vec<ChatRequest>) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
         let endpoint = self.endpoint.clone();
         self.runtime.spawn(async move {
-            let _ = tx.send(query::send(endpoint, Query::Chat(request)).await.is_ok());
+            for request in requests {
+                if query::send(endpoint.clone(), Query::Chat(request)).await.is_err() {
+                    let _ = tx.send(false);
+                    return;
+                }
+            }
+            let _ = tx.send(true);
         });
         rx
     }
@@ -105,6 +128,65 @@ impl Drop for Link {
     fn drop(&mut self) {
         self.close()
     }
+}
+
+impl Saying {
+    /// How many of its lines the user got, in the nearby chat and in the
+    /// script debug window (which takes them with that preference on). The
+    /// bridge says nothing else that shows.
+    fn seen(&self, world: &crate::world::World) -> (usize, usize) {
+        let ours = |line: &&crate::world::ChatLine| {
+            line.source == self.object && matches!(line.kind, crate::world::ChatKind::Object(ChatType::OwnerSay))
+        };
+        let skip = self.from.saturating_sub(world.chat_clock.first) as usize;
+        (
+            world.chat.iter().skip(skip).filter(ours).count(),
+            world
+                .script_debug
+                .lines
+                .iter()
+                .filter(|l| l.time >= self.since)
+                .filter(ours)
+                .count(),
+        )
+    }
+}
+
+const MAX_OWNER_SAY_BYTES: usize = 4096;
+
+/// A line the viewer would take for RLV commands or for a bridge's own
+/// message, instead of showing it.
+fn swallowed(line: &str) -> bool {
+    ["@", "<aurora", "<bridge", "<clientAO"].iter().any(|tag| line.starts_with(tag))
+}
+
+/// The lines `text` is said in: llOwnerSay cuts one at 1024 bytes. Split at a
+/// space when there is one in the second half, always between characters, and
+/// never so that a line starts with what [`swallowed`] refuses.
+fn owner_lines(text: &str) -> Result<Vec<String>, &'static str> {
+    let mut rest = text.trim();
+    if rest.is_empty() || rest.len() > MAX_OWNER_SAY_BYTES || rest.contains('\0') {
+        return Err("Expected 1–4096 UTF-8 bytes, not only spaces");
+    }
+    if swallowed(rest) {
+        return Err(
+            "The text can't start with @ (the viewer would run it as an RLV command) or with a bridge tag: put another character first",
+        );
+    }
+    let mut lines = Vec::new();
+    while rest.len() > MAX_CHAT_BYTES {
+        let fits = |cut: &usize| !swallowed(rest[*cut..].trim_start());
+        let cuts = || (1..=MAX_CHAT_BYTES).rev().filter(|cut| rest.is_char_boundary(*cut)).filter(fits);
+        let cut = cuts()
+            .take_while(|cut| *cut > MAX_CHAT_BYTES / 2)
+            .find(|cut| rest[*cut..].starts_with(char::is_whitespace))
+            .or_else(|| cuts().next())
+            .ok_or("The text is too long to split without a line starting with @: shorten it")?;
+        lines.push(rest[..cut].trim_end().to_owned());
+        rest = rest[cut..].trim_start();
+    }
+    lines.push(rest.to_owned());
+    Ok(lines)
 }
 
 /// One `<auroraBridgeChat>` line of `query.lsl`: a whole message or half.
@@ -204,6 +286,7 @@ pub(super) fn tick(app: &mut App) {
             listens: HashMap::new(),
             requests: HashMap::new(),
             epoch: Instant::now(),
+            saying: None,
         });
     }
     if let Some(link) = &mut b.link {
@@ -229,6 +312,86 @@ pub(super) fn poll(app: &mut App, name: &str, a: &Value, state: &mut Value) -> O
         Err(e) => Some(Err(e)),
     }
 }
+/// Waits until the viewer has shown the lines: the bridge's answer says only
+/// that they were said, and a block, a filter or a setting may still take them.
+fn owner_say(world: &crate::world::World, l: &mut Link, a: &Value, s: &mut Value) -> Result<Option<Value>, Error> {
+    let now = Instant::now();
+    if s.is_null() {
+        let speaker = a["name"].as_str().unwrap_or("Iris").trim();
+        if !query::valid_speaker(speaker) {
+            return Err(invalid("The name takes 1–63 printable ASCII characters, without |"));
+        }
+        let lines = owner_lines(string(a, "text")?).map_err(invalid)?;
+        if world.own_object_muted(l.object, speaker) {
+            return Err(denied(
+                "Not said: the user's block list hides this name or the bridge, so they would not see it",
+            ));
+        }
+        if l.saying.as_ref().is_some_and(|saying| saying.until > now) {
+            return Err(busy("Another chat.ownerSay is still being said"));
+        }
+        let request = Uuid::new_v4();
+        let until = now + Duration::from_secs(25);
+        l.saying = Some(Saying {
+            request,
+            until,
+            object: l.object,
+            lines: lines.len(),
+            from: world.chat_clock.first + world.chat.len() as u64,
+            since: std::time::SystemTime::now(),
+        });
+        let rx = l.post_all(
+            lines
+                .into_iter()
+                .map(|text| ChatRequest::OwnerSay {
+                    name: speaker.to_owned(),
+                    text,
+                })
+                .collect(),
+        );
+        l.requests.insert(request, (until, rx));
+        *s = json!({"request":request});
+        return Ok(None);
+    }
+    let request = id(s, "request")?;
+    let expired = || missing("Bridge request expired: the user may not have seen the text, or only its start");
+    let saying = l.saying.as_mut().filter(|saying| saying.request == request).ok_or_else(expired)?;
+    if s["delivered"] != true {
+        let (_, rx) = l.requests.get_mut(&request).ok_or_else(expired)?;
+        let ok = match rx.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => return Ok(None),
+            result => result.unwrap_or(false),
+        };
+        l.requests.remove(&request);
+        if !ok {
+            l.saying = None;
+            return Err(busy(
+                "Bridge delivery failed: the user may not have seen the text, or only its start",
+            ));
+        }
+        saying.until = now + Duration::from_secs(4);
+        s["delivered"] = json!(true);
+    }
+    let (nearby, debug) = saying.seen(world);
+    let lines = saying.lines;
+    if nearby + debug < lines {
+        if now < saying.until {
+            return Ok(None);
+        }
+        l.saying = None;
+        return Err(denied(format!(
+            "The bridge said it, but the viewer showed {} of its {lines} lines: a chat filter or spam protection may have taken the rest",
+            nearby + debug
+        )));
+    }
+    l.saying = None;
+    let place = if debug > 0 { "script_debug_window" } else { "nearby_chat" };
+    let mut shown = json!({"shown":true,"where":place,"lines":lines});
+    if world.rlva.has("shownames") || world.rlva.has("showloc") {
+        shown["note"] = json!("@shownames or @showloc is active: names or places in the text may be hidden from the user");
+    }
+    Ok(Some(shown))
+}
 fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Value>, Error> {
     if !app.settings.mcp.bridge_chat {
         return Err(denied("Bridge chat disabled"));
@@ -242,6 +405,9 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
         .ok_or_else(|| missing("Aurora's bridge is not ready: keep it enabled and worn, and wait for its scripts"))?;
     let now = Instant::now();
     let t = l.epoch.elapsed().as_secs_f64();
+    if name == "chat.ownerSay" {
+        return owner_say(&app.world, l, a, s);
+    }
     let all = name == "chat.stopListen" && a.get("channel").is_none();
     let chan = if all {
         0
@@ -440,6 +606,80 @@ mod tests {
             assert_eq!(actions::listen_block(&world.rlva, -4), Some(rule));
             world.rlva_console_input(&format!("@{rule}=y"));
         }
+    }
+
+    #[test]
+    fn an_owner_say_is_split_between_characters_and_never_swallowed() {
+        assert_eq!(owner_lines("  Hi — you <3 \n").unwrap(), ["Hi — you <3"]);
+        for bad in ["", " \n", "a\0", "@detach=n", " \n@detach=n", "<auroraMoveLock>1", "<bridgeURL>x"] {
+            assert!(owner_lines(bad).is_err(), "{bad:?}");
+        }
+        assert!(owner_lines(&"x".repeat(MAX_OWNER_SAY_BYTES)).is_ok());
+        assert!(owner_lines(&"x".repeat(MAX_OWNER_SAY_BYTES + 1)).is_err());
+
+        let words = "né ".repeat(900);
+        let lines = owner_lines(&words).unwrap();
+        assert_eq!(lines.join(" "), words.trim());
+        let solid = "é".repeat(1500);
+        let lines = owner_lines(&solid).unwrap();
+        assert_eq!(lines.concat(), solid);
+        assert!(lines.iter().all(|l| l.len() <= MAX_CHAT_BYTES));
+
+        // the only space, and the last boundary, both lead to a command
+        let trap = format!("{} @detach=n,{}", "x".repeat(MAX_CHAT_BYTES - 1), "y".repeat(1500));
+        let lines = owner_lines(&trap).unwrap();
+        assert!(
+            lines.len() > 2 && lines.iter().all(|l| !swallowed(l) && l.len() <= MAX_CHAT_BYTES),
+            "{lines:?}"
+        );
+        assert_eq!(lines.concat().replace(' ', ""), trap.replace(' ', ""));
+        assert!(owner_lines(&format!("x{}", "@".repeat(1500))).is_err());
+    }
+
+    #[test]
+    fn an_owner_say_counts_only_the_lines_the_user_got() {
+        use aurora_net::ChatMessage;
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (me, bridge) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        world.agent_id = me;
+        world.rlva.configure(true);
+        let say = |world: &mut crate::world::World, source_id: Uuid, name: &str, message: &str| {
+            world.apply(NetEvent::Chat(ChatMessage {
+                from_name: name.into(),
+                source_id,
+                owner_id: me,
+                source_type: ChatSourceType::Object,
+                chat_type: ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: message.into(),
+            }));
+        };
+        say(&mut world, bridge, "Iris", "an earlier one");
+        let saying = Saying {
+            request: Uuid::nil(),
+            until: Instant::now(),
+            object: bridge,
+            lines: 1,
+            from: world.chat_clock.first + world.chat.len() as u64,
+            since: std::time::SystemTime::now(),
+        };
+        say(&mut world, Uuid::from_u128(3), "Collar", "another object's");
+        say(&mut world, bridge, "Iris", "@detach=n");
+        assert_eq!(saying.seen(&world), (0, 0));
+        say(&mut world, bridge, "Iris", "Hello");
+        assert_eq!(saying.seen(&world), (1, 0));
+        let line = world.chat.back().expect("line");
+        assert_eq!((line.from.as_str(), line.text.as_str()), ("Iris", "Hello"));
+        world.script_debug.owner_say = true;
+        say(&mut world, bridge, "Iris", "Hello");
+        assert_eq!(saying.seen(&world), (1, 1));
+
+        assert!(!world.own_object_muted(bridge, "Iris"));
+        world
+            .block(bridge, "Bridge", crate::world::mutes::MuteType::Object)
+            .expect("blocked");
+        assert!(world.own_object_muted(bridge, "Iris"));
     }
 
     #[test]

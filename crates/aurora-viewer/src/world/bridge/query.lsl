@@ -6,7 +6,7 @@
 // MCP chat follows ChatSend, ChatListen and ChatStopListen of the Idyll
 // viewer's bridge (same script, v2.33, by Five, originally LGPL 2.1).
 string FOLDER = "__FOLDER__";
-string VERSION = "1.45-idyll.1";
+string VERSION = "1.45-idyll.2";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -96,6 +96,14 @@ chat(key request, list fields) {
         if (volume == "whisper") llWhisper(channel, text);
         else if (volume == "shout") llShout(channel, text);
         else llSay(channel, text);
+    } else if (action == "own" && count == 3) {
+        string line = llBase64ToString(llList2String(fields, 2));
+        // The viewer runs an owner-say line that starts with @ as RLV commands.
+        if (line == "" || llGetSubString(line, 0, 0) == "@") { llHTTPResponse(request, 400, "invalid"); return; }
+        string own = llGetObjectName();
+        llSetObjectName(llBase64ToString(llList2String(fields, 1)));
+        llOwnerSay(line);
+        llSetObjectName(own);
     } else if (action == "listen" && count == 3) {
         integer seconds = (integer)llList2String(fields, 2);
         // This script's own channels: a second listener there would share, and

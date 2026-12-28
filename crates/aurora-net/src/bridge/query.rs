@@ -59,6 +59,11 @@ pub enum Query {
 /// Chat on any channel for the MCP server, spoken and heard by the bridge.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatRequest {
+    /// A line only the wearer sees, under `name`.
+    OwnerSay {
+        name: String,
+        text: String,
+    },
     Send {
         channel: i32,
         volume: ChatVolume,
@@ -83,10 +88,18 @@ pub const MAX_CHAT_LISTENS: usize = 4;
 pub const MAX_CHAT_SECONDS: u32 = 120;
 pub const MAX_CHAT_BYTES: usize = 1023;
 
+/// What llSetObjectName keeps as it is: 63 printable ASCII characters, no `|`.
+pub fn valid_speaker(name: &str) -> bool {
+    (1..=63).contains(&name.len()) && !name.trim().is_empty() && name.bytes().all(|b| (b' '..=b'~').contains(&b) && b != b'|')
+}
+
 impl ChatRequest {
     fn valid(&self) -> bool {
         match self {
             Self::Send { text, .. } => (1..=MAX_CHAT_BYTES).contains(&text.len()) && !text.contains('\0'),
+            Self::OwnerSay { name, text } => {
+                valid_speaker(name) && (1..=MAX_CHAT_BYTES).contains(&text.len()) && !text.contains('\0') && !text.starts_with('@')
+            }
             Self::Listen { channel, seconds } => *channel != POSE_STOP_CHANNEL && (1..=MAX_CHAT_SECONDS).contains(seconds),
             Self::Stop(_) | Self::StopAll => true,
         }
@@ -101,6 +114,7 @@ impl ChatRequest {
                 };
                 format!("send,{channel},{volume},{}", STANDARD.encode(text))
             }
+            Self::OwnerSay { name, text } => format!("own,{},{}", STANDARD.encode(name), STANDARD.encode(text)),
             Self::Listen { channel, seconds } => format!("listen,{channel},{seconds}"),
             Self::Stop(channel) => format!("stop,{channel}"),
             Self::StopAll => "stopall".into(),
@@ -506,6 +520,35 @@ mod tests {
         }
         assert_eq!(listen(-5, 30).decode(b"[]"), Some(Reply::Chat));
         assert_eq!(listen(-5, 30).decode(b"[1]"), None);
+    }
+    #[test]
+    fn an_owner_say_fits_the_bridge_and_is_never_an_rlv_command() {
+        let own = |name: &str, text: &str| {
+            Query::Chat(ChatRequest::OwnerSay {
+                name: name.into(),
+                text: text.into(),
+            })
+        };
+        assert_eq!(
+            own("Iris", "hé|,").body(id(100)),
+            format!("query|{}|chat|own,SXJpcw==,aMOpfCw=", id(100))
+        );
+        let longest = own(&"n".repeat(63), &"|".repeat(MAX_CHAT_BYTES));
+        assert!(longest.valid());
+        assert!(longest.body(id(100)).len() <= MAX_BODY);
+        for (name, text) in [
+            ("Iris", "@detach=n"),
+            ("Iris", ""),
+            ("Iris", "a\0"),
+            ("", "a"),
+            ("  ", "a"),
+            ("a|b", "a"),
+            ("Íris", "a"),
+            (&"n".repeat(64), "a"),
+            ("Iris", &"x".repeat(MAX_CHAT_BYTES + 1)),
+        ] {
+            assert!(!own(name, text).valid(), "{name} {text}");
+        }
     }
     #[test]
     fn a_pose_ask_needs_distinct_labels_and_texts() {

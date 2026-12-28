@@ -179,6 +179,13 @@ impl World {
             || (!c.owner_id.is_nil() && self.mutes.text_muted(&c.owner_id, ""))
     }
 
+    /// Whether a line our own worn `object` says as `name` would be hidden.
+    pub fn own_object_muted(&self, object: Uuid, name: &str) -> bool {
+        self.mutes.text_muted(&object, name)
+            || self.root_muted(&object, flag::TEXT_CHAT)
+            || (!self.agent_id.is_nil() && self.mutes.text_muted(&self.agent_id, ""))
+    }
+
     /// A blocked source's nearby line (`chat_blocked`). An object's, or one
     /// of a blocked owner's objects, is dropped as process_chat_from_simulator
     /// drops it before anything. A resident's is marked mMuted there, and
