@@ -56,7 +56,20 @@ impl Pose {
 }
 
 pub(super) fn gate(app: &App, n: &str, a: &Value) -> Result<(), Error> {
-    check_view(&app.world.rlva, n, a).map_err(|rule| blocked(app, &rule))
+    let r = &app.world.rlva;
+    check_view(r, n, a).map_err(|rule| blocked(app, &rule))?;
+    if file_refused(r, n, a) {
+        return Err(denied(
+            "The user's own view is restricted, so your camera's pictures can't be saved to a file: leave out to_file",
+        ));
+    }
+    Ok(())
+}
+
+/// Under a restriction of the user's view, the agent's pictures stay in its
+/// own replies: a file would be one more way for the user to look.
+fn file_refused(r: &crate::world::rlva::Rlva, n: &str, a: &Value) -> bool {
+    n == "vision.snapshot" && a["camera"] == "agent" && a["to_file"] == true && r.second_camera_blocked()
 }
 
 // Like the viewer's photo tool, @showloc hides location data without
@@ -65,37 +78,38 @@ fn check_view(r: &crate::world::rlva::Rlva, n: &str, a: &Value) -> Result<(), St
     if n == "camera.clear" {
         return Ok(());
     }
-    let snapshot = n == "vision.snapshot";
-    let agent = !snapshot || a["camera"] == "agent";
     if r.has("shownames") {
         return Err("shownames".to_owned());
     }
-    // Captures with a hidden interface must not omit a scripted mask.
+    let snapshot = n == "vision.snapshot";
+    // The agent's own camera, unless it moves the viewer's (agent: true).
+    let separate = if snapshot { a["camera"] == "agent" } else { a["agent"] != true };
+    if separate {
+        return r.agent_camera_block().map_or(Ok(()), |rule| Err(rule.to_owned()));
+    }
     if snapshot {
+        // Captures with a hidden interface must not omit a scripted mask.
         for rule in ["setoverlay", "setsphere", "setcam_textures"] {
             if r.has(rule) {
                 return Err(rule.to_owned());
             }
         }
-    }
-    if snapshot && !agent && (a["hide_ui"] == false || a["show_hud"] == true) {
-        for rule in [
-            "showinv",
-            "shownametags",
-            "recvchat",
-            "recvim",
-            "shownearby",
-            "showworldmap",
-            "showminimap",
-        ] {
-            if r.has(rule) {
-                return Err(rule.to_owned());
+        if a["hide_ui"] == false || a["show_hud"] == true {
+            for rule in [
+                "showinv",
+                "shownametags",
+                "recvchat",
+                "recvim",
+                "shownearby",
+                "showworldmap",
+                "showminimap",
+            ] {
+                if r.has(rule) {
+                    return Err(rule.to_owned());
+                }
             }
         }
-    }
-    // As for Aurora's second camera, distance constraints alone aren't
-    // enough. An independent view could also defeat overlays or spheres.
-    if agent && r.second_camera_blocked() {
+    } else if r.second_camera_blocked() {
         let restrictions = r.restrictions();
         let rule = restrictions
             .iter()
@@ -111,7 +125,19 @@ fn check_view(r: &crate::world::rlva::Rlva, n: &str, a: &Value) -> Result<(), St
     Ok(())
 }
 
+const MAX_OFFSET: f32 = 512.;
+
 fn framing(app: &App, a: &Value) -> Result<(Vec3, f32), Error> {
+    if let Some(offset) = a.get("offset") {
+        if ["object_id", "avatar_id", "global_position"].iter().any(|key| a.get(key).is_some()) {
+            return Err(invalid("Specify exactly one target"));
+        }
+        let offset = actions::vector(offset)?.as_vec3();
+        if offset.length() > MAX_OFFSET {
+            return Err(invalid("The offset goes up to 512 metres"));
+        }
+        return Ok((app.world.agent.position + offset, 1.));
+    }
     let target = actions::target(app, a)?;
     if a.get("object_id").is_none() {
         return Ok((target, 1.));
@@ -528,12 +554,75 @@ mod tests {
 
         chat.message = "@camdistmax:0=n".into();
         assert!(r.receive(&chat));
-        assert!(check_view(&r, "camera.set", &json!({})).is_err());
-        assert!(check_view(&r, "vision.snapshot", &agent).is_err());
+        let moving = json!({"agent":true});
+        assert_eq!(check_view(&r, "camera.set", &moving), Err("camdistmax".to_owned()));
+        assert!(check_view(&r, "camera.set", &json!({})).is_ok());
         assert!(check_view(&r, "vision.snapshot", &json!({})).is_ok());
         chat.message = "@setoverlay=n".into();
         assert!(r.receive(&chat));
         assert_eq!(check_view(&r, "vision.snapshot", &json!({})), Err("setoverlay".to_owned()));
+        assert!(check_view(&r, "vision.snapshot", &agent).is_ok());
+    }
+
+    #[test]
+    fn the_agents_own_camera_ignores_only_how_far_and_how_dim_the_users_view_is() {
+        use aurora_net::{ChatMessage, ChatSourceType, ChatType};
+        let rules = |text: &str| {
+            let mut r = crate::world::rlva::Rlva::default();
+            r.configure(true);
+            assert!(r.receive(&ChatMessage {
+                from_name: "Camera test".into(),
+                source_id: Uuid::from_u128(1),
+                owner_id: Uuid::from_u128(2),
+                source_type: ChatSourceType::Object,
+                chat_type: ChatType::OwnerSay,
+                region: None,
+                position: Vec3::ZERO,
+                message: text.into(),
+            }));
+            r
+        };
+        let agent = json!({"camera":"agent"});
+        let file = json!({"camera":"agent","to_file":true});
+        for rule in [
+            "@camdistmax:1=n,setcam_fovmin:0.5=n,setcam_fovmax:1.0=n",
+            "@camdistmin:1=n",
+            "@setcam_origindistmax:2=n",
+            "@camzoommax:1=n",
+            "@setsphere=n",
+            "@setoverlay=n",
+        ] {
+            let r = rules(rule);
+            assert!(r.second_camera_blocked(), "{rule}");
+            for (tool, args) in [("camera.set", &json!({})), ("camera.get", &json!({})), ("vision.snapshot", &agent)] {
+                assert!(check_view(&r, tool, args).is_ok(), "{rule} {tool}");
+            }
+            assert!(check_view(&r, "camera.set", &json!({"agent":true})).is_err(), "{rule}");
+            assert!(file_refused(&r, "vision.snapshot", &file), "{rule}");
+            assert!(!file_refused(&r, "vision.snapshot", &agent), "{rule}");
+        }
+        for rule in [
+            "@setcam=n",
+            "@setcam_unlock=n",
+            "@camunlock=n",
+            "@camtextures=n",
+            "@camavdist:5=n",
+            "@showself=n",
+            "@showselfhead=n",
+            "@shownames=n",
+        ] {
+            let r = rules(rule);
+            for (tool, args) in [("camera.set", &json!({})), ("vision.snapshot", &agent)] {
+                assert!(check_view(&r, tool, args).is_err(), "{rule} {tool}");
+            }
+        }
+        let free = rules("@tplm=n");
+        assert!(!file_refused(&free, "vision.snapshot", &file));
+        assert!(!file_refused(
+            &rules("@camdistmax:1=n"),
+            "vision.snapshot",
+            &json!({"to_file":true})
+        ));
     }
 
     #[test]

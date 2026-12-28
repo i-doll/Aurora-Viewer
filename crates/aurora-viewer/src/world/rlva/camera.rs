@@ -158,6 +158,35 @@ pub fn height_offset(text: &str, pelvis_to_foot: f32) -> Option<f32> {
 /// The modifiers created without a comparator (addModifier, rlvhelper.cpp).
 const ORDERED_MODIFIERS: [&str; 4] = ["setcam_eyeoffset", "setcam_eyeoffsetscale", "setcam_focusoffset", "setcam_textures"];
 
+/// The rules that bound the camera itself.
+const BOUNDS: [&str; 13] = [
+    "setcam_unlock",
+    "setcam_avdistmin",
+    "setcam_avdistmax",
+    "setcam_origindistmin",
+    "setcam_origindistmax",
+    "setcam_eyeoffset",
+    "setcam_focusoffset",
+    "setcam_mouselook",
+    "setcam_fovmin",
+    "setcam_fovmax",
+    "setcam_pitchmin",
+    "setcam_pitchmax",
+    "setcam_yaw",
+];
+/// The rules on what the view may show. (`has` reads the older names, such as
+/// `@camdistmax`, as these.)
+const VIEWS: [&str; 8] = [
+    "setcam",
+    "setcam_avdist",
+    "setcam_textures",
+    "setcam_eyeoffsetscale",
+    "setsphere",
+    "setoverlay",
+    "showself",
+    "showselfhead",
+];
+
 impl Rlva {
     /// LLVOAvatar::isRlvSilhouette (indra/newview/llvoavatar.cpp): on while
     /// any object holds `@setcam_avdist`; under another object's `@setcam`
@@ -195,24 +224,7 @@ impl Rlva {
     /// Something holds the camera (@setcam) or bounds it (where it may be,
     /// what it looks at, how wide).
     pub fn camera_restricted(&self) -> bool {
-        self.camera_owner().is_some()
-            || [
-                "setcam_unlock",
-                "setcam_avdistmin",
-                "setcam_avdistmax",
-                "setcam_origindistmin",
-                "setcam_origindistmax",
-                "setcam_eyeoffset",
-                "setcam_focusoffset",
-                "setcam_mouselook",
-                "setcam_fovmin",
-                "setcam_fovmax",
-                "setcam_pitchmin",
-                "setcam_pitchmax",
-                "setcam_yaw",
-            ]
-            .iter()
-            .any(|name| self.has(name))
+        self.camera_owner().is_some() || BOUNDS.iter().any(|name| self.has(name))
     }
 
     /// The view is the object's (@setcam) or its focus is pinned on the
@@ -236,26 +248,32 @@ impl Rlva {
     /// A second camera would see around each of them; the Legacy Viewer has
     /// no such view to compare with, so this is the strictest rule.
     pub fn second_camera_blocked(&self) -> bool {
-        self.camera_restricted()
-            || [
-                "setcam",
-                "setcam_avdist",
-                "setcam_textures",
-                "setcam_eyeoffsetscale",
-                "camavdist",
-                "camtextures",
-                "camdistmin",
-                "camdistmax",
-                "camzoommin",
-                "camzoommax",
-                "camunlock",
-                "setsphere",
-                "setoverlay",
-                "showself",
-                "showselfhead",
-            ]
+        self.camera_restricted() || VIEWS.iter().any(|name| self.has(name))
+    }
+
+    /// The rule that refuses the MCP agent's own camera (`app/mcp/vision.rs`).
+    /// A deliberate, narrow exception to `second_camera_blocked`: how far and
+    /// how wide the user may look, and what dims or covers their view, do not
+    /// bound a picture the agent takes elsewhere. Every other rule still does.
+    pub fn agent_camera_block(&self) -> Option<&'static str> {
+        const USERS_OWN: [&str; 8] = [
+            "setcam_avdistmin",
+            "setcam_avdistmax",
+            "setcam_origindistmin",
+            "setcam_origindistmax",
+            "setcam_fovmin",
+            "setcam_fovmax",
+            "setsphere",
+            "setoverlay",
+        ];
+        if self.camera_owner().is_some() {
+            return Some("setcam");
+        }
+        BOUNDS
             .iter()
-            .any(|name| self.has(name))
+            .chain(&VIEWS)
+            .copied()
+            .find(|name| !USERS_OWN.contains(name) && self.has(name))
     }
 
     pub fn camera_value(&self, name: &str) -> Option<&str> {

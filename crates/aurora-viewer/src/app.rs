@@ -16092,10 +16092,13 @@ impl App {
             } else {
                 self.world.rlva.resolution_divisor.unwrap_or(1)
             },
+            // (not over the MCP agent's own camera, whose picture is only read
+            // back: Rlva::agent_camera_block)
             rlva_overlays: self
                 .world
                 .rlva_overlay_frames(Instant::now())
                 .into_iter()
+                .filter(|_| mcp_view.is_none())
                 .filter_map(|frame| {
                     self.rlva_overlay_slots
                         .get(&frame.texture)
@@ -16105,7 +16108,11 @@ impl App {
                         })
                 })
                 .collect(),
-            rlva_spheres: self.world.rlva_sphere_frames(self.camera.position, Instant::now()),
+            rlva_spheres: if mcp_view.is_some() {
+                Vec::new()
+            } else {
+                self.world.rlva_sphere_frames(self.camera.position, Instant::now())
+            },
             // the poser's hovered part, drawn from the subject's meshes
             // none in a photo: the part is the poser's interface, not the
             // scene (a photo, an item's picture included, must not carry it)
