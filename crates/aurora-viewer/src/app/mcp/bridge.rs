@@ -35,6 +35,8 @@ struct Link {
     live: bool,
     runtime: tokio::runtime::Handle,
     listens: HashMap<i32, Listen>,
+    /// Listens that ran to their end, kept until someone reads them.
+    past: HashMap<i32, Listen>,
     requests: HashMap<Uuid, (Instant, oneshot::Receiver<bool>)>,
     epoch: Instant,
     /// One text at a time: the parts of two would mix, and so would their
@@ -51,8 +53,27 @@ struct Saying {
     from: u64,
     since: std::time::SystemTime,
 }
+/// The longest `chat.listen`. The script holds one for MAX_CHAT_SECONDS only,
+/// so that it closes by itself without a viewer: this side renews it.
+const MAX_LISTEN_SECONDS: u32 = 3600;
+const HOLD: Duration = Duration::from_secs(MAX_CHAT_SECONDS as u64);
+const RENEW_RETRY: Duration = Duration::from_secs(5);
+const MAX_LINES: usize = 100;
+const MAX_PAST: usize = 16;
+
 struct Listen {
     expiry: Instant,
+    /// Until when the script certainly listens.
+    held: Instant,
+    /// The bridge answered the first request.
+    confirmed: bool,
+    /// A renewal on its way, and when it was sent.
+    renewal: Option<(Instant, oneshot::Receiver<bool>)>,
+    retry: Option<Instant>,
+    /// The script did not listen for a while: a line may be missing.
+    missed: bool,
+    /// Lines a full buffer lost.
+    dropped: usize,
     buffer: VecDeque<Line>,
     /// The first received half of a long line, by speaker.
     halves: HashMap<Uuid, (u8, Vec<u8>)>,
@@ -77,9 +98,81 @@ impl Listen {
     fn new(expiry: Instant) -> Self {
         Self {
             expiry,
+            held: expiry,
+            confirmed: false,
+            renewal: None,
+            retry: None,
+            missed: false,
+            dropped: 0,
             buffer: VecDeque::new(),
             halves: HashMap::new(),
         }
+    }
+    /// The bridge got a request that ends at `expiry`, for the first time or
+    /// again.
+    fn ask(&mut self, now: Instant, expiry: Instant) {
+        self.expiry = expiry;
+        self.held = expiry.min(now + HOLD);
+        self.renewal = None;
+        self.retry = None;
+    }
+    /// Follows the renewals. True when one is to be sent now.
+    fn renews(&mut self, now: Instant, live: bool) -> bool {
+        if let Some((sent, rx)) = &mut self.renewal {
+            match rx.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => {}
+                Ok(true) => {
+                    self.held = *sent + HOLD;
+                    self.renewal = None;
+                }
+                _ => {
+                    self.renewal = None;
+                    self.retry = Some(now + RENEW_RETRY);
+                }
+            }
+        }
+        self.missed |= now >= self.held;
+        live && self.confirmed
+            && self.renewal.is_none()
+            && self.retry.is_none_or(|at| now >= at)
+            && self.expiry > self.held
+            && self.held.saturating_duration_since(now) < HOLD / 2
+    }
+    /// The script closed its listeners, with a teleport or a reset.
+    fn interrupt(&mut self, now: Instant) {
+        self.held = now;
+        self.renewal = None;
+        self.retry = None;
+        self.missed = true;
+    }
+    /// Drops the oldest lines of a full buffer. After [`hide_restricted`]: the
+    /// count must not tell of lines it left out.
+    fn trim(&mut self) {
+        while self.buffer.len() > MAX_LINES {
+            self.buffer.pop_front();
+            self.dropped += 1;
+        }
+    }
+    /// What `chat.replies` answers. Silence is told from lost lines.
+    fn report(&mut self, channel: i32, now: Instant) -> Value {
+        let expired = self.expiry <= now;
+        let replies: Vec<_> = self.buffer.drain(..).map(Line::json).collect();
+        let mut out = json!({"channel":channel,"listening":!expired && now < self.held,"replies":replies});
+        if expired {
+            out["expired"] = json!(true);
+        } else {
+            out["expires_in"] = json!(self.expiry.saturating_duration_since(now).as_secs_f64());
+        }
+        if std::mem::take(&mut self.missed) {
+            out["interrupted"] = json!(true);
+            out["note"] = json!(
+                "The bridge stopped listening for a while (a teleport, a script reset or a lost connection), so lines may be missing. The viewer reopens the listen by itself until it expires."
+            );
+        }
+        if self.dropped > 0 {
+            out["dropped"] = json!(std::mem::take(&mut self.dropped));
+        }
+        out
     }
     fn hear(&mut self, line: Heard, at: Duration) {
         let bytes = if line.parts == 1 {
@@ -97,7 +190,7 @@ impl Listen {
             }
         };
         let Ok(text) = String::from_utf8(bytes) else { return };
-        if self.buffer.len() == 100 {
+        if self.buffer.len() >= 10 * MAX_LINES {
             self.buffer.pop_front();
         }
         self.buffer.push_back(Line {
@@ -116,9 +209,17 @@ impl Link {
     }
     /// One after the other, so that the lines arrive in order.
     fn post_all(&self, requests: Vec<ChatRequest>) -> oneshot::Receiver<bool> {
+        self.post_after(Vec::new(), requests)
+    }
+    /// Once `earlier` are answered: a renewal still on its way would reopen
+    /// the channel after its stop.
+    fn post_after(&self, earlier: Vec<oneshot::Receiver<bool>>, requests: Vec<ChatRequest>) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
         let endpoint = self.endpoint.clone();
         self.runtime.spawn(async move {
+            for sent in earlier {
+                let _ = sent.await;
+            }
             for request in requests {
                 if query::send(endpoint.clone(), Query::Chat(request)).await.is_err() {
                     let _ = tx.send(false);
@@ -137,10 +238,22 @@ impl Link {
             listen.hear(line, self.epoch.elapsed());
         }
     }
+    fn stop(&mut self, channel: i32) -> (Option<Listen>, oneshot::Receiver<bool>) {
+        let mut listen = self.listens.remove(&channel);
+        let renewal = listen.as_mut().and_then(|l| l.renewal.take()).map(|(_, rx)| rx);
+        (
+            listen,
+            self.post_after(renewal.into_iter().collect(), vec![ChatRequest::Stop(channel)]),
+        )
+    }
+    fn stop_all(&mut self) -> oneshot::Receiver<bool> {
+        let renewals = self.listens.drain().filter_map(|(_, l)| l.renewal).map(|(_, rx)| rx).collect();
+        self.post_after(renewals, vec![ChatRequest::StopAll])
+    }
     fn close(&mut self) {
+        self.past.clear();
         if !self.listens.is_empty() {
-            self.listens.clear();
-            drop(self.post(ChatRequest::StopAll));
+            drop(self.stop_all());
         }
     }
 }
@@ -251,11 +364,12 @@ impl State {
     }
 }
 
-/// The channels to close: expired, or restricted since they were opened.
+/// The channels to close: expired, restricted since they were opened, or
+/// never confirmed by the bridge.
 fn ended(listens: &HashMap<i32, Listen>, rlva: &crate::world::rlva::Rlva, now: Instant) -> Vec<i32> {
     listens
         .iter()
-        .filter(|(chan, l)| l.expiry <= now || actions::listen_block(rlva, **chan).is_some())
+        .filter(|(chan, l)| l.expiry <= now || (!l.confirmed && l.held <= now) || actions::listen_block(rlva, **chan).is_some())
         .map(|(chan, _)| *chan)
         .collect()
 }
@@ -288,6 +402,24 @@ fn hide_restricted(channel: i32, listen: &mut Listen, world: &crate::world::Worl
     });
 }
 
+/// The listens a renewed bridge takes over: its script closed them, and
+/// [`Listen::renews`] opens them again.
+fn carried(mut listens: HashMap<i32, Listen>, now: Instant) -> HashMap<i32, Listen> {
+    listens.retain(|_, l| l.confirmed);
+    listens.values_mut().for_each(|l| l.interrupt(now));
+    listens
+}
+
+/// Keeps a listen that ran to its end readable.
+fn retire(past: &mut HashMap<i32, Listen>, channel: i32, listen: Listen) {
+    past.insert(channel, listen);
+    if past.len() > MAX_PAST
+        && let Some(oldest) = past.iter().min_by_key(|(_, l)| l.expiry).map(|(chan, _)| *chan)
+    {
+        past.remove(&oldest);
+    }
+}
+
 /// The other residents around, for [`hide_restricted`]; none without
 /// @shownearby.
 fn residents_hidden(world: &crate::world::World) -> HashSet<Uuid> {
@@ -315,14 +447,26 @@ pub(super) fn tick(app: &mut App) {
             .as_ref()
             .is_none_or(|l| l.object != *object || l.endpoint.token != endpoint.token)
     {
+        let now = Instant::now();
+        let (listens, past, epoch) = b.link.as_mut().map_or_else(
+            || (HashMap::new(), HashMap::new(), now),
+            |old| {
+                (
+                    carried(std::mem::take(&mut old.listens), now),
+                    std::mem::take(&mut old.past),
+                    old.epoch,
+                )
+            },
+        );
         b.link = Some(Link {
             object: *object,
             endpoint: endpoint.clone(),
             live: true,
             runtime: app.net.runtime().clone(),
-            listens: HashMap::new(),
+            listens,
+            past,
             requests: HashMap::new(),
-            epoch: Instant::now(),
+            epoch,
             saying: None,
         });
     }
@@ -331,14 +475,36 @@ pub(super) fn tick(app: &mut App) {
         let now = Instant::now();
         link.requests.retain(|_, (until, _)| *until > now);
         for chan in ended(&link.listens, &app.world.rlva, now) {
-            link.listens.remove(&chan);
-            drop(link.post(ChatRequest::Stop(chan)));
+            if let (Some(listen), _) = link.stop(chan)
+                && listen.confirmed
+            {
+                retire(&mut link.past, chan, listen);
+            }
+        }
+        let kept = Duration::from_secs(MAX_LISTEN_SECONDS.into());
+        link.past
+            .retain(|chan, l| now < l.expiry + kept && actions::listen_block(&app.world.rlva, *chan).is_none());
+        let live = link.live;
+        let due: Vec<_> = link
+            .listens
+            .iter_mut()
+            .filter_map(|(chan, l)| l.renews(now, live).then_some(*chan))
+            .collect();
+        for channel in due {
+            let rx = link.post(ChatRequest::Listen {
+                channel,
+                seconds: MAX_CHAT_SECONDS,
+            });
+            if let Some(listen) = link.listens.get_mut(&channel) {
+                listen.renewal = Some((now, rx));
+            }
         }
         // each frame, not when they are read: the speaker may have left
-        if link.listens.values().any(|l| !l.buffer.is_empty()) {
+        if link.listens.values().chain(link.past.values()).any(|l| !l.buffer.is_empty()) {
             let around = residents_hidden(&app.world);
-            for (chan, listen) in &mut link.listens {
+            for (chan, listen) in link.listens.iter_mut().chain(&mut link.past) {
                 hide_restricted(*chan, listen, &app.world, &around);
+                listen.trim();
             }
         }
     }
@@ -438,7 +604,7 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
         .bridge
         .link
         .as_mut()
-        .filter(|l| l.live)
+        .filter(|l| l.live || name == "chat.replies")
         .ok_or_else(|| missing("Aurora's bridge is not ready: keep it enabled and worn, and wait for its scripts"))?;
     let now = Instant::now();
     let t = l.epoch.elapsed().as_secs_f64();
@@ -455,9 +621,16 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
             .ok_or_else(|| invalid("Invalid channel"))?
     };
     if name == "chat.replies" {
+        if let Some(mut listen) = l.past.remove(&chan).filter(|_| !l.listens.contains_key(&chan)) {
+            hide_restricted(chan, &mut listen, &app.world, &residents_hidden(&app.world));
+            listen.trim();
+            return Ok(Some(listen.report(chan, now)));
+        }
         let Some(listen) = l.listens.get_mut(&chan) else {
             if s.is_null() {
-                return Err(missing("Call chat.listen first"));
+                return Err(missing(
+                    "No listen on this channel: it was never opened, was stopped or already read to its end, or a relog, a restart or a restriction closed it, and then lines may have been lost. Call chat.listen",
+                ));
             }
             return Ok(Some(json!({"channel":chan,"listening":false,"replies":[]})));
         };
@@ -466,17 +639,18 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
         }
         if !listen.buffer.is_empty() {
             hide_restricted(chan, listen, &app.world, &residents_hidden(&app.world));
+            listen.trim();
         }
-        if listen.buffer.is_empty() && s["until"].as_f64().unwrap_or(0.) > t {
+        if listen.buffer.is_empty() && !listen.missed && s["until"].as_f64().unwrap_or(0.) > t {
             return Ok(None);
         }
-        let replies: Vec<_> = listen.buffer.drain(..).map(Line::json).collect();
-        return Ok(Some(json!({"channel":chan,"listening":true,"replies":replies})));
+        return Ok(Some(listen.report(chan, now)));
     }
     if s.is_null() {
         if l.requests.len() >= 32 {
             return Err(busy("Bridge busy"));
         }
+        let mut earlier = None;
         let request = match name {
             "chat.send" => {
                 let msg = string(a, "message")?;
@@ -505,22 +679,35 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
                 let seconds = a["seconds"]
                     .as_u64()
                     .filter(|s| *s > 0)
-                    .map_or(30, |s| s.min(MAX_CHAT_SECONDS.into()) as u32);
+                    .map_or(30, |s| s.min(MAX_LISTEN_SECONDS.into()) as u32);
                 let expiry = now + Duration::from_secs(seconds.into());
-                l.listens.entry(chan).or_insert_with(|| Listen::new(expiry)).expiry = expiry;
-                ChatRequest::Listen { channel: chan, seconds }
+                let unread = l.past.remove(&chan);
+                let listen = l.listens.entry(chan).or_insert_with(|| {
+                    let mut listen = Listen::new(expiry);
+                    if let Some(old) = unread {
+                        (listen.buffer, listen.missed, listen.dropped) = (old.buffer, old.missed, old.dropped);
+                    }
+                    listen
+                });
+                listen.ask(now, expiry);
+                ChatRequest::Listen {
+                    channel: chan,
+                    seconds: seconds.min(MAX_CHAT_SECONDS),
+                }
             }
             "chat.stopListen" if all => {
-                l.listens.clear();
+                l.past.clear();
+                earlier = Some(l.stop_all());
                 ChatRequest::StopAll
             }
             "chat.stopListen" => {
-                l.listens.remove(&chan);
+                l.past.remove(&chan);
+                earlier = Some(l.stop(chan).1);
                 ChatRequest::Stop(chan)
             }
             _ => return Err(invalid("Unknown bridge chat operation")),
         };
-        let rx = l.post(request);
+        let rx = earlier.unwrap_or_else(|| l.post(request));
         let request = Uuid::new_v4();
         l.requests.insert(request, (now + Duration::from_secs(15), rx));
         *s = json!({"request":request});
@@ -535,8 +722,14 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
         };
         l.requests.remove(&request);
         if !ok {
-            if name == "chat.listen" {
-                l.listens.remove(&chan);
+            if name == "chat.listen"
+                && let Some(listen) = l.listens.get_mut(&chan)
+            {
+                // one already open keeps its lines, and is renewed
+                match listen.confirmed {
+                    true => listen.interrupt(now),
+                    false => drop(l.listens.remove(&chan)),
+                }
             }
             return Err(busy("Bridge delivery failed"));
         }
@@ -546,7 +739,11 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
         "chat.send" => Ok(Some(json!({"sent":true}))),
         "chat.stopListen" => Ok(Some(json!({"stopped":true}))),
         _ => {
-            let listen = l.listens.get(&chan).ok_or_else(|| missing("Bridge listener closed or refused"))?;
+            let listen = l
+                .listens
+                .get_mut(&chan)
+                .ok_or_else(|| missing("Bridge listener closed or refused"))?;
+            listen.confirmed = true;
             Ok(Some(
                 json!({"channel":chan,"listening":true,"confirmed":true,"expires_in":listen.expiry.saturating_duration_since(now).as_secs_f64()}),
             ))
@@ -746,6 +943,91 @@ mod tests {
             assert_eq!(hear(&world), [(me, said.clone())], "{rule}");
             world.rlva_console_input(&format!("@{rule}=y"));
         }
+    }
+
+    #[test]
+    fn a_long_listen_is_renewed_and_tells_when_it_was_interrupted() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut listen = Listen::new(at(3600));
+        listen.ask(start, at(3600));
+        assert!(!listen.renews(at(70), true), "not confirmed yet");
+        listen.confirmed = true;
+        assert!(!listen.renews(at(10), true));
+        assert!(!listen.renews(at(70), false), "no bridge to ask");
+        assert!(listen.renews(at(70), true));
+        let (tx, rx) = oneshot::channel();
+        listen.renewal = Some((at(70), rx));
+        assert!(!listen.renews(at(71), true), "one at a time");
+        tx.send(true).unwrap();
+        assert!(!listen.renews(at(72), true));
+        assert_eq!(listen.held, at(190));
+        assert!(!listen.missed);
+
+        let (tx, rx) = oneshot::channel();
+        listen.renewal = Some((at(140), rx));
+        tx.send(false).unwrap();
+        assert!(!listen.renews(at(141), true));
+        assert!(listen.renews(at(147), true), "tried again");
+        assert!(!listen.missed);
+        listen.renews(at(191), true);
+        let report = listen.report(4621, at(191));
+        assert_eq!((&report["interrupted"], &report["listening"]), (&json!(true), &json!(false)));
+        listen.renews(at(192), true);
+        assert_eq!(listen.report(4621, at(192))["interrupted"], true, "for as long as it lasts");
+        let (tx, rx) = oneshot::channel();
+        listen.renewal = Some((at(192), rx));
+        tx.send(true).unwrap();
+        listen.renews(at(193), true);
+        listen.report(4621, at(193));
+        let quiet = listen.report(4621, at(194));
+        assert_eq!(quiet, json!({"channel":4621,"listening":true,"replies":[],"expires_in":3406.0}));
+
+        let mut last = Listen::new(at(150));
+        last.confirmed = true;
+        last.held = at(200);
+        assert!(!last.renews(at(145), true), "held past its end");
+    }
+
+    #[test]
+    fn a_new_bridge_takes_over_the_confirmed_listens_with_their_lines() {
+        let now = Instant::now();
+        let mut open = Listen::new(now + Duration::from_secs(600));
+        open.confirmed = true;
+        open.hear(heard(Uuid::from_u128(1), 1, 1, b"Yes"), Duration::ZERO);
+        let pending = Listen::new(now + Duration::from_secs(600));
+        let mut listens = carried([(4621, open), (7, pending)].into(), now);
+        assert_eq!(listens.keys().collect::<Vec<_>>(), [&4621]);
+        let listen = listens.get_mut(&4621).unwrap();
+        assert!(listen.renews(now, true), "opened again at once");
+        let report = listen.report(4621, now);
+        assert_eq!(
+            (&report["replies"][0]["text"], &report["interrupted"]),
+            (&json!("Yes"), &json!(true))
+        );
+    }
+
+    #[test]
+    fn a_listen_past_its_end_keeps_its_lines_and_a_full_one_counts_the_lost() {
+        let now = Instant::now();
+        let mut listen = Listen::new(now);
+        for _ in 0..MAX_LINES + 3 {
+            listen.hear(heard(Uuid::from_u128(1), 1, 1, b"a"), Duration::ZERO);
+        }
+        listen.trim();
+        let mut past = HashMap::new();
+        retire(&mut past, 4621, listen);
+        let report = past.get_mut(&4621).unwrap().report(4621, now);
+        assert_eq!(report["replies"].as_array().unwrap().len(), MAX_LINES);
+        assert_eq!(
+            (&report["dropped"], &report["expired"], &report["listening"]),
+            (&json!(3), &json!(true), &json!(false))
+        );
+        for chan in 1..=MAX_PAST as i32 {
+            retire(&mut past, chan, Listen::new(now + Duration::from_secs(1)));
+        }
+        assert_eq!(past.len(), MAX_PAST);
+        assert!(!past.contains_key(&4621), "the oldest goes first");
     }
 
     #[test]
