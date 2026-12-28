@@ -103,10 +103,16 @@ fn channel(a: &Value) -> Result<i32, Error> {
 }
 /// The restriction that keeps a listener on `channel` closed. What is said on
 /// other channels is not the public chat of @recvchat and @recvemote.
+/// @shownearby hides who is around (RlvActions::canShowNearbyAgents,
+/// rlvactions.cpp), never what an object says: it closes the channels
+/// residents speak on, not the scripts' negative ones, whose lines spoken by
+/// an avatar are left out (`bridge::hide_residents`).
 pub(super) fn listen_block(r: &crate::world::rlva::Rlva, channel: i32) -> Option<&'static str> {
     let public: &[&str] = if channel == 0 { &["recvchat", "recvemote"] } else { &[] };
-    ["shownames", "shownearby", "showloc"]
+    let spoken: &[&str] = if channel >= 0 { &["shownearby"] } else { &[] };
+    ["shownames", "showloc"]
         .iter()
+        .chain(spoken)
         .chain(public)
         .copied()
         .find(|rule| r.has(rule))

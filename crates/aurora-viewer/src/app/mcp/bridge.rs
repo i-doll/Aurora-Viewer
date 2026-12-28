@@ -21,7 +21,7 @@ use aurora_net::{
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::sync::oneshot;
 
 #[derive(Default)]
@@ -158,6 +158,30 @@ fn ended(listens: &HashMap<i32, Listen>, rlva: &crate::world::rlva::Rlva, now: I
         .collect()
 }
 
+/// Under @shownearby, leaves out what other residents said (a dialog's button
+/// comes from the avatar who pressed it): it would tell who is around.
+fn hide_residents(listen: &mut Listen, around: &HashSet<Uuid>) {
+    listen.buffer.retain(|line| {
+        !line["from_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .is_some_and(|id| around.contains(&id))
+    });
+}
+
+/// The other residents around, for [`hide_residents`]; none without
+/// @shownearby.
+fn residents_hidden(world: &crate::world::World) -> HashSet<Uuid> {
+    if !world.rlva.has("shownearby") {
+        return HashSet::new();
+    }
+    crate::world::radar::sightings(world)
+        .into_iter()
+        .map(|s| s.id)
+        .filter(|id| *id != world.agent_id)
+        .collect()
+}
+
 pub(super) fn tick(app: &mut App) {
     let enabled = app.settings.mcp.bridge_chat && !app.demo && app.in_world();
     let peer = app.bridge_runtime.chat_peer();
@@ -189,6 +213,13 @@ pub(super) fn tick(app: &mut App) {
         for chan in ended(&link.listens, &app.world.rlva, now) {
             link.listens.remove(&chan);
             drop(link.post(ChatRequest::Stop(chan)));
+        }
+        // each frame, not when they are read: the speaker may have left
+        if link.listens.values().any(|l| !l.buffer.is_empty()) {
+            let around = residents_hidden(&app.world);
+            for listen in link.listens.values_mut() {
+                hide_residents(listen, &around);
+            }
         }
     }
 }
@@ -229,6 +260,9 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
         };
         if s.is_null() {
             *s = json!({"until":t+a["wait_seconds"].as_u64().unwrap_or(0).min(30) as f64})
+        }
+        if !listen.buffer.is_empty() {
+            hide_residents(listen, &residents_hidden(&app.world));
         }
         if listen.buffer.is_empty() && s["until"].as_f64().unwrap_or(0.) > t {
             return Ok(None);
@@ -373,6 +407,39 @@ mod tests {
         assert_eq!(ended(&listens, &rlva, later).len(), 2, "they still expire");
         say("@shownames=n", &mut rlva);
         assert_eq!(ended(&listens, &rlva, now).len(), 2, "@shownames closes every channel");
+    }
+
+    #[test]
+    fn shownearby_leaves_the_scripts_channels_open_but_hides_who_speaks_there() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let region: aurora_net::RegionHandle = 1;
+        world.main_region = Some(region);
+        world.rlva.configure(true);
+        let (me, other, object) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        world.agent_id = me;
+        world.coarse.insert(region, vec![(me, glam::Vec3::ZERO), (other, glam::Vec3::ONE)]);
+        let now = Instant::now();
+        let listens: HashMap<i32, Listen> = [0, 5, -4].map(|chan| (chan, Listen::new(now + Duration::from_secs(60)))).into();
+        let mut listen = Listen::new(now);
+        for from in [me, other, object] {
+            listen.hear(heard(from, 1, 1, b"ok"), Duration::from_secs(2));
+        }
+        hide_residents(&mut listen, &residents_hidden(&world));
+        assert_eq!(listen.buffer.len(), 3, "unrestricted");
+        world.rlva_console_input("@shownearby=n");
+        assert_eq!(actions::listen_block(&world.rlva, -7823782), None);
+        assert_eq!(actions::listen_block(&world.rlva, 0), Some("shownearby"));
+        let mut closed = ended(&listens, &world.rlva, now);
+        closed.sort_unstable();
+        assert_eq!(closed, [0, 5]);
+        hide_residents(&mut listen, &residents_hidden(&world));
+        let from: Vec<_> = listen.buffer.iter().map(|l| l["from_id"].clone()).collect();
+        assert_eq!(from, [json!(me), json!(object)]);
+        for rule in ["shownames", "showloc"] {
+            world.rlva_console_input(&format!("@{rule}=n"));
+            assert_eq!(actions::listen_block(&world.rlva, -4), Some(rule));
+            world.rlva_console_input(&format!("@{rule}=y"));
+        }
     }
 
     #[test]
