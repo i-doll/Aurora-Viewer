@@ -27,6 +27,9 @@ pub fn page(cx: &mut Cx) {
             (true, false) => tr!("rlva-toggle-disabled-next-login"),
             (false, _) => tr!("rlva-login-hint"),
         });
+        if cx.st.rlva_running {
+            cx.note(tr!("rlva-kept-on"));
+        }
         cx.link_as("rlva.tools")
             .keywords("RLVa RLV console locks exceptions modifiers")
             .opens()

@@ -349,7 +349,8 @@ impl DebugSettingsUi {
         }
         ui.add_space(8.0);
 
-        let locked = locks.locked(&entry.key);
+        let kept_on = locks.keeps_on(&entry.key, entry.value == serde_json::Value::Bool(true));
+        let locked = kept_on || locks.locked(&entry.key);
         let edited = ui.add_enabled_ui(!locked, |ui| self.editor(ui, p, &entry)).inner;
         let mut changed = false;
         if let Some(value) = edited {
@@ -357,7 +358,12 @@ impl DebugSettingsUi {
         }
         if locked {
             ui.add_space(4.0);
-            ui.label(RichText::new(tr!("debug-settings-rlva-locked")).size(11.5).color(p.muted));
+            let why = if kept_on {
+                tr!("rlva-kept-on")
+            } else {
+                tr!("debug-settings-rlva-locked")
+            };
+            ui.label(RichText::new(why).size(11.5).color(p.muted));
         }
         if let Some(reason) = &self.refused {
             ui.add_space(4.0);

@@ -22281,6 +22281,7 @@ impl App {
         }
         self.options_ui.rlva_restrictions = self.world.rlva.restrictions();
         self.options_ui.mcp_listening = self.mcp.listening();
+        self.options_ui.rlva_running = self.rlva_switch.running();
         self.options_ui.rlva_waits = self.rlva_switch.waiting(self.settings.rlva_enabled, self.rlva_can_enable());
         crate::world::rlva::modifiers::hide_texture_ids(&mut self.options_ui.rlva_restrictions, || {
             crate::world::inventory::asset_ids::AssetIds::per_frame(&self.world)

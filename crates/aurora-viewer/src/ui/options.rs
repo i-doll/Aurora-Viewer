@@ -495,6 +495,8 @@ pub struct OptionsUi {
     /// RLVa's switch differs from what runs and waits for the next start
     /// (world/rlva/switch.rs): its row says so.
     pub rlva_waits: bool,
+    /// RLVa runs in this session: the switches that restrict stay on.
+    pub rlva_running: bool,
     pub mcp_listening: Option<u16>,
     pub rlva_camera_preset_locked: bool,
     pub rlva_camera_fov_locked: bool,
@@ -2505,13 +2507,17 @@ pub(crate) fn run_ui(ctx: &egui::Context, raw: egui::RawInput, body: impl FnMut(
 /// The reset of a page, outside the window (tests of the settings).
 #[cfg(test)]
 pub(crate) fn reset_page_settings(page: Page, s: &mut Settings) {
+    reset_with(page, s, &mut OptionsUi::default());
+}
+
+/// `reset_page_settings` with the window's state, which holds RLVa's locks.
+fn reset_with(page: Page, s: &mut Settings, st: &mut OptionsUi) {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let d = Settings::default();
-    let mut st = OptionsUi::default();
     let mut r = OptionsResult::default();
     run_ui(&ctx, egui::RawInput::default(), |ui| {
-        reset_rows(ui, &p, s, &d, &mut st, &mut r, Some(page));
+        reset_rows(ui, &p, s, &d, st, &mut r, Some(page));
         st.after_reset(page, s, &mut r);
     });
 }
@@ -3703,7 +3709,10 @@ fn undo_bar(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut OptionsUi
         {
             match undo.before {
                 Before::Settings(before) => {
-                    *s = *before;
+                    let now = std::mem::replace(s, *before);
+                    if st.rlva_running {
+                        crate::settings::registry::keep_restricting(s, now);
+                    }
                     for page in Page::ALL {
                         st.after_reset(page, s, r);
                     }

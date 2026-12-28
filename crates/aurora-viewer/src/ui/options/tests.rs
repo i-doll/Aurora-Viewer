@@ -2165,6 +2165,10 @@ fn the_demo_opens_the_page_asked() {
 /// The confirmation of a restore, with `untick` clicked first, then its
 /// "Restore" button: the settings in the end, and what the app is asked.
 fn confirm_restore(s: &mut Settings, untick: Option<&str>) -> Option<backup::Restored> {
+    confirm_restore_in(OptionsUi::default(), s, untick)
+}
+
+fn confirm_restore_in(st: OptionsUi, s: &mut Settings, untick: Option<&str>) -> Option<backup::Restored> {
     use crate::settings::backup::Backup;
     let other = Settings {
         draw_distance: 300.0,
@@ -2174,7 +2178,7 @@ fn confirm_restore(s: &mut Settings, untick: Option<&str>) -> Option<backup::Res
     let backup = Backup::parse(&Backup::new(&other, Some("layout".into())).to_bytes().unwrap()).unwrap();
     let mut st = OptionsUi {
         restore: Some(backup::Pending::new(backup, None)),
-        ..Default::default()
+        ..st
     };
     let mut r = OptionsResult::default();
     let p = crate::theme::Theme::default().palette();
@@ -2199,6 +2203,25 @@ fn confirm_restore(s: &mut Settings, untick: Option<&str>) -> Option<backup::Res
     }
     assert!(st.restore.is_none(), "the confirmation closes");
     r.restored
+}
+
+/// A backup with RLVa off is no way out of a session under RLVa.
+#[test]
+fn a_restore_keeps_on_what_rlva_holds() {
+    for running in [true, false] {
+        let mut s = Settings {
+            rlva_enabled: true,
+            ..Default::default()
+        };
+        s.rlva.profile_commands = true;
+        let st = OptionsUi {
+            rlva_running: running,
+            ..Default::default()
+        };
+        confirm_restore_in(st, &mut s, None).expect("restored");
+        assert_eq!(s.draw_distance, 300.0);
+        assert_eq!((s.rlva_enabled, s.rlva.profile_commands), (running, running));
+    }
 }
 
 #[test]
@@ -4023,6 +4046,30 @@ fn a_close_outside_while_the_interface_is_hidden_saves_once() {
     assert!(!panel);
     assert!(!watch.closed(&ctx, panel, true), "saved already");
     assert!(!watch.closed(&ctx, panel, false));
+}
+
+/// Neither a page's reset nor a row turns off a switch that lets objects
+/// restrict the user, while RLVa runs.
+#[test]
+fn rlva_switches_that_restrict_stay_on_in_a_session() {
+    let mut s = Settings {
+        rlva_enabled: true,
+        ..Settings::default()
+    };
+    s.rlva.profile_commands = true;
+    s.rlva.debug_commands = true;
+    let reset = |s: &mut Settings, running: bool| {
+        let mut st = OptionsUi {
+            rlva_running: running,
+            ..OptionsUi::default()
+        };
+        reset_with(Page::Rlva, s, &mut st);
+    };
+    reset(&mut s, true);
+    assert!(s.rlva_enabled && s.rlva.profile_commands, "kept on");
+    assert!(!s.rlva.debug_commands, "restricts nothing");
+    reset(&mut s, false);
+    assert!(!s.rlva_enabled && !s.rlva.profile_commands);
 }
 
 #[test]

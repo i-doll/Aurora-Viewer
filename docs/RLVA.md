@@ -461,6 +461,18 @@ Differences from Idyll:
 - `@setprofileimage` needs the region's `AgentProfile` capability.
 - `@setweather` and `@getweather` are not supported.
 
+### Switches that stay on
+
+While RLVa runs in a session, these switches of Preferences > RLVa cannot be
+turned off until the user logs out: Enable RLVa, the experimental command set,
+"Let scripts change or lock your profile", Lock Mouselook at zero camera
+distance, environment locks and temporary attachments. One that is off can be
+turned on, and then stays on. A reset and its undo, a
+restored settings backup and Debug Settings follow the same rule
+(`settings::registry::Locks::keeps_on`). The other switches only
+change what is shown or answered, or tighten a rule when turned off
+(out-of-character chat), and stay free.
+
 `getcommand` advertises the handlers actually present. `version` retains the
 legacy RestrainedLife prefix; `versionnew` uses RestrainedLove. `versionnum`
 returns `3040300`, or `2092800` for a matching worn creator/name compatibility

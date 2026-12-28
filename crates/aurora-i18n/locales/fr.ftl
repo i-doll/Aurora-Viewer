@@ -15886,6 +15886,7 @@ rlva-experimental = Activer les commandes expérimentales
 rlva-experimental-hint = Utiliser les commandes étendues de référence, activées par défaut. La désactivation refuse ces commandes ; les restrictions existantes peuvent encore être retirées ou effacées.
 rlva-profile-commands = Laisser les scripts modifier ou verrouiller votre profil
 rlva-profile-commands-hint = Des objets peuvent définir votre image de profil, choisir ce que lisent les autres quand votre message privé est bloqué et vous empêcher de modifier votre profil, vos favoris et votre nom d’affichage.
+rlva-kept-on = Les options qui permettent aux objets de vous restreindre restent activées jusqu’à la déconnexion.
 rlva-lock-mouselook = Verrouiller la vue subjective à distance de caméra nulle
 rlva-lock-mouselook-hint = Passer automatiquement en vue subjective et y rester tant qu’un objet limite la distance de la caméra à zéro. Si cette option a activé la vue subjective, le zoom précédent est rétabli à la levée de la limite. La vue subjective doit être autorisée.
 rlva-debug-commands = Journaliser les commandes RLVa reçues

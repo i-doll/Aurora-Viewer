@@ -124,16 +124,44 @@ pub struct Locks {
     /// Any restriction is held: stricter than the Legacy Viewer, where RLVa's
     /// own settings only apply at the next start.
     pub restricted: bool,
+    /// RLVa runs in this session: `keeps_on`.
+    pub running: bool,
+}
+
+/// The switches that let objects restrict the user, or make a restriction
+/// hold. RLVa's other switches only change what is shown or answered.
+const RESTRICTING: &[(&str, fn(&mut Settings) -> &mut bool)] = &[
+    ("rlva_enabled", |s| &mut s.rlva_enabled),
+    ("rlva.experimental_commands", |s| &mut s.rlva.experimental_commands),
+    ("rlva.profile_commands", |s| &mut s.rlva.profile_commands),
+    ("rlva.lock_mouselook", |s| &mut s.rlva.lock_mouselook),
+    ("rlva.allow_environment_locks", |s| &mut s.rlva.allow_environment_locks),
+    ("rlva.temporary_controllers", |s| &mut s.rlva.temporary_controllers),
+];
+
+/// `Locks::keeps_on` where all the settings are replaced at once (a backup,
+/// the undo of a reset): the switches that were on stay on.
+pub fn keep_restricting(settings: &mut Settings, mut before: Settings) {
+    for (_, switch) in RESTRICTING {
+        *switch(settings) |= *switch(&mut before);
+    }
 }
 
 impl Locks {
+    /// A switch that is on and stays on until the user logs out: turning it
+    /// off would be a way out of a restriction. One that is off can be
+    /// turned on.
+    pub fn keeps_on(&self, key: &str, on: bool) -> bool {
+        self.running && on && RESTRICTING.iter().any(|(name, _)| *name == key)
+    }
+
     pub fn locked(&self, key: &str) -> bool {
         match key {
             "camera.preset" | "camera.camera_offset" | "camera.focus_offset" | "camera.offset_scale" => self.camera_preset,
             "camera.fov" => self.camera_fov,
             "autoresponse.dnd_text" => self.sendim,
-            // (RLVa's own switch is free: a change applies at the next
-            // start, world/rlva/switch.rs)
+            // (RLVa's own switch follows `keeps_on` alone: a change applies
+            // at the next start, world/rlva/switch.rs)
             "rlva_enabled" => false,
             _ => self.restricted && key.starts_with("rlva."),
         }
@@ -669,8 +697,27 @@ mod tests {
             ..Locks::default()
         };
         assert!(held.locked("rlva.allow_ooc"));
-        // the switch waits for the next start instead
+        // the switch waits for the next start instead, and `keeps_on`
         assert!(!held.locked("rlva_enabled"));
         assert!(!held.locked("rlva_something_else") && !held.locked("show_huds"));
+    }
+
+    #[test]
+    fn the_switches_that_restrict_stay_on_while_rlva_runs() {
+        let running = Locks {
+            running: true,
+            ..Locks::default()
+        };
+        for (key, switch) in RESTRICTING {
+            for on in [true, false] {
+                let mut settings = Settings::default();
+                *switch(&mut settings) = on;
+                let saved = serde_json::to_value(&settings).unwrap();
+                assert_eq!(key.split('.').fold(&saved, |v, part| &v[part]), &Value::Bool(on), "{key}");
+            }
+            assert!(running.keeps_on(key, true) && !running.keeps_on(key, false), "{key}");
+            assert!(!Locks::default().keeps_on(key, true), "{key}: free when RLVa does not run");
+        }
+        assert!(!running.keeps_on("rlva.show_ellipsis", true) && !running.keeps_on("show_huds", true));
     }
 }

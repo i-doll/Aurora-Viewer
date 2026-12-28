@@ -60,6 +60,10 @@ impl Mode {
 pub(super) trait Track {
     fn modified(&self, s: &Settings, d: &Settings) -> bool;
     fn reset(&self, s: &mut Settings, d: &Settings);
+    /// The setting is a switch, and on.
+    fn on(&self, _: &Settings) -> bool {
+        false
+    }
     /// The settings' paths (`lookat.private`).
     fn paths(&self, out: &mut Vec<&'static str>);
 }
@@ -77,6 +81,9 @@ impl<T: PartialEq + Clone> Track for F<T> {
     }
     fn reset(&self, s: &mut Settings, d: &Settings) {
         *(self.get_mut)(s) = (self.get)(d).clone();
+    }
+    fn on(&self, s: &Settings) -> bool {
+        ((self.get)(s) as &dyn std::any::Any).downcast_ref() == Some(&true)
     }
     fn paths(&self, out: &mut Vec<&'static str>) {
         out.push(self.path);
@@ -1221,17 +1228,19 @@ impl<'a> Cx<'a> {
     }
 
     fn rlva_locked(&self, track: &dyn Track) -> bool {
-        if !self.st.rlva_camera_preset_locked && !self.st.rlva_camera_fov_locked {
+        if !self.st.rlva_camera_preset_locked && !self.st.rlva_camera_fov_locked && !self.st.rlva_running {
             return false;
         }
         let locks = crate::settings::registry::Locks {
             camera_preset: self.st.rlva_camera_preset_locked,
             camera_fov: self.st.rlva_camera_fov_locked,
+            running: self.st.rlva_running,
             ..Default::default()
         };
         let mut paths = Vec::new();
         track.paths(&mut paths);
-        paths.iter().any(|path| locks.locked(path))
+        let on = track.on(self.s);
+        paths.iter().any(|path| locks.locked(path) || locks.keeps_on(path, on))
     }
 
     /// A row: `label` on the left (`hint` under the pointer), the control

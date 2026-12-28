@@ -16,6 +16,7 @@ impl App {
             camera_fov: false,
             sendim: self.world.rlva.has("sendim"),
             restricted: !self.world.rlva.restrictions().is_empty(),
+            running: self.rlva_switch.running(),
         };
         let changed = self.debug_settings_ui.show(ctx, p, &mut open, &mut self.settings, locks);
         self.panels.debug_settings = open;

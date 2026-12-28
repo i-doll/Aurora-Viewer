@@ -116,7 +116,11 @@ pub(super) fn restore_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, 
         st.undo = None;
         // the settings swap here, as the undo of a reset does
         if parts.settings {
+            let before = s.clone();
             parts.settings = pending.backup.restore_settings(s);
+            if st.rlva_running {
+                crate::settings::registry::keep_restricting(s, before);
+            }
             if parts.settings {
                 for page in Page::ALL {
                     st.after_reset(page, s, r);
