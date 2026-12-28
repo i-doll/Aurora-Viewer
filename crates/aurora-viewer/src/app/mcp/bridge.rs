@@ -265,9 +265,15 @@ fn ended(listens: &HashMap<i32, Listen>, rlva: &crate::world::rlva::Rlva, now: I
 /// dialog's button comes from the avatar who pressed it): it would tell who is
 /// around. Under @shownames and @showloc, all but what the user's own
 /// attachments said, whose names and places are masked as in the nearby chat.
-fn hide_restricted(listen: &mut Listen, world: &crate::world::World, around: &HashSet<Uuid>) {
+/// Residents speak on the positive channels: under any of the three, only the
+/// user's own words stay there, as typed.
+fn hide_restricted(channel: i32, listen: &mut Listen, world: &crate::world::World, around: &HashSet<Uuid>) {
     let active = ["shownames", "showloc"].map(|rule| world.rlva.has(rule));
     let private = active.contains(&true);
+    if channel > 0 && (private || world.rlva.has("shownearby")) {
+        listen.buffer.retain(|line| line.from == world.agent_id);
+        return;
+    }
     listen.buffer.retain_mut(|line| {
         if around.contains(&line.from) || private && world.rlva_own_attachment_root(line.from).is_none() {
             return false;
@@ -331,8 +337,8 @@ pub(super) fn tick(app: &mut App) {
         // each frame, not when they are read: the speaker may have left
         if link.listens.values().any(|l| !l.buffer.is_empty()) {
             let around = residents_hidden(&app.world);
-            for listen in link.listens.values_mut() {
-                hide_restricted(listen, &app.world, &around);
+            for (chan, listen) in &mut link.listens {
+                hide_restricted(*chan, listen, &app.world, &around);
             }
         }
     }
@@ -459,7 +465,7 @@ fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Va
             *s = json!({"until":t+a["wait_seconds"].as_u64().unwrap_or(0).min(30) as f64})
         }
         if !listen.buffer.is_empty() {
-            hide_restricted(listen, &app.world, &residents_hidden(&app.world));
+            hide_restricted(chan, listen, &app.world, &residents_hidden(&app.world));
         }
         if listen.buffer.is_empty() && s["until"].as_f64().unwrap_or(0.) > t {
             return Ok(None);
@@ -602,7 +608,8 @@ mod tests {
         assert_eq!(listens[&-4].buffer[0].text, "ok");
         assert_eq!(ended(&listens, &rlva, later).len(), 2, "they still expire");
         say("@shownames=n", &mut rlva);
-        assert_eq!(ended(&listens, &rlva, now), [5], "@shownames closes the spoken channels");
+        assert!(ended(&listens, &rlva, now).is_empty(), "@shownames closes the public channel alone");
+        assert_eq!(actions::listen_block(&rlva, 0), Some("shownames"));
     }
 
     #[test]
@@ -620,15 +627,13 @@ mod tests {
         for from in [me, other, object] {
             listen.hear(heard(from, 1, 1, b"ok"), Duration::from_secs(2));
         }
-        hide_restricted(&mut listen, &world, &residents_hidden(&world));
+        hide_restricted(-4, &mut listen, &world, &residents_hidden(&world));
         assert_eq!(listen.buffer.len(), 3, "unrestricted");
         world.rlva_console_input("@shownearby=n");
         assert_eq!(actions::listen_block(&world.rlva, -7823782), None);
         assert_eq!(actions::listen_block(&world.rlva, 0), Some("shownearby"));
-        let mut closed = ended(&listens, &world.rlva, now);
-        closed.sort_unstable();
-        assert_eq!(closed, [0, 5]);
-        hide_restricted(&mut listen, &world, &residents_hidden(&world));
+        assert_eq!(ended(&listens, &world.rlva, now), [0]);
+        hide_restricted(-4, &mut listen, &world, &residents_hidden(&world));
         let from: Vec<_> = listen.buffer.iter().map(|l| l.from).collect();
         assert_eq!(from, [me, object]);
     }
@@ -681,34 +686,66 @@ mod tests {
         let mut heard_free = hear();
         let mut heard_loc = hear();
         let mut heard_both = hear();
-        hide_restricted(&mut heard_free, &world, &residents_hidden(&world));
+        hide_restricted(-4, &mut heard_free, &world, &residents_hidden(&world));
         assert_eq!(heard_free.buffer.len(), 4);
         assert!(heard_free.buffer.iter().all(|l| l.text == said));
 
         world.rlva_console_input("@showloc=n");
         world.refresh_rlva_privacy();
         assert_eq!(actions::listen_block(&world.rlva, -7823782), None);
-        for channel in [0, 5] {
-            assert_eq!(actions::listen_block(&world.rlva, channel), Some("showloc"));
-        }
+        assert_eq!(actions::listen_block(&world.rlva, 0), Some("showloc"));
         for listen in [&mut heard_loc, &mut heard_both] {
-            hide_restricted(listen, &world, &residents_hidden(&world));
+            hide_restricted(-4, listen, &world, &residents_hidden(&world));
             assert_eq!(listen.buffer.iter().map(|l| l.from).collect::<Vec<_>>(), [worn]);
             let text = &listen.buffer[0].text;
             assert!(!text.contains("Harbour") && !text.contains("Lantern"), "{text}");
             assert!(text.starts_with(&format!("near tester|{near}|")) && text.ends_with("|ok"), "{text}");
         }
         let masked = heard_loc.buffer[0].text.clone();
-        hide_restricted(&mut heard_loc, &world, &residents_hidden(&world));
+        hide_restricted(-4, &mut heard_loc, &world, &residents_hidden(&world));
         assert_eq!(heard_loc.buffer[0].text, masked);
 
         world.rlva_console_input("@shownames=n");
         world.refresh_rlva_privacy();
         assert_eq!(actions::listen_block(&world.rlva, -7823782), None);
-        assert_eq!(actions::listen_block(&world.rlva, 5), Some("shownames"));
-        hide_restricted(&mut heard_both, &world, &residents_hidden(&world));
+        hide_restricted(-4, &mut heard_both, &world, &residents_hidden(&world));
         let text = &heard_both.buffer[0].text;
         assert!(!text.contains("tester") && text.contains(&near.to_string()), "{text}");
+    }
+
+    #[test]
+    fn a_restricted_positive_channel_carries_the_users_own_words_alone() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        world.rlva.configure(true);
+        let me = world.agent_id;
+        let near = world
+            .objects
+            .avatars()
+            .map(|(_, o)| o.full_id)
+            .find(|id| *id != me)
+            .expect("a resident around");
+        let object = Uuid::from_u128(0xb2);
+        let said = format!("Yes, {}", world.region_name());
+        let hear = |world: &crate::world::World| {
+            let mut listen = Listen::new(Instant::now());
+            for from in [near, me, object] {
+                listen.hear(heard(from, 1, 1, said.as_bytes()), Duration::ZERO);
+            }
+            hide_restricted(4621, &mut listen, world, &residents_hidden(world));
+            listen.buffer.into_iter().map(|l| (l.from, l.text)).collect::<Vec<_>>()
+        };
+        assert_eq!(hear(&world).len(), 3, "unrestricted");
+        for rule in ["shownearby", "showloc", "shownames"] {
+            world.rlva_console_input(&format!("@{rule}=n"));
+            world.refresh_rlva_privacy();
+            assert_eq!(actions::listen_block(&world.rlva, 4621), None, "{rule}");
+            assert_eq!(actions::listen_block(&world.rlva, 0), Some(rule));
+            assert_eq!(hear(&world), [(me, said.clone())], "{rule}");
+            world.rlva_console_input(&format!("@{rule}=y"));
+        }
     }
 
     #[test]
