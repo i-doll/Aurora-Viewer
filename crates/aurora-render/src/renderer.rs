@@ -15028,7 +15028,7 @@ impl Backend {
         init.width = size[0];
         init.height = size[1];
         init.output_format = Some(self.config.format);
-        init.scene = scene.clone();
+        init.scene = Some(scene.clone());
         // Eye backends own independent depth, visibility, exposure and temporal history.
         // Scene geometry/textures and the frame's write/upload journal stay shared.
         let left = Backend::new(init.clone())?;

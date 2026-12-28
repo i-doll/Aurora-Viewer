@@ -291,11 +291,11 @@ impl Scene {
             .into_iter()
             .filter(|&idx| self.movement_solid(world, idx) && self.gpu.get(idx).is_some_and(|g| ray_may_hit(g, ray)))
             .filter_map(|idx| {
-                let key = world.objects.get(idx)?.key;
-                if Some(key.region) == world.main_region
+                let object = world.objects.get(idx)?;
+                if Some(object.key.region) == world.main_region
                     && build
                         .physics
-                        .get(&key.local_id)
+                        .get(&object.full_id)
                         .is_some_and(|p| p.shape_type == crate::build::edits::PHYSICS_SHAPE_NONE)
                 {
                     return None;

@@ -1623,7 +1623,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     if cancel {
         w.classified_edit = None;
         w.publish = None;
-        w.confirm_delete = false;
+        w.confirm_delete = None;
         if creating {
             w.classified_sel = None;
         }

@@ -624,6 +624,7 @@ impl World {
             | NetCommand::ChatReply { .. }
             | NetCommand::ImReply { .. }
             | NetCommand::RequestObjects { .. }
+            | NetCommand::CheckObjects { .. }
             | NetCommand::TeleportCancel
             | NetCommand::SetMaturityPreference(..)
             | NetCommand::SetHomeLocation { .. }

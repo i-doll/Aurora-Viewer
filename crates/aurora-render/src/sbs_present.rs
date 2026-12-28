@@ -348,7 +348,7 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
         }
         grab(&mut encoder, &target.texture);
         queue.submit([encoder.finish()]);
-        queue.present(target);
+        crate::present_apart::show(queue, target);
         PresentOutcome::Presented
     }
 }

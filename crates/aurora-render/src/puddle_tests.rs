@@ -174,10 +174,10 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
 }}"
     );
     // the rule tested is the one drawn
-    assert!(env.contains("smoothstep(0.95, 0.98, area.z) * select(0.0, 1.0, smooth_area) * (1.0 - smoothstep(0.0, 0.02, area.w))"));
+    assert!(env.contains("smoothstep(0.95, 0.98, area.z) * select(0.0, 1.0, area.w < 100.0) * (1.0 - smoothstep(0.0, 0.02, area.w))"));
     assert!(env.contains("* smoothstep(0.985, 0.996, build_level);"));
-    assert!(env.contains("smoothstep(0.95, 0.985, area.z) * select(0.0, 1.0, smooth_area), level_only);"));
-    assert!(env.contains("rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0)"));
+    assert!(env.contains("smoothstep(0.95, 0.985, area.z) * select(0.0, 1.0, area.w < 100.0), level_only);"));
+    assert!(env.contains("rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, rain_surface_exposure(world, n, true), 1.0)"));
 
     let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
         label: Some("puddles"),
