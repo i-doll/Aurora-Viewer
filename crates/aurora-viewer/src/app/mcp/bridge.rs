@@ -149,9 +149,17 @@ impl State {
     }
 }
 
+/// The channels to close: expired, or restricted since they were opened.
+fn ended(listens: &HashMap<i32, Listen>, rlva: &crate::world::rlva::Rlva, now: Instant) -> Vec<i32> {
+    listens
+        .iter()
+        .filter(|(chan, l)| l.expiry <= now || actions::listen_block(rlva, **chan).is_some())
+        .map(|(chan, _)| *chan)
+        .collect()
+}
+
 pub(super) fn tick(app: &mut App) {
     let enabled = app.settings.mcp.bridge_chat && !app.demo && app.in_world();
-    let restricted = actions::gate(app, "chat.replies", &Value::Null).is_err() || app.world.rlva.has("recvemote");
     let peer = app.bridge_runtime.chat_peer();
     let b = &mut app.mcp.bridge;
     if !enabled {
@@ -176,12 +184,9 @@ pub(super) fn tick(app: &mut App) {
     }
     if let Some(link) = &mut b.link {
         link.live = peer.is_some();
-        if restricted {
-            link.close()
-        }
         let now = Instant::now();
         link.requests.retain(|_, (until, _)| *until > now);
-        while let Some(chan) = link.listens.iter().find_map(|(&chan, l)| (l.expiry <= now).then_some(chan)) {
+        for chan in ended(&link.listens, &app.world.rlva, now) {
             link.listens.remove(&chan);
             drop(link.post(ChatRequest::Stop(chan)));
         }
@@ -196,9 +201,6 @@ pub(super) fn poll(app: &mut App, name: &str, a: &Value, state: &mut Value) -> O
 fn step(app: &mut App, name: &str, a: &Value, s: &mut Value) -> Result<Option<Value>, Error> {
     if !app.settings.mcp.bridge_chat {
         return Err(denied("Bridge chat disabled"));
-    }
-    if matches!(name, "chat.listen" | "chat.replies") && app.world.rlva.has("recvemote") {
-        return Err(blocked(app, "recvemote"));
     }
     let l = app
         .mcp
@@ -329,6 +331,48 @@ mod tests {
     }
     fn heard(from: Uuid, part: u8, parts: u8, text: &[u8]) -> Heard {
         Heard::parse(&line(from, part, parts, text)).expect("line")
+    }
+
+    #[test]
+    fn recvchat_and_recvemote_close_the_public_channel_only() {
+        use aurora_net::{ChatMessage, ChatSourceType, ChatType};
+        let mut rlva = crate::world::rlva::Rlva::default();
+        rlva.configure(true);
+        let say = |text: &str, rlva: &mut crate::world::rlva::Rlva| {
+            assert!(rlva.receive(&ChatMessage {
+                from_name: "Relay test".into(),
+                source_id: Uuid::from_u128(1),
+                owner_id: Uuid::from_u128(2),
+                source_type: ChatSourceType::Object,
+                chat_type: ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: text.into(),
+            }));
+        };
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let mut listens: HashMap<i32, Listen> = [0, 5, -4].map(|chan| (chan, Listen::new(later))).into();
+        assert!(ended(&listens, &rlva, now).is_empty());
+        for rule in ["recvchat", "recvemote"] {
+            say(&format!("@{rule}=n"), &mut rlva);
+            assert_eq!(actions::listen_block(&rlva, 0), Some(rule));
+            assert_eq!(ended(&listens, &rlva, now), [0], "{rule}");
+            say(&format!("@{rule}=y"), &mut rlva);
+        }
+        say("@recvchat=n,recvemote=n", &mut rlva);
+        for chan in ended(&listens, &rlva, now) {
+            listens.remove(&chan);
+        }
+        for _ in 0..3 {
+            assert!(ended(&listens, &rlva, now).is_empty(), "the other channels stay open");
+        }
+        let line = heard(Uuid::from_u128(7), 1, 1, b"ok");
+        listens.get_mut(&-4).expect("open").hear(line, Duration::from_secs(2));
+        assert_eq!(listens[&-4].buffer[0]["text"], "ok");
+        assert_eq!(ended(&listens, &rlva, later).len(), 2, "they still expire");
+        say("@shownames=n", &mut rlva);
+        assert_eq!(ended(&listens, &rlva, now).len(), 2, "@shownames closes every channel");
     }
 
     #[test]

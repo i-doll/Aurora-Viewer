@@ -101,6 +101,16 @@ fn channel(a: &Value) -> Result<i32, Error> {
         .and_then(|c| i32::try_from(c).ok())
         .ok_or_else(|| invalid("Invalid channel"))
 }
+/// The restriction that keeps a listener on `channel` closed. What is said on
+/// other channels is not the public chat of @recvchat and @recvemote.
+pub(super) fn listen_block(r: &crate::world::rlva::Rlva, channel: i32) -> Option<&'static str> {
+    let public: &[&str] = if channel == 0 { &["recvchat", "recvemote"] } else { &[] };
+    ["shownames", "shownearby", "showloc"]
+        .iter()
+        .chain(public)
+        .copied()
+        .find(|rule| r.has(rule))
+}
 pub(super) fn gate(app: &App, n: &str, a: &Value) -> Result<(), Error> {
     let r = &app.world.rlva;
     let rules: &[&str] = match n {
@@ -137,7 +147,9 @@ pub(super) fn gate(app: &App, n: &str, a: &Value) -> Result<(), Error> {
             }
             &[]
         }
-        "chat.listen" | "chat.replies" => &["shownames", "shownearby", "showloc", "recvchat"],
+        "chat.listen" | "chat.replies" => {
+            return listen_block(r, channel(a).unwrap_or(0)).map_or(Ok(()), |rule| Err(blocked(app, rule)));
+        }
         "camera.set" | "camera.get" | "vision.snapshot" => return vision::gate(app, n, a),
         "ao.getStatus" | "ao.selectSet" => &["showinv"],
         "agent.control"
