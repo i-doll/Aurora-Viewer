@@ -416,8 +416,8 @@ fn clear_capture_haze(u: &mut FrameU) {
 struct ShadowU {
     vp: [[f32; 4]; 4],
     anim_clock: [u32; 4],
-    /// x: 1 for the rain prototype's shelter map (`fs_shadow`); z: 1 where
-    /// a one-sided face casts from its lit side only
+    /// x: 1 for the rain prototype's shelter map, 2 for the avatars' cover
+    /// (`fs_shadow`); z: 1 where a one-sided face casts from its lit side only
     /// (`shadow_cull::path::SIDES`); w: how far the faces with alpha are
     /// pushed away from the light (`shadow_cull::layer_push`, f32 bits)
     kind: [u32; 4],
@@ -793,8 +793,9 @@ fn spot_shadow_views(
     // of what is overhead seen straight down: the first map past the
     // projectors' (`projector_shadows::shelter_slot`), so that none of them
     // loses its shadow; the last projector's only at the full budget. No
-    // light uses it (`RAIN_SHELTER_LIGHT` in the frame's spot lights).
-    if let Some((slot, vp)) = shelter.filter(|&(k, _)| k < SPOT_SHADOWS) {
+    // light uses it (`RAIN_SHELTER_LIGHT` in the frame's spot lights). The
+    // map after it is the avatars' cover (`avatar_cover_matrix`).
+    for (slot, vp) in [shelter, cover].into_iter().flatten().filter(|&(k, _)| k < SPOT_SHADOWS) {
         views[slot] = Some((
             SpotShadow {
                 light: u32::MAX,
@@ -830,6 +831,8 @@ const SHELTER_REFRESH: Duration = Duration::from_secs(1);
 /// The shelter map's entry in the frame's spot lights: not a light, and not
 /// -1 either (an empty slot's).
 const RAIN_SHELTER_LIGHT: i32 = -2;
+/// The avatars' cover's entry there (object.wgsl `AVATAR_COVER_LIGHT`).
+const AVATAR_COVER_LIGHT: i32 = -3;
 
 /// The shelter map: 80 m square around the camera, from 60 m above it to
 /// 60 m below, looking straight down, `map_px` texels a side; snapped to
@@ -839,24 +842,43 @@ const RAIN_SHELTER_LIGHT: i32 = -2;
 /// shifted by part of a texel: the edges of the lying snow, of the cover
 /// over it and of deep snow popped as the camera moved or orbited.
 fn rain_shelter_matrix(camera: Vec3, map_px: u32) -> Mat4 {
+    from_above(camera, map_px, 40.0)
+}
+
+/// Half the side of the avatars' cover map (m; object.wgsl
+/// `AVATAR_COVER_HALF`).
+const AVATAR_COVER_HALF: f32 = 12.0;
+
+/// The avatars' cover: what they wear seen from above, 24 m square, most of
+/// it ahead of the camera, 1.2 cm a texel at 2048 px. The snow on an avatar
+/// lies on its topmost layer: under a cape there is none (object.wgsl
+/// `avatar_covered`).
+fn avatar_cover_matrix(camera: Vec3, view: Mat4, map_px: u32) -> Mat4 {
+    let ahead = -view.row(2).truncate() * (AVATAR_COVER_HALF * 0.65);
+    let centre = if ahead.is_finite() { camera + ahead.with_z(0.0) } else { camera };
+    from_above(centre, map_px, AVATAR_COVER_HALF)
+}
+
+/// A map `half` m to each side of `camera`, seen straight down, on its own
+/// texels.
+fn from_above(camera: Vec3, map_px: u32, half: f32) -> Mat4 {
     // looking down -Z with +Y up, the view is a plain translation; the
     // orthographic projection (right-handed, depth 0 at the top to 1 at
     // the bottom, like the projectors' maps) then scales it
-    const HALF: f32 = 40.0;
     const DEPTH: f32 = 120.0;
-    // (HALF is a whole number of texels at any power-of-two size: the map's
+    // (`half` is a whole number of texels at any power-of-two size: the map's
     // edges, and so every texel boundary, fall on multiples of a texel)
-    let texel = 2.0 * HALF / map_px.max(2) as f32;
+    let texel = 2.0 * half / map_px.max(2) as f32;
     let (cx, cy, top) = (
         (camera.x / texel).round() * texel,
         (camera.y / texel).round() * texel,
         camera.z.round() + DEPTH * 0.5,
     );
     Mat4::from_cols(
-        Vec4::new(1.0 / HALF, 0.0, 0.0, 0.0),
-        Vec4::new(0.0, 1.0 / HALF, 0.0, 0.0),
+        Vec4::new(1.0 / half, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 1.0 / half, 0.0, 0.0),
         Vec4::new(0.0, 0.0, -1.0 / DEPTH, 0.0),
-        Vec4::new(-cx / HALF, -cy / HALF, top / DEPTH, 1.0),
+        Vec4::new(-cx / half, -cy / half, top / DEPTH, 1.0),
     )
 }
 
@@ -4065,6 +4087,11 @@ pub(crate) struct Backend {
     /// The projector map the rain's shelter takes while it is drawn
     /// (`projector_shadows::shelter_slot`): past the projectors' maps.
     shelter_slot: usize,
+    /// The one the avatars' cover takes (`projector_shadows::cover_slot`),
+    /// and its view-projection while it is drawn: snow on an avatar near,
+    /// the shadows on.
+    cover_slot: Option<usize>,
+    avatar_cover: Option<Mat4>,
     /// With the shadows off, the shelter map drawn alone: its matrix and
     /// when (kept in the atlas, which nothing else draws then; drawn again
     /// when it follows the camera, or after `SHELTER_REFRESH`).
@@ -6367,6 +6394,13 @@ impl Backend {
     /// and its view-projection.
     fn rain_shelter_map(&self, f: &FrameParams) -> Option<(usize, Mat4)> {
         self.rain_shelter(f).then(|| (self.shelter_slot, self.shelter_matrix()))
+    }
+
+    /// The projector map the avatars' cover is drawn into this frame, if it
+    /// is, and its view-projection. Only next to the shelter map, whose slot
+    /// tells the shader this one's.
+    fn avatar_cover_map(&self, f: &FrameParams) -> Option<(usize, Mat4)> {
+        self.cover_slot.zip(self.avatar_cover.filter(|_| f.shadows && self.rain_shelter(f)))
     }
 
     /// The shelter map's view-projection this frame: around where it was
@@ -9739,6 +9773,8 @@ impl Backend {
             shadow_dims: crate::projector_shadows::atlas_size(shadow_size, crate::projector_shadows::atlas_maps(2, 2)),
             shadow_count: 2,
             shelter_slot: 2,
+            cover_slot: Some(3),
+            avatar_cover: None,
             shelter_drawn: None,
             snow_base_drawn: None,
             shelter_centre: None,
@@ -13643,7 +13679,8 @@ impl Backend {
         // one more map for the rain's shelter where it fits: free up to
         // three projectors (the fourth tile), a row at 4, 8 and 12
         let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
-        let maps = crate::projector_shadows::atlas_maps(count, shelter);
+        let cover = crate::projector_shadows::cover_slot(res, count, max_dimension);
+        let maps = crate::projector_shadows::atlas_maps(count, cover.unwrap_or(shelter));
         let (width, height) = crate::projector_shadows::atlas_size(res, maps);
         let device = self.device.clone();
         let merge = &self.shadow_merge;
@@ -13679,6 +13716,7 @@ impl Backend {
         self.shadow_size = res;
         self.shadow_count = count;
         self.shelter_slot = shelter;
+        self.cover_slot = cover;
         self.shelter_drawn = None;
         self.shadow_merge.atlas_changed(for_merge);
         if let Some(o) = &mut self.shadow_occlusion {
@@ -16705,7 +16743,8 @@ impl Backend {
             u.spot_fade[k / 4][k % 4] = 1.0 - spot.fade.clamp(0.0, 1.0);
             // the shelter map lights nothing (its light is no index)
             if spot.light == u32::MAX {
-                u.spot_lights[k / 4][k % 4] = RAIN_SHELTER_LIGHT;
+                let cover = self.avatar_cover_map(f).is_some_and(|(c, _)| c == k);
+                u.spot_lights[k / 4][k % 4] = if cover { AVATAR_COVER_LIGHT } else { RAIN_SHELTER_LIGHT };
                 continue;
             }
             u.spot_lights[k / 4][k % 4] = spot.light as i32;
@@ -20006,6 +20045,7 @@ impl Backend {
         self.rain_wet.report_ground(&mut stats);
         // footprints while snow lies and they are wanted
         let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
+        self.avatar_cover = (snow_about && !scene.dry_avatars).then(|| avatar_cover_matrix(f.camera_pos, f.view, self.shadow_size / 2));
         let mut trail_on = f.rain_look.footprints && snow_about && !f.cutout;
         // the footprints' map and deep snow's base map their size only while
         // they are drawn (32 MiB for footprints and about 43 MiB for
@@ -21040,6 +21080,7 @@ impl Backend {
         let shadow_sides = self.shadow_path & crate::shadow_cull::path::SIDES != 0;
         // projector shadow maps of the frame (none without shadows)
         let shelter_map = self.rain_shelter_map(f);
+        let cover_map = self.avatar_cover_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
             spot_shadow_views(f, self.shadow_count as usize, shelter_map, |light| self.projector_cast(light)).map(|v| v.map(|(_, m)| m));
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
@@ -21048,7 +21089,11 @@ impl Backend {
                 vp: m.to_cols_array_2d(),
                 anim_clock: self.anim_now,
                 kind: [
-                    u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)),
+                    if cover_map.is_some_and(|(k, _)| i == CASCADES + k) {
+                        2
+                    } else {
+                        u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k))
+                    },
                     0,
                     u32::from(shadow_sides),
                     if i < CASCADES && !shadow_texels {
@@ -21372,6 +21417,10 @@ impl Backend {
         let mut spot_terrain_lists: [Vec<DrawCmd>; SPOT_SHADOWS] = Default::default();
         for (k, vp) in spot_vp.iter().enumerate() {
             let Some(vp) = vp else { continue };
+            // (these lists do not say what is worn: the cover is the GPU's)
+            if cover_map.is_some_and(|(c, _)| c == k) {
+                continue;
+            }
             let planes = crate::gpu_cull::view_planes(*vp).map(|p| p.to_array());
             let inside = |c: &&ShadowCaster| crate::gpu_cull::sphere_in(&planes, c.center, c.radius);
             // the shelter map: what stands still, glass too (as the GPU's
@@ -22348,7 +22397,8 @@ impl Backend {
                                 pass.set_viewport(x as f32, y as f32, half as f32, half as f32, 0.0, 1.0);
                                 pass.set_scissor_rect(x, y, half, half);
                                 pass.set_bind_group(3, &self.shadow_bind_groups[CASCADES + k], &[]);
-                                let (objects, terrain) = if shelter && k == self.shelter_slot {
+                                let weather = k == self.shelter_slot || cover_map.is_some_and(|(c, _)| c == k);
+                                let (objects, terrain) = if shelter && weather {
                                     (&self.pipelines.shelter, &self.pipelines.shelter_terrain)
                                 } else {
                                     (&self.pipelines.shadow, &self.pipelines.shadow_terrain)
@@ -29946,6 +29996,23 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_avatars_cover_lies_ahead_of_the_camera_on_its_own_texels() {
+        let eye = Vec3::new(100.0, 60.0, 30.0);
+        let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::new(1.0, 0.0, -0.2).normalize(), Vec3::Z);
+        let m = avatar_cover_matrix(eye, view, 2048);
+        let inside = |p: Vec3| m.project_point3(p).truncate().abs().max_element() < 1.0;
+        assert!(inside(eye) && inside(eye + Vec3::X * 18.0) && !inside(eye - Vec3::X * 6.0));
+        // higher is nearer the map's eye, in metres of its 120
+        let (top, under) = (m.project_point3(eye).z, m.project_point3(eye - Vec3::Z * 0.6).z);
+        assert!((under - top - 0.6 / 120.0).abs() < 1e-5, "{top} {under}");
+        let texel = |camera: Vec3| (avatar_cover_matrix(camera, view, 2048).project_point3(eye).x * 1024.0).rem_euclid(1.0);
+        let (a, b) = (texel(eye), texel(eye + Vec3::X * 0.37));
+        assert!((a - b).abs().min(1.0 - (a - b).abs()) < 0.01, "{a} {b}");
+        assert!(include_str!("shaders/object.wgsl").contains(&format!("const AVATAR_COVER_HALF: f32 = {AVATAR_COVER_HALF:.1};")));
+        assert!(include_str!("shaders/object.wgsl").contains(&format!("const AVATAR_COVER_LIGHT: i32 = {AVATAR_COVER_LIGHT};")));
     }
 
     #[test]

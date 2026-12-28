@@ -251,6 +251,13 @@ pub mod frame_flags {
     pub const SHADOWS_TESTED: u32 = 32768;
 }
 
+/// `CullFrame::groups[3]`: the shelter's projector map in the low byte
+/// (drawn under `frame_flags::SPOT_SHELTER`), then the avatars' cover's
+/// plus one (0: none), which takes only what avatars are and wear.
+pub fn weather_maps(shelter: usize, cover: Option<usize>) -> u32 {
+    shelter as u32 | cover.map_or(0, |k| k as u32 + 1) << 8
+}
+
 const CLASSIFY_GROUP: u32 = 128;
 const SPHERE_GROUP: u32 = 64;
 
@@ -657,7 +664,7 @@ pub struct CullFrame {
     pub sizes: [u32; 4],
     /// x classify workgroups, y first-person avatar index + 1 (0: none),
     /// z bound index-buffer length in u16 indices, w the projector map of
-    /// the rain's shelter (`frame_flags::SPOT_SHELTER`).
+    /// the rain's shelter and the avatars' cover ([`weather_maps`]).
     pub groups: [u32; 4],
     /// The fade at the draw distance: how far inside it an object starts to
     /// go (m; 0: none fades), how much of one a frame adds or takes. z: 1
@@ -971,7 +978,7 @@ pub fn face_bins_from(
         && in_cascade(&Mat4::from_cols_array_2d(&frame.probe_shadow), c, r);
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
-    let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
+    let shelter_map = ((frame.groups[3] & 255) as usize).min(SPOT_SHADOWS - 1);
     let shelters = !hidden
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
@@ -1017,10 +1024,16 @@ pub fn face_bins_from(
         }
     }
     if caster || shelters {
-        let moves = o.flags & (object_flags::AVATAR | object_flags::RIGGED | object_flags::PHYSICAL) != 0 || o.avatar < n;
+        let worn = o.flags & (object_flags::AVATAR | object_flags::RIGGED) != 0 || o.avatar < n;
+        let moves = worn || o.flags & object_flags::PHYSICAL != 0;
         for (k, planes) in frame.spots.iter().enumerate() {
             let shelter = k == shelter_map && fl & frame_flags::SPOT_SHELTER != 0;
-            if (caster || shelter) && fl & (frame_flags::SPOT << k) != 0 && sphere_in(planes, c, r) && !(shelter && moves) {
+            if (caster || shelter)
+                && fl & (frame_flags::SPOT << k) != 0
+                && sphere_in(planes, c, r)
+                && !(shelter && moves)
+                && (worn || frame.groups[3] >> 8 != k as u32 + 1)
+            {
                 m |= 1 << (BIN_SPOT + k);
             }
         }
@@ -2784,6 +2797,37 @@ mod tests {
         assert!(!misses_receivers(&frame, 1, center, 0.5, true));
         assert!(misses_receivers(&frame, 1, center, 0.5, false));
         assert!(misses_receivers(&frame, 2, center, 0.5, true));
+    }
+
+    #[test]
+    fn the_avatars_cover_takes_what_they_wear_and_nothing_else() {
+        let mut frame = frame_for_tests();
+        frame.sizes[3] |= frame_flags::SPOT_SHELTER | frame_flags::SPOT << 2 | frame_flags::SPOT << 3;
+        frame.groups[3] = weather_maps(2, Some(3));
+        let bins = |f: &CullFrame, flags: u32, bits: u32| {
+            let object = CullObject {
+                flags: object_flags::ACTIVE | flags,
+                ..CullObject::NONE
+            };
+            let face = CullFace {
+                object: 0,
+                bits,
+                ..CullFace::NONE
+            };
+            let m = face_bins(f, &[face], &[object], &[(Vec3::new(7.0, 0.0, 0.0), 0.5)], 0).0;
+            (m >> (BIN_SPOT + 2) & 1, m >> (BIN_SPOT + 3) & 1)
+        };
+        // (shelter, cover)
+        for worn in [object_flags::AVATAR, object_flags::RIGGED] {
+            assert_eq!(bins(&frame, worn, pass::OPAQUE), (0, 1));
+            // a sheer cape too
+            assert_eq!(bins(&frame, worn, pass::BLEND), (0, 1));
+        }
+        assert_eq!(bins(&frame, 0, pass::OPAQUE), (1, 0));
+        assert_eq!(bins(&frame, object_flags::PHYSICAL, pass::OPAQUE), (0, 0));
+        // without it, the map is a projector's again
+        frame.groups[3] = weather_maps(2, None);
+        assert_eq!(bins(&frame, 0, pass::OPAQUE), (1, 1));
     }
 
     #[test]

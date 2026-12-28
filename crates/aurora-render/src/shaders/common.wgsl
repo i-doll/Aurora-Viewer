@@ -2295,6 +2295,17 @@ fn fog_shelter_on() -> bool {
     return (u32(frame_fog_mode()) & FOG_MODE_SHELTER) != 0u;
 }
 
+// The corner of projector map `slot` in the shadow atlas (texels).
+fn weather_map_tile(slot: u32) -> vec2<f32> {
+    let size = f32(textureDimensions(shadow_map).x) * 0.5;
+    let half = size * 0.5;
+    if (slot < 4u) {
+        return vec2<f32>(size + f32(slot % 2u) * half, size + f32(slot / 2u) * half);
+    }
+    let k = slot - 4u;
+    return vec2<f32>(f32(k % 4u) * half, size * 2.0 + f32(k / 4u) * half);
+}
+
 // How much a point is under cover (1 under a roof, 0 in the open), from the
 // weather's shelter map (env.wgsl `rain_sheltered`, one tap): fog does not
 // fill the houses, and the sky does not light it there. 0 where the map is
@@ -2311,13 +2322,7 @@ fn fog_sheltered(p: vec3<f32>) -> f32 {
     // env.wgsl `rain_shelter_tile`
     let size = f32(textureDimensions(shadow_map).x) * 0.5;
     let half = size * 0.5;
-    var tile: vec2<f32>;
-    if (slot < 4u) {
-        tile = vec2<f32>(size + f32(slot % 2u) * half, size + f32(slot / 2u) * half);
-    } else {
-        let k = slot - 4u;
-        tile = vec2<f32>(f32(k % 4u) * half, size * 2.0 + f32(k / 4u) * half);
-    }
+    let tile = weather_map_tile(slot);
     let dims = vec2<f32>(textureDimensions(shadow_map));
     let at = clamp(uv, vec2<f32>(0.5 / half), vec2<f32>(1.0 - 0.5 / half));
     return 1.0 - textureSampleCompareLevel(shadow_map, shadow_sampler, (tile + at * half) / dims, ndc.z - 0.0005);

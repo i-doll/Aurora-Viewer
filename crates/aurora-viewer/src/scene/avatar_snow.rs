@@ -23,6 +23,13 @@
 //! (`GATHERING`): not an impostor's picture nor a jellydoll; the others keep
 //! what they have while it snows, and it melts once it stops.
 //!
+//! What an avatar wears is not cover here: a cape and the back under it are
+//! of one region, and the memory holds one amount for both. The renderer
+//! sorts the layers out as it draws: seen from straight above, only the
+//! topmost shows its snow (object.wgsl `avatar_covered`, a depth map of the
+//! avatars near the camera), as long as the shadows are on, and only for
+//! layers more than about 2 cm apart.
+//!
 //! The face takes none (`takes_no_snow`: every joint of a Bento head's
 //! face, `mFace…` but the ears, and the eyeballs): warm skin melts it as it lands, and
 //! the tops of the nose, the lips and the cheeks, the tongue and the teeth

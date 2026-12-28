@@ -146,8 +146,8 @@ const F_WATER_AIR: u32 = 1024u;
 const F_BLEND_CASTS: u32 = 2048u;
 const F_FIRST_PERSON: u32 = 4096u;
 const F_SHOW_SELF: u32 = 8192u;
-// projector map groups.w is the rain's shelter map: what moves is left out
-// of it
+// projector map groups.w (its low byte) is the rain's shelter map: what
+// moves is left out of it
 const F_SPOT_SHELTER: u32 = 16384u;
 
 struct CullFace {
@@ -222,7 +222,8 @@ struct CullFrame {
     // x faces, y objects, z slots per bin, w flags
     sizes: vec4<u32>,
     // x classify workgroups, y first-person avatar + 1, z index buffer length,
-    // w the projector map of the rain's shelter (F_SPOT_SHELTER)
+    // w the projector map of the rain's shelter (F_SPOT_SHELTER), then the
+    // avatars' cover's plus one in the next byte (0: none)
     groups: vec4<u32>,
     // the fade at the draw distance (edge_fade): x how far inside it an object
     // starts to go (m; 0: none fades), y how much of one this frame adds or
@@ -766,7 +767,7 @@ fn face_mask(i: u32) -> u32 {
     // the rain's shelter map takes all of its square, however far the
     // shadows reach (a roof beyond them would leave the floor under it
     // open to the rain, cut at the seams between a building's meshes)
-    let shelter_map = min(frame.groups.w, 15u);
+    let shelter_map = min(frame.groups.w & 255u, 15u);
     let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
     if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters) {
         return 0u;
@@ -833,11 +834,15 @@ fn face_mask(i: u32) -> u32 {
         // dry patch)
         // (an attachment too, rigged or not: horns, hair, a hat; the snow
         // would settle on it at once, as deep as on the ground)
-        let moves = (o.flags & (OBJ_AVATAR | OBJ_RIGGED | OBJ_PHYSICAL)) != 0u || o.avatar < n;
+        let worn = (o.flags & (OBJ_AVATAR | OBJ_RIGGED)) != 0u || o.avatar < n;
+        let moves = worn || (o.flags & OBJ_PHYSICAL) != 0u;
         for (var k = 0u; k < 16u; k++) {
             let shelter = k == shelter_map && (fl & F_SPOT_SHELTER) != 0u;
             let takes = caster || shelter;
-            if (takes && (fl & (F_SPOT << k)) != 0u && spot_in(k, c, r) && !(shelter && moves)) {
+            if (takes && (fl & (F_SPOT << k)) != 0u && spot_in(k, c, r) && !(shelter && moves)
+                // (the avatars' cover, gpu_cull.rs `weather_maps`: they and
+                // what they wear only)
+                && (worn || (frame.groups.w >> 8u) != k + 1u)) {
                 m |= 1u << (BIN_SPOT + k);
             }
         }

@@ -2739,6 +2739,38 @@ fn snow_noise3(p: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(grad, v);
 }
 
+// The avatars seen from above (renderer.rs `avatar_cover_matrix`): the
+// projector map after the shelter's, marked in the frame's spot lights.
+const AVATAR_COVER_LIGHT: i32 = -3;
+const AVATAR_COVER_HALF: f32 = 12.0;
+const AVATAR_COVER_DEPTH: f32 = 120.0;
+
+// How far a point of an avatar facing `n` lies under something else it (or
+// another avatar) wears: 1 under a cape, 0 on the topmost layer, and 0 past
+// the map or where it is not drawn.
+fn avatar_covered(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    // (the slot after the shelter's, whose own is features.y - 1)
+    let slot = frame_features_y();
+    if (slot == 0u || slot > 15u || frame.spot_lights[slot / 4u][slot % 4u] != AVATAR_COVER_LIGHT) { return 0.0; }
+    let half = f32(textureDimensions(shadow_map).x) * 0.25;
+    // off its own surface by more than the taps below reach along a slope,
+    // so that it does not cover itself
+    let texel = 2.0 * AVATAR_COVER_HALF / half;
+    let ndc = (frame.spot_vp[slot] * vec4<f32>(world + n * texel * 1.25, 1.0)).xyz;
+    let edge = max(abs(ndc.x), abs(ndc.y));
+    if (edge >= 1.0 || ndc.z < 0.0 || ndc.z > 1.0) { return 0.0; }
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let tile = weather_map_tile(slot);
+    let dims = vec2<f32>(textureDimensions(shadow_map));
+    var open = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let tap = vec2<f32>(f32(i & 1u), f32(i >> 1u)) - vec2<f32>(0.5);
+        let at = clamp(uv * half + tap, vec2<f32>(0.5), vec2<f32>(half - 0.5));
+        open += textureSampleCompareLevel(shadow_map, shadow_sampler, (tile + at) / dims, ndc.z - 0.005 / AVATAR_COVER_DEPTH);
+    }
+    return (1.0 - open * 0.25) * (1.0 - smoothstep(0.9, 1.0, edge));
+}
+
 // The screen derivatives the snow's relief needs, taken where every pixel
 // of the quad runs them (eval_material, before the snow's branches).
 struct SnowDerivs {
@@ -2750,9 +2782,9 @@ struct SnowDerivs {
 
 // Snow on an avatar's material: as much as its body part's side holds
 // (avatar_snow: it gathered there facing the sky, melts or slides off as
-// it turns away), in patches laid out on the body (avatar_snow_at: they
-// stay put as it moves, and run on across a seam), the more of it the more
-// snow. Fresh powder as the ground's (env.wgsl snow_cover_lit): about 0.92
+// it turns away), none under another layer (avatar_covered), in patches
+// laid out on the body (avatar_snow_at: they stay put as it moves, and run
+// on across a seam), the more of it the more snow. Fresh powder as the ground's (env.wgsl snow_cover_lit): about 0.92
 // white, a breath of blue, soft lumps, a soft sheen, and tiny ice facets
 // that glint toward the sun, each its own way, so they come and go as the
 // view or the body moves; far off, a soft shimmer rather than a flicker.
@@ -2762,12 +2794,14 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
     // (none on a two-sided face's back: the inside of a hood, under a brim
     // or a skirt; its snow is the outside's, judged by the front's facing)
     if (in.snow <= 0.001 || hud_pass || !front) { return m; }
+    let lying = in.snow * (1.0 - avatar_covered(in.world_pos, m.geo_n));
+    if (lying <= 0.001) { return m; }
     let p = in.snow_at;
     // where it lies: broad, gentle patches (about 20 cm; the
     // stronger and smaller ones drew blotches), whole where there is
     // enough of it...
     let patches = 0.5 + (snow_noise3(p * 5.0).w * 0.7 + snow_noise3(p * 13.0 + vec3<f32>(3.1, 7.7, 1.3)).w * 0.3 - 0.5) * 0.6;
-    let level = in.snow * 1.25 - patches * 0.8;
+    let level = lying * 1.25 - patches * 0.8;
     let core = smoothstep(0.0, 0.3, level);
     // ...and thinning out past their edge into a dusting of grains (about
     // 2 cm), the fewer the farther out; where a pixel spans grains, an even
@@ -6476,8 +6510,8 @@ struct ShadowOut {
 struct ShadowParams {
     vp: mat4x4<f32>,
     anim_clock: vec4<u32>,  // the animation clocks, as Frame's
-    // x: 1 for the rain prototype's shelter map; y: the shore map's lowest
-    // height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
+    // x: 1 for the rain prototype's shelter map, 2 for the avatars' cover;
+    // y: the shore map's lowest height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
     // its side turned to the light only (shadow_cull::path::SIDES); w: how
     // far a face with alpha is pushed away from the light, as a depth (f32
     // bits; 0 but in the sun's cascades: `layer_push`)
@@ -6602,7 +6636,8 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     let alpha = tex_alpha * rec.base_color.a;
     // the rain's shelter map: any blended texel that is there at all keeps
     // the rain off (glass); masked ones as they cast
-    if (shadow_params.kind.x == 1u && (rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
+    // (the avatars' cover too: snow lies on a sheer cape, not under it)
+    if (shadow_params.kind.x != 0u && (rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         if (alpha < 0.02) { discard; }
         return;
     }
