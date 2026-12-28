@@ -72,8 +72,7 @@ fn file_refused(r: &crate::world::rlva::Rlva, n: &str, a: &Value) -> bool {
     n == "vision.snapshot" && a["camera"] == "agent" && a["to_file"] == true && r.second_camera_blocked()
 }
 
-// Like the viewer's photo tool, @showloc hides location data without
-// restricting the view. Camera and scripted visibility rules still apply.
+// Like the viewer's photo tool, @showloc does not restrict the view. Camera and scripted visibility rules still apply.
 fn check_view(r: &crate::world::rlva::Rlva, n: &str, a: &Value) -> Result<(), String> {
     if n == "camera.clear" {
         return Ok(());
@@ -362,20 +361,11 @@ fn snapshot(app: &mut App, a: &Value, state: &mut Value) -> Result<Option<Value>
     Ok(Some(result))
 }
 
-// Check at delivery: a viewer camera move can span several frames.
-// Even relative angles and distance can locate a subject given a known eye.
-fn camera_reply(mut result: Value, hide_location: bool) -> Value {
-    if hide_location && let Some(fields) = result.as_object_mut() {
-        fields.retain(|key, _| matches!(key.as_str(), "set" | "fov_deg" | "settled" | "animating"));
-    }
-    result
-}
-
 pub(super) fn poll(app: &mut App, n: &str, a: &Value, state: &mut Value) -> Option<Reply> {
     if n == "vision.snapshot" {
         snapshot(app, a, state)
     } else {
-        camera(app, n, a, state).map(|reply| reply.map(|v| camera_reply(v, app.world.rlva.has("showloc"))))
+        camera(app, n, a, state)
     }
     .transpose()
 }
@@ -518,7 +508,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn showloc_allows_views_but_hides_camera_positions() {
+    fn showloc_allows_views() {
         use aurora_net::{ChatMessage, ChatSourceType, ChatType};
         let mut r = crate::world::rlva::Rlva::default();
         r.configure(true);
@@ -532,25 +522,12 @@ mod tests {
             position: Vec3::ZERO,
             message: "@showloc=n".into(),
         };
-        let mut pose = Pose {
-            eye: DVec3::X,
-            target: DVec3::ZERO,
-            fov: None,
-        }
-        .describe(1.);
-        pose["camera_position"] = json!([1., 2., 3.]);
-        pose["settled"] = json!(true);
-        assert_eq!(camera_reply(pose.clone(), r.has("showloc")), pose);
         assert!(r.receive(&chat));
         for tool in ["camera.get", "camera.set", "camera.clear", "vision.snapshot"] {
             assert!(check_view(&r, tool, &json!({})).is_ok());
         }
         let agent = json!({"camera":"agent"});
         assert!(check_view(&r, "vision.snapshot", &agent).is_ok());
-        assert_eq!(
-            camera_reply(pose, r.has("showloc")),
-            json!({"set":true,"fov_deg":1_f32.to_degrees(),"settled":true})
-        );
 
         chat.message = "@camdistmax:0=n".into();
         assert!(r.receive(&chat));

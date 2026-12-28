@@ -377,8 +377,9 @@ fn ended(listens: &HashMap<i32, Listen>, rlva: &crate::world::rlva::Rlva, now: I
 /// Leaves out of what was heard, without a sign of it, what a restriction
 /// hides from the user. Under @shownearby, what other residents said (a
 /// dialog's button comes from the avatar who pressed it): it would tell who is
-/// around. Under @shownames and @showloc, all but what the user's own
-/// attachments said, whose names and places are masked as in the nearby chat.
+/// around. Under @shownames and @showloc, all but what the user's own objects
+/// said, worn or rezzed, whose names and places are masked as in the nearby
+/// chat.
 /// Residents speak on the positive channels: under any of the three, only the
 /// user's own words stay there, as typed.
 fn hide_restricted(channel: i32, listen: &mut Listen, world: &crate::world::World, around: &HashSet<Uuid>) {
@@ -389,7 +390,7 @@ fn hide_restricted(channel: i32, listen: &mut Listen, world: &crate::world::Worl
         return;
     }
     listen.buffer.retain_mut(|line| {
-        if around.contains(&line.from) || private && world.rlva_own_attachment_root(line.from).is_none() {
+        if around.contains(&line.from) || private && !own_object(world, line.from) {
             return false;
         }
         // Once for each restriction: a stand-in is not masked again.
@@ -400,6 +401,26 @@ fn hide_restricted(channel: i32, listen: &mut Listen, world: &crate::world::Worl
         }
         true
     });
+}
+
+/// Whether `source` is a prim of the user's: worn, or in a rezzed linkset they
+/// own. Never through an avatar: a resident sitting on such an object, and
+/// what they wear, hang from it.
+fn own_object(world: &crate::world::World, source: Uuid) -> bool {
+    if world.rlva_own_attachment_root(source).is_some() {
+        return true;
+    }
+    let mut object = world.objects.index_of_uuid(&source).and_then(|i| world.objects.get(i));
+    let mut own = false;
+    for _ in 0..64 {
+        let Some(o) = object else { return own };
+        if o.is_avatar() {
+            return false;
+        }
+        own |= o.update_flags & crate::ui::context::flags::OBJECT_YOU_OWNER != 0;
+        object = world.objects.parent_of(o).and_then(|i| world.objects.get(i));
+    }
+    false
 }
 
 /// The listens a renewed bridge takes over: its script closed them, and
@@ -908,6 +929,50 @@ mod tests {
         hide_restricted(-4, &mut heard_both, &world, &residents_hidden(&world));
         let text = &heard_both.buffer[0].text;
         assert!(!text.contains("tester") && text.contains(&near.to_string()), "{text}");
+    }
+
+    #[test]
+    fn a_rezzed_object_of_the_users_is_heard_but_not_who_sits_on_it() {
+        use crate::ui::context::flags::OBJECT_YOU_OWNER;
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        world.rlva.configure(true);
+        let prims: Vec<_> = world
+            .objects
+            .iter()
+            .filter(|(_, o)| o.pcode == 9 && o.parent_id == 0)
+            .map(|(i, _)| i)
+            .take(2)
+            .collect();
+        let [mine, theirs] = prims[..] else { panic!("two rezzed objects") };
+        world.objects.get_mut(mine).unwrap().update_flags |= OBJECT_YOU_OWNER;
+        world.objects.get_mut(theirs).unwrap().update_flags &= !OBJECT_YOU_OWNER;
+        let root = world.objects.get(mine).unwrap();
+        let (cell, region, local) = (root.full_id, root.key.region, root.key.local_id);
+        let other = world.objects.get(theirs).unwrap().full_id;
+        let me = world.agent_id;
+        let (sitter, near) = world
+            .objects
+            .avatars()
+            .map(|(i, o)| (i, o.full_id))
+            .find(|(i, id)| *id != me && world.objects.get(*i).is_some_and(|o| o.key.region == region))
+            .expect("a resident around");
+        // sits on the cell
+        world.objects.get_mut(sitter).unwrap().parent_id = local;
+        assert!(world.objects.parent_of(world.objects.get(sitter).unwrap()).is_some());
+        for rule in ["showloc", "shownames"] {
+            world.rlva_console_input(&format!("@{rule}=n"));
+            world.refresh_rlva_privacy();
+            let mut listen = Listen::new(Instant::now());
+            for from in [cell, other, near, me, Uuid::from_u128(0xb2)] {
+                listen.hear(heard(from, 1, 1, b"ok"), Duration::ZERO);
+            }
+            hide_restricted(-7823783, &mut listen, &world, &residents_hidden(&world));
+            assert_eq!(listen.buffer.iter().map(|l| l.from).collect::<Vec<_>>(), [cell], "{rule}");
+            world.rlva_console_input(&format!("@{rule}=y"));
+        }
     }
 
     #[test]

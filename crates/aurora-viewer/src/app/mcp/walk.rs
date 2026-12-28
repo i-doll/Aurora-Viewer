@@ -40,9 +40,6 @@ impl Surfaces for App {
 }
 
 fn probe(app: &App) -> Reply {
-    if app.world.rlva.has("showloc") {
-        return Err(blocked(app, "showloc"));
-    }
     let start = app.world.agent.position;
     let floor = app.ray(start + Vec3::Z, start - 3. * Vec3::Z);
     let at = floor.unwrap_or(start);
@@ -245,7 +242,7 @@ impl Walk {
     }
     fn report(&self, app: &App, status: &str) -> Value {
         let mut result = json!({"status":status,"arrived":status=="arrived","waypoints":self.route.len()});
-        if !app.world.rlva.has("showloc") && app.world.main_region == self.region {
+        if app.world.main_region == self.region {
             result["distance"] = json!(app.world.agent.position.distance(self.goal));
         }
         result
