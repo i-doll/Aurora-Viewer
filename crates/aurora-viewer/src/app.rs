@@ -15246,7 +15246,8 @@ impl App {
                 self.scene
                     .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
                 self.scene.set_first_person(
-                    (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
+                    (self.camera.first_person_view() && studio_view.is_none() && mcp_view.is_none())
+                        .then_some(self.settings.camera.show_avatar_in_mouselook),
                 );
                 self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
                 // (the frame's water clock, as FrameParams::time below)

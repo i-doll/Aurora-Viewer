@@ -568,6 +568,10 @@ mod tests {
             "@camzoommax:1=n",
             "@setsphere=n",
             "@setoverlay=n",
+            "@camavdist:5=n",
+            // a blindfold's thickest level, then its close camera alone
+            "@setsphere=n,setcam_fovmin:0.87=n,setcam_fovmax:0.87=n,camdistmax:1.05=n,camavdist:1=n",
+            "@setcam_fovmin:0.87=n,setcam_fovmax:0.87=n,camdistmax:3=n",
         ] {
             let r = rules(rule);
             assert!(r.second_camera_blocked(), "{rule}");
@@ -583,7 +587,6 @@ mod tests {
             "@setcam_unlock=n",
             "@camunlock=n",
             "@camtextures=n",
-            "@camavdist:5=n",
             "@showself=n",
             "@showselfhead=n",
             "@shownames=n",

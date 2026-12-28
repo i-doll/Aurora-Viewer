@@ -255,14 +255,17 @@ impl Rlva {
     /// A deliberate, narrow exception to `second_camera_blocked`: how far and
     /// how wide the user may look, and what dims or covers their view, do not
     /// bound a picture the agent takes elsewhere. Every other rule still does.
+    /// `@setcam_avdist` refuses nothing, but the avatars it turns into
+    /// silhouettes (`silhouette_distance`) are silhouettes there too.
     pub fn agent_camera_block(&self) -> Option<&'static str> {
-        const USERS_OWN: [&str; 8] = [
+        const USERS_OWN: [&str; 9] = [
             "setcam_avdistmin",
             "setcam_avdistmax",
             "setcam_origindistmin",
             "setcam_origindistmax",
             "setcam_fovmin",
             "setcam_fovmax",
+            "setcam_avdist",
             "setsphere",
             "setoverlay",
         ];
