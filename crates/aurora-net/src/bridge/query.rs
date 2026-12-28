@@ -14,7 +14,8 @@
 //     no copyright line in its header: the sources' authors
 //     Authors: Tozh Taurog, Arrehn Oberlander, Tonya Souther
 //     originally the sources' LICENSE (LGPL 2.1)
-//     with changes by PanteraPolnocy (extended script info)
+//     with changes by PanteraPolnocy (extended script info) and
+//     Five (ID, Idyll viewer: chat for MCP)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -52,6 +53,59 @@ pub enum Query {
     Altitudes(Vec<Uuid>),
     ScriptInfo(Uuid),
     ObjectInfo(Uuid),
+    Chat(ChatRequest),
+}
+
+/// Chat on any channel for the MCP server, spoken and heard by the bridge.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatRequest {
+    Send {
+        channel: i32,
+        volume: ChatVolume,
+        text: String,
+    },
+    /// Opens the channel, or renews it.
+    Listen {
+        channel: i32,
+        seconds: u32,
+    },
+    Stop(i32),
+    StopAll,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatVolume {
+    Whisper,
+    Say,
+    Shout,
+}
+/// `query.lsl`'s MAX_CHATS and MAX_CHAT_SECONDS; llSay takes 1023 bytes.
+pub const MAX_CHAT_LISTENS: usize = 4;
+pub const MAX_CHAT_SECONDS: u32 = 120;
+pub const MAX_CHAT_BYTES: usize = 1023;
+
+impl ChatRequest {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Send { text, .. } => (1..=MAX_CHAT_BYTES).contains(&text.len()) && !text.contains('\0'),
+            Self::Listen { channel, seconds } => *channel != POSE_STOP_CHANNEL && (1..=MAX_CHAT_SECONDS).contains(seconds),
+            Self::Stop(_) | Self::StopAll => true,
+        }
+    }
+    fn encode(&self) -> String {
+        match self {
+            Self::Send { channel, volume, text } => {
+                let volume = match volume {
+                    ChatVolume::Whisper => "whisper",
+                    ChatVolume::Say => "say",
+                    ChatVolume::Shout => "shout",
+                };
+                format!("send,{channel},{volume},{}", STANDARD.encode(text))
+            }
+            Self::Listen { channel, seconds } => format!("listen,{channel},{seconds}"),
+            Self::Stop(channel) => format!("stop,{channel}"),
+            Self::StopAll => "stopall".into(),
+        }
+    }
 }
 
 /// The local chat channel on which a posed resident types `stop` to end
@@ -190,6 +244,7 @@ pub struct ObjectInfo {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     Pose,
+    Chat,
     Altitudes(Vec<Altitude>),
     ScriptInfo(ScriptInfo),
     ObjectInfo(Box<ObjectInfo>),
@@ -211,6 +266,7 @@ impl Query {
                     && ids.iter().collect::<HashSet<_>>().len() == ids.len()
             }
             Self::ScriptInfo(id) | Self::ObjectInfo(id) => !id.is_nil(),
+            Self::Chat(chat) => chat.valid(),
         }
     }
     fn body(&self, token: Uuid) -> String {
@@ -225,6 +281,7 @@ impl Query {
             ),
             Self::ScriptInfo(id) => format!("query|{token}|scripts|{id}"),
             Self::ObjectInfo(id) => format!("query|{token}|object|{id}"),
+            Self::Chat(chat) => format!("query|{token}|chat|{}", chat.encode()),
         }
     }
     pub fn decode(&self, bytes: &[u8]) -> Option<Reply> {
@@ -235,6 +292,7 @@ impl Query {
         let values = value.as_array()?;
         match self {
             Self::Pose { .. } => values.is_empty().then_some(Reply::Pose),
+            Self::Chat(_) => values.is_empty().then_some(Reply::Chat),
             Self::Altitudes(requested) => {
                 if values.len() > requested.len() * 2 || values.len() % 2 != 0 {
                     return None;
@@ -422,6 +480,32 @@ mod tests {
             .body(id(100)),
             format!("query|{}|pose|forget,{},{}", id(100), id(1), id(2))
         );
+    }
+    #[test]
+    fn chat_requests_fit_the_bridge_and_hide_their_separators() {
+        let send = |text: &str| {
+            Query::Chat(ChatRequest::Send {
+                channel: i32::MIN,
+                volume: ChatVolume::Whisper,
+                text: text.into(),
+            })
+        };
+        let longest = send(&"|".repeat(MAX_CHAT_BYTES));
+        assert!(longest.valid());
+        let body = longest.body(id(100));
+        assert!(body.len() <= MAX_BODY, "{} bytes", body.len());
+        assert_eq!(body.matches('|').count(), 3);
+        for text in ["", "a\0b", &"x".repeat(MAX_CHAT_BYTES + 1)] {
+            assert!(!send(text).valid());
+        }
+        let listen = |channel, seconds| Query::Chat(ChatRequest::Listen { channel, seconds });
+        assert_eq!(listen(-5, 30).body(id(100)), format!("query|{}|chat|listen,-5,30", id(100)));
+        assert!(listen(-5, 120).valid());
+        for refused in [listen(-5, 0), listen(-5, 121), listen(POSE_STOP_CHANNEL, 30)] {
+            assert!(!refused.valid());
+        }
+        assert_eq!(listen(-5, 30).decode(b"[]"), Some(Reply::Chat));
+        assert_eq!(listen(-5, 30).decode(b"[1]"), None);
     }
     #[test]
     fn a_pose_ask_needs_distinct_labels_and_texts() {

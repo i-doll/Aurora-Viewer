@@ -49,11 +49,13 @@ pub const NAME: &str = "#Aurora Bridge v1.0";
 pub(crate) const POINT: u8 = 31;
 // Stable inventory/script names let upgrades replace the existing controller
 // instead of wearing two bridges with competing physics.
-const VERSION: &str = "1.45";
+// The suffix tells these scripts from upstream's own 1.45: either viewer
+// replaces the other's.
+const VERSION: &str = "1.45-idyll.1";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
-const PRIVATE_TAGS: [&str; 9] = [
+const PRIVATE_TAGS: [&str; 10] = [
     // The retired IK relay's tags: a bridge made before its removal runs it
     // until `RETIRED_IK_NAME` is deleted from the worn object.
     "<auroraBridgeIK>",
@@ -61,6 +63,7 @@ const PRIVATE_TAGS: [&str; 9] = [
     "<auroraBridge>",
     "<auroraBridgeQuery>",
     "<auroraPose>",
+    "<auroraBridgeChat>",
     "<auroraPortal>",
     "<auroraMoveLock>",
     "<auroraBridgeError>",
@@ -317,8 +320,6 @@ const MODE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Bridge {
-    /// Keep an existing Firestorm chat bridge only with explicit MCP permission.
-    pub keep_chat_bridge: bool,
     agent: Uuid,
     region: Option<u64>,
     folder: Uuid,
@@ -444,6 +445,10 @@ impl Bridge {
     }
     pub fn query_endpoint(&self) -> Option<Endpoint> {
         self.available().then(|| self.query.clone()).flatten()
+    }
+    /// The worn bridge and its query script, which speaks and hears MCP's chat.
+    pub fn chat_peer(&self) -> Option<(Uuid, Endpoint)> {
+        self.query_endpoint().map(|endpoint| (self.object, endpoint))
     }
     /// Why the query service (posing requests, script information) is or is
     /// not usable, so a waiting button can say what is wrong. A worn bridge
@@ -1034,13 +1039,10 @@ impl Bridge {
                 candidate,
                 since: Some(now),
                 disabled: self.disabled,
-                keep_chat_bridge: self.keep_chat_bridge,
                 ..Default::default()
             };
         }
-        if !self.keep_chat_bridge {
-            self.detach_firestorm(world, now);
-        }
+        self.detach_firestorm(world, now);
         if self.disabled {
             self.hold_off(now);
             self.detach_own(world, now);

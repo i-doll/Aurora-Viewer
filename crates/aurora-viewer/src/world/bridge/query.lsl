@@ -3,8 +3,10 @@
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
+// MCP chat follows ChatSend, ChatListen and ChatStopListen of the Idyll
+// viewer's bridge (same script, v2.33, by Five, originally LGPL 2.1).
 string FOLDER = "__FOLDER__";
-string VERSION = "1.45";
+string VERSION = "1.45-idyll.1";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -25,6 +27,13 @@ string gNo;
 string gStop;
 string gGrantedText;
 string gStopped;
+// Channels MCP listens to: [channel, handle, expiry] triples.
+list gChats;
+integer MAX_CHATS = 4;
+integer MAX_CHAT_SECONDS = 120;
+// llOwnerSay cuts a line at 1024 bytes: longer texts go in parts. A multiple
+// of 4, so each part is base64 on its own.
+integer CHAT_PART = 800;
 integer gPaired;
 float gNextHello;
 
@@ -54,6 +63,56 @@ poseListeners() {
     if (!granted && gStopListener) { llListenRemove(gStopListener); gStopListener = 0; }
 }
 
+// Close one channel, or all of them, and whatever has expired.
+closeChats(integer all, integer channel) {
+    integer now = llGetUnixTime();
+    integer i = llGetListLength(gChats) - 3;
+    for (; i >= 0; i -= 3) {
+        if (all || llList2Integer(gChats, i) == channel || llList2Integer(gChats, i + 2) <= now) {
+            llListenRemove(llList2Integer(gChats, i + 1));
+            gChats = llDeleteSubList(gChats, i, i + 2);
+        }
+    }
+}
+heardChat(integer channel, string name, key sender, string message) {
+    integer i = llGetListLength(gChats) - 3;
+    while (i >= 0 && llList2Integer(gChats, i) != channel) i -= 3;
+    if (i < 0) return;
+    if (llList2Integer(gChats, i + 2) <= llGetUnixTime()) { closeChats(FALSE, channel); return; }
+    string head = "<auroraBridgeChat>" + (string)channel + "|" + (string)sender + "|" + llStringToBase64(name) + "|";
+    message = llStringToBase64(message);
+    integer parts = 1 + (llStringLength(message) - 1) / CHAT_PART;
+    for (i = 0; i < parts; ++i)
+        llOwnerSay(head + (string)(i + 1) + "|" + (string)parts + "|"
+            + llGetSubString(message, i * CHAT_PART, (i + 1) * CHAT_PART - 1) + "</auroraBridgeChat>");
+}
+chat(key request, list fields) {
+    string action = llList2String(fields, 0);
+    integer channel = (integer)llList2String(fields, 1);
+    integer count = llGetListLength(fields);
+    if (action == "send" && count == 4) {
+        string volume = llList2String(fields, 2);
+        string text = llBase64ToString(llList2String(fields, 3));
+        if (volume == "whisper") llWhisper(channel, text);
+        else if (volume == "shout") llShout(channel, text);
+        else llSay(channel, text);
+    } else if (action == "listen" && count == 3) {
+        integer seconds = (integer)llList2String(fields, 2);
+        // This script's own channels: a second listener there would share, and
+        // on closing remove, the first one's handle.
+        if (seconds < 1 || seconds > MAX_CHAT_SECONDS || channel == DISCOVERY_CHANNEL
+            || channel == POSE_DIALOG_CHANNEL || channel == STOP_CHANNEL) {
+            llHTTPResponse(request, 400, "invalid"); return;
+        }
+        closeChats(FALSE, channel);
+        if (llGetListLength(gChats) >= MAX_CHATS * 3) { llHTTPResponse(request, 409, "busy"); return; }
+        gChats += [channel, llListen(channel, "", NULL_KEY, ""), llGetUnixTime() + seconds];
+    } else if (action == "stop" && count == 2) closeChats(FALSE, channel);
+    else if (action == "stopall" && count == 1) closeChats(TRUE, 0);
+    else { llHTTPResponse(request, 400, "invalid"); return; }
+    llHTTPResponse(request, 200, "[]");
+}
+
 // Keys have a validity test in conditions; LSL's ! operator requires an integer.
 integer validKey(key value) {
     if (value) return TRUE;
@@ -65,6 +124,8 @@ announce() {
 }
 requestURL() {
     llSetTimerEvent(0.0);
+    // The viewer drops its listeners with the old token.
+    closeChats(TRUE, 0);
     llReleaseURL(gURL);
     gURL = "";
     gToken = llGenerateKey();
@@ -108,6 +169,8 @@ query(key request, string kind, string targets) {
         }
         poseListeners();
         llHTTPResponse(request, 200, "[]");
+    } else if (kind == "chat") {
+        chat(request, llParseStringKeepNulls(targets, [","], []));
     } else if (kind == "altitudes") {
         // Comma-separated 36-character keys, read at a fixed stride.
         integer length = llStringLength(targets);
@@ -164,6 +227,7 @@ default {
             gPaired = FALSE;
             llListenRemove(gListener);
             forgetPoses();
+            closeChats(TRUE, 0);
             gListener = 0;
             llSetTimerEvent(0.0);
             llReleaseURL(gURL);
@@ -219,7 +283,11 @@ default {
             llOwnerSay("<auroraPose>" + (string)granted + "|withdraw|" + (string)sender + "</auroraPose>");
             return;
         }
-        if (!llGetAttached() || channel != DISCOVERY_CHANNEL || sender != gOwner
+        if (channel != DISCOVERY_CHANNEL) {
+            if (llGetAttached() && gPaired) heardChat(channel, name, sender, message);
+            return;
+        }
+        if (!llGetAttached() || sender != gOwner
             || message != "auroraHello|" + (string)llGetKey() || llGetTime() < gNextHello) return;
         gNextHello = llGetTime() + 5.0;
         // The grant may arrive after this probe, but never speak before it.

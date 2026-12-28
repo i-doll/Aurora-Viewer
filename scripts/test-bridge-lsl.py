@@ -60,6 +60,7 @@ class Simulator:
         self.broadcasts = []
         self.dialogs = []
         self.ims = []
+        self.spoken = []
         self.regionwide = []
         self.detaches = 0
         self.timer = 0.0
@@ -81,6 +82,10 @@ class Simulator:
             "llGetOwner": lambda: OWNER,
             "llGetKey": lambda: ROOT,
             "llGetTime": lambda: self.now,
+            "llGetUnixTime": lambda: 1_800_000_000 + int(self.now),
+            "llSay": lambda *args: self.spoken.append(("say", *args)),
+            "llShout": lambda *args: self.spoken.append(("shout", *args)),
+            "llWhisper": lambda *args: self.spoken.append(("whisper", *args)),
             "llGetPermissions": lambda: self.permissions,
             "llGetPermissionsKey": lambda: OWNER,
             "llRequestPermissions": self.request_permissions,
@@ -194,6 +199,26 @@ class Simulator:
         await self.event("http_request", OTHER, "POST", f"query|{self.script.gToken}|pose|ask,{nonce},{target},{encoded}")
 
 
+    async def chat(self, targets):
+        await self.event("http_request", OTHER, "POST", f"query|{self.script.gToken}|chat|{targets}")
+        return self.responses[-1][1]
+
+    def heard(self):
+        """The relayed lines, their parts joined."""
+        lines, parts = [], b""
+        for line in self.messages:
+            if not line.startswith("<auroraBridgeChat>"):
+                continue
+            assert len(line.encode()) <= 1024, "llOwnerSay would cut this line"
+            body = line.removeprefix("<auroraBridgeChat>").removesuffix("</auroraBridgeChat>")
+            channel, sender, name, part, count, text = body.split("|")
+            parts += base64.b64decode(text)
+            if part == count:
+                lines.append((int(channel), sender, base64.b64decode(name).decode(), parts.decode()))
+                parts = b""
+        return lines
+
+
 class BridgeScripts(unittest.IsolatedAsyncioTestCase):
     async def test_container_is_an_invisible_default_cube_on_start_and_reattachment(self):
         sim = Simulator("bridge.lsl")
@@ -254,7 +279,7 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sim.messages, [])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1)
-                self.assertIn("1.45|", sim.messages[0])
+                self.assertIn("1.45-idyll.1|", sim.messages[0])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1, "duplicate probes must be throttled")
 
@@ -564,6 +589,76 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sim.responses[-1][1], 400)
         await sim.ask(fifth, target=OWNER)
         self.assertEqual(sim.responses[-1][1], 400)
+
+    async def paired_query(self):
+        sim = Simulator("query.lsl")
+        await sim.start()
+        await sim.grant()
+        await sim.probe()
+        sim.messages.clear()
+        return sim
+
+    async def test_chat_is_sent_on_any_channel_at_each_volume(self):
+        sim = await self.paired_query()
+        text = "@détach=n|a,b"
+        encoded = base64.b64encode(text.encode()).decode()
+        for volume in ("say", "shout", "whisper"):
+            self.assertEqual(await sim.chat(f"send,-1812221819,{volume},{encoded}"), 200)
+        self.assertEqual(sim.spoken, [(v, -1812221819, text) for v in ("say", "shout", "whisper")])
+        for bad in ("send,5,say", "listen,5", "stop", "shutdown"):
+            self.assertEqual(await sim.chat(bad), 400)
+
+    async def test_an_open_channel_is_relayed_until_it_is_closed_or_expires(self):
+        sim = await self.paired_query()
+        await sim.event("listen", -7, "Relay", OTHER, "before")
+        self.assertEqual(await sim.chat("listen,-7,30"), 200)
+        await sim.event("listen", -7, "Relais é", OTHER, "ok|<x>")
+        await sim.event("listen", -8, "Relay", OTHER, "another channel")
+        await sim.event("listen", -7, "n" * 63, OTHER, "é" * 511)
+        await sim.event("listen", -7, "Relay", OTHER, "")
+        self.assertEqual(sim.heard(), [
+            (-7, str(OTHER), "Relais é", "ok|<x>"),
+            (-7, str(OTHER), "n" * 63, "é" * 511),
+            (-7, str(OTHER), "Relay", ""),
+        ])
+        self.assertEqual(await sim.chat("stop,-7"), 200)
+        self.assertFalse(sim.listening(-7))
+        await sim.chat("listen,-7,30")
+        sim.now = 31.0
+        count = len(sim.messages)
+        await sim.event("listen", -7, "Relay", OTHER, "late")
+        self.assertEqual(len(sim.messages), count)
+        self.assertFalse(sim.listening(-7), "an expired channel closes on its own")
+
+    async def test_chat_listeners_are_bounded_and_end_with_the_token(self):
+        sim = await self.paired_query()
+        for channel in range(1, 5):
+            self.assertEqual(await sim.chat(f"listen,{channel},60"), 200)
+        self.assertEqual(await sim.chat("listen,5,60"), 409)
+        self.assertEqual(await sim.chat("listen,4,120"), 200, "an open channel is renewed")
+        self.assertEqual(sum(a[0] == 4 for a in sim.listeners.values()), 1)
+        sim.now = 61.0
+        self.assertEqual(await sim.chat("listen,5,60"), 200, "expired channels free their slots")
+        self.assertEqual(await sim.chat("stopall"), 200)
+        self.assertFalse(any(sim.listening(channel) for channel in range(1, 6)))
+        for seconds in (0, 121):
+            self.assertEqual(await sim.chat(f"listen,5,{seconds}"), 400)
+        for channel in (DISCOVERY, POSE_DIALOG, STOP_CHANNEL):
+            self.assertEqual(await sim.chat(f"listen,{channel},60"), 400)
+        self.assertTrue(sim.listening(DISCOVERY))
+        for leave in (("changed", REGION), ("on_rez", 0), ("attach", NULL)):
+            await sim.start()
+            await sim.grant()
+            sim.now += 10.0
+            await sim.probe()
+            self.assertEqual(await sim.chat("listen,5,60"), 200)
+            await sim.event(*leave)
+            if leave[0] == "on_rez":
+                count = len(sim.messages)
+                await sim.event("listen", 5, "Relay", OTHER, "unpaired")
+                self.assertEqual(len(sim.messages), count)
+            else:
+                self.assertFalse(sim.listening(5))
 
     async def test_revoking_pairing_suppresses_the_final_motor_report(self):
         sim = Simulator("bridge.lsl")

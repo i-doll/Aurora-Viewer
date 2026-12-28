@@ -8,7 +8,7 @@ Preferences → MCP enables Aurora’s Model Context Protocol server for the cur
 
 Each permission starts off. These settings persist across logins. Disable MCP when finished.
 
-- **Bridge chat** allows scripted channel sends and listeners through the compatible Firestorm LSL Bridge v2.33 from the custom viewer. Enable this before wearing that bridge. Reattach it if needed to announce the endpoint. Aurora does not install or update that script. For normal avatar chat, use `chat.send` with `as_avatar: true` and a channel. No bridge is needed for nearby chat history.
+- **Bridge chat** allows scripted channel sends and listeners through Aurora's own bridge, on any channel, negative ones included. The bridge must be enabled and worn. Up to four channels can be open at once, for two minutes at most. Channel 2525 cannot be opened: the bridge uses it itself. For normal avatar chat, use `chat.send` with `as_avatar: true` and a channel. No bridge is needed for nearby chat history.
 - **Asset uploads** allows clients to read local asset files for upload and submit chargeable requests. Use absolute local paths. Review the quote before confirming an upload. Upload fees are independent of the payment limit.
 - **Permanent inventory deletion** enables `inventory.delete` with both `confirm` and `purge` true, including outside Trash. This cannot be undone. Moving an item to Trash still requires `confirm`.
 - **Payments** allows `money.pay` to spend the account balance. The default maximum is L$1,000 **per payment**. There is no cumulative limit. Use `dry_run: true` for a preview. A sent payment is a request to the simulator. Check transaction history before retrying an uncertain result.
