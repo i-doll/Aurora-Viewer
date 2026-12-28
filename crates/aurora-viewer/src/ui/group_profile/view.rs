@@ -568,7 +568,9 @@ fn badges_row(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupA
         );
     }
     if v.member.is_some() {
-        let link = see_in_people(ui, p);
+        let link = ui
+            .add_enabled_ui(!crate::ui::bars::rlva_windows(ui.ctx()).people, |ui| see_in_people(ui, p))
+            .inner;
         if link.clicked() {
             actions.push(GroupAction::ShowInPeople(v.name.clone()));
         }
@@ -620,7 +622,7 @@ fn more_menu(resp: &egui::Response, c: &mut Ctx, v: &View, actions: &mut Vec<Gro
             p,
             "users-group",
             aurora_i18n::tr!("ui-group-profile-see-in-people"),
-            v.member.is_some(),
+            v.member.is_some() && !crate::ui::bars::rlva_windows(ui.ctx()).people,
         ) {
             actions.push(GroupAction::ShowInPeople(v.name.clone()));
         }

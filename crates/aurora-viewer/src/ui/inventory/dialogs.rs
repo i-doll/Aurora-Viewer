@@ -846,8 +846,9 @@ pub(super) fn preview(
                     })
                 });
             }
-            if it.asset_type == 56 && !it.asset_id.is_nil() && flat_button(ui, p, aurora_i18n::tr!("common-apply-to-myself-only")).clicked()
-            {
+            let locked = crate::ui::bars::rlva_windows(ctx).environment;
+            let apply = |ui: &mut egui::Ui| flat_button(ui, p, aurora_i18n::tr!("common-apply-to-myself-only"));
+            if it.asset_type == 56 && !it.asset_id.is_nil() && ui.add_enabled_ui(!locked, apply).inner.clicked() {
                 actions.push(InvAction::Environment(it.asset_id, it.flags));
             }
             let mut edited = super::embedded::EditorResult::default();

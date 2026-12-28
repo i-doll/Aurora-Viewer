@@ -6,6 +6,7 @@
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Trish (FS:Trish, consent to the profile commands)
 //   newview/rlvcommon.cpp, newview/rlvcommon.h, newview/rlvhelper.cpp,
 //   newview/rlvinventory.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett

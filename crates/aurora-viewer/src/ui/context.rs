@@ -322,6 +322,12 @@ pub struct Facts {
     /// RLVa's @showinv: "Show in inventory" of our attachment is greyed
     /// (enable_object_show_original, indra/newview/llviewermenu.cpp).
     pub show_original_blocked: bool,
+    /// RLVa keeps the People window, or its friends, closed (@showpeople,
+    /// @showcontacts): the entries that open them are greyed.
+    pub people_closed: bool,
+    pub friends_closed: bool,
+    /// RLVa's @editdisplayname: "Display name" is greyed.
+    pub display_name_locked: bool,
     /// RLVa is on for the session: Derender is greyed on our own
     /// attachments (enable_derender_object, indra/newview/llviewermenu.cpp).
     pub rlva_enabled: bool,

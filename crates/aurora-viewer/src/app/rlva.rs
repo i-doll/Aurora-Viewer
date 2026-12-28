@@ -14,14 +14,15 @@
 //   newview/rlvenvironment.cpp, newview/rlvenvironment.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//     with changes by Trish (FS:Trish, window restrictions) and Five
-//     (Amalthea Skydancer) (RLVa:ID, profile and environment locks)
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID, @lockenv)
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Trish (FS:Trish, window restrictions) and Five
+//     (Amalthea Skydancer) (RLVa:ID, @showpeople, @showpropertylines)
 //   [Firestorm] llappearance/llavatarappearance.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -96,6 +97,7 @@ pub(super) fn closed_windows(rlva: &crate::world::rlva::Rlva) -> ui::bars::RlvaW
         search: rlva.has("showsearch"),
         area_search: rlva.has("showareasearch"),
         wearable_favorites: rlva.has("showfavwear"),
+        environment: rlva.has("lockenv"),
         property_lines: rlva.has("showpropertylines"),
     }
 }

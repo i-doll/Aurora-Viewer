@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from
 // Idyll (a Firestorm fork) and the Firestorm sources (indra/):
-//   newview/rlvactions.cpp, newview/rlvhelper.cpp
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //     with changes by Trish (FS:Trish, sound restrictions) and Five
@@ -73,20 +73,26 @@ impl Rlva {
 }
 
 impl World {
-    /// The gain RLVa leaves a sound of `source`, heard at `at`: 1 unless it
-    /// is restricted, 0 when it must not play.
+    /// The gain RLVa leaves a sound of `source`: 1 unless it is restricted, 0
+    /// when it must not play. The distance is to the object, or to the avatar
+    /// that wears it; `at`, where the sound plays, only stands in for a
+    /// source that is not loaded.
     pub fn rlva_sound_gain(&self, source: &Uuid, owner: &Uuid, at: Vec3) -> f32 {
         if !self.rlva.restricts_sounds() {
             return 1.0;
         }
         let distance = |p: Vec3| p.distance(self.agent.position);
-        let avatar = |id: Uuid, exceptions: &[Uuid]| {
+        let place = |idx: usize| crate::scene::Scene::object_transform_unshifted(self, idx, std::time::Instant::now()).map(|(p, _, _)| p);
+        // (an avatar whose place is not known is out of any range)
+        let avatar = |id: Uuid, position: Option<Vec3>, exceptions: &[Uuid]| {
             let behaviour = if id == self.agent_id { "soundself" } else { "soundothers" };
-            self.rlva.sound_gain(behaviour, exceptions, distance(at))
+            self.rlva
+                .sound_gain(behaviour, exceptions, position.map_or(f32::INFINITY, distance))
         };
         let Some(idx) = self.objects.index_of_uuid(source) else {
             return if !owner.is_nil() && source == owner {
-                avatar(*owner, &[*owner])
+                let around = |region: &aurora_net::RegionHandle| super::super::radar::coarse_in(self, *region).find(|(id, ..)| id == owner);
+                avatar(*owner, self.coarse.keys().find_map(around).map(|(_, p, _)| p), &[*owner])
             } else {
                 self.rlva.sound_gain("worldsounds", &[*source], distance(at))
             };
@@ -99,13 +105,24 @@ impl World {
         for _ in 0..MAX_PARENT_DEPTH {
             let Some(o) = self.objects.get(root) else { break };
             if o.is_avatar() {
-                return avatar(o.full_id, &[o.full_id]);
+                return avatar(o.full_id, place(root), &[o.full_id]);
             }
             let Some(parent) = self.objects.parent_of(o) else { break };
             if let Some(wearer) = self.objects.get(parent).filter(|p| p.is_avatar()) {
-                return avatar(wearer.full_id, &[*source, o.full_id, wearer.full_id]);
+                return avatar(wearer.full_id, place(parent), &[*source, o.full_id, wearer.full_id]);
             }
             root = parent;
+        }
+        // worn by an avatar not loaded yet: its owner's, at no known distance
+        if let Some(worn) = [idx, root]
+            .into_iter()
+            .filter_map(|i| self.objects.get(i))
+            .find(|o| o.is_attachment())
+        {
+            if (31..=38).contains(&worn.attachment_point()) {
+                return 1.0;
+            }
+            return avatar(*owner, None, &[*source, worn.full_id, *owner]);
         }
         let seat = self
             .objects
@@ -117,7 +134,8 @@ impl World {
             return 1.0;
         }
         let root = self.objects.get(root).map_or(Uuid::nil(), |o| o.full_id);
-        self.rlva.sound_gain("worldsounds", &[*source, root], distance(at))
+        self.rlva
+            .sound_gain("worldsounds", &[*source, root], distance(place(idx).unwrap_or(at)))
     }
 }
 

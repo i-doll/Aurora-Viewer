@@ -1979,12 +1979,13 @@ fn group_buttons(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Con
         super::group_profile::request_create(ui.ctx());
     }
     // onGroupSearchButtonClicked: LLGroupActions::search, Search on Groups.
+    let search = !crate::ui::bars::rlva_windows(ui.ctx()).search;
     if side_button(
         ui,
         p,
         aurora_i18n::tr!("ui-contacts-search"),
         aurora_i18n::tr!("ui-contacts-search-groups-help"),
-        true,
+        search,
     ) {
         actions.push(ContactsAction::SearchGroups);
     }

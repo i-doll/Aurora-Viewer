@@ -12,7 +12,7 @@
 //     originally LGPL 2.1 only
 //     with changes by Cinder Roxley (FS:CR, offline IM conversations) and
 //     Tonya Souther (FS:TS, online notices in chat) after a patch by Peyton
-//     Menges
+//     Menges, and by Trish (FS:Trish, @showcontacts)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -258,9 +258,10 @@ impl Social {
 
     /// A teleport can be requested from anyone but a friend known to be
     /// offline (LLAvatarActions::canRequestTeleport,
-    /// indra/newview/llavataractions.cpp).
+    /// indra/newview/llavataractions.cpp). Under `@showcontacts`, from every
+    /// friend: a greyed entry would tell who is offline.
     pub fn can_request_teleport(&self, id: &Uuid) -> bool {
-        self.friends.get(id).is_none_or(|f| self.really_online(f))
+        self.hidden_online.is_some() || self.friends.get(id).is_none_or(|f| f.online)
     }
 
     /// Idyll's `@showcontacts`: every friend shows as offline and none is
@@ -280,6 +281,12 @@ impl Social {
                 f.online = hidden.contains(&f.id);
             }
         }
+    }
+
+    /// What a profile shows of the friend: online, and whether we may know.
+    /// `@showcontacts` shows every friend as offline.
+    pub fn shown_online(&self, f: &Friend) -> (bool, bool) {
+        (f.online, self.hidden_online.is_some() || f.rights_has & rights::ONLINE_STATUS != 0)
     }
 
     /// Whether the friend is online, even while `@showcontacts` hides it:
@@ -481,7 +488,8 @@ mod tests {
         social.set_online(&[id(1)], true);
         social.hide_online(true);
         assert!(social.friends.iter().all(|f| !f.online));
-        assert!(social.can_request_teleport(&id(1)) && !social.can_request_teleport(&id(2)));
+        assert!(social.can_request_teleport(&id(1)) && social.can_request_teleport(&id(2)));
+        assert!(social.friends.iter().all(|f| social.shown_online(f) == (false, true)));
         social.set_online(&[id(1)], false);
         social.set_online(&[id(2)], true);
         assert!(social.friends.iter().all(|f| !f.online));
@@ -489,6 +497,7 @@ mod tests {
         social.hide_online(false);
         let online: Vec<_> = social.friends.iter().filter(|f| f.online).map(|f| f.id).collect();
         assert_eq!(online, [id(2)]);
+        assert!(!social.can_request_teleport(&id(1)) && social.can_request_teleport(&id(2)));
     }
 
     #[test]

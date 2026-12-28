@@ -6,7 +6,8 @@
 //   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Ansariel Hiller (FS:Ansariel, protected folders)
+//     with changes by Ansariel Hiller (FS:Ansariel, protected folders) and
+//     Five (Amalthea Skydancer) (RLVa:ID, @lockenv)
 //   newview/llviewerinventory.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -699,7 +700,7 @@ fn build_mode(
                         TEXT,
                         "sun-filled",
                         aurora_i18n::tr!("common-apply-to-myself-only"),
-                        single && !it.asset_id.is_nil(),
+                        single && !it.asset_id.is_nil() && !facts.own_environment_locked,
                         InvAction::Environment(it.asset_id, it.flags),
                     );
                     c.invoke(
@@ -1875,18 +1876,19 @@ mod tests {
         settings.asset_id = Uuid::from_u128(4243);
         let enabled = |facts: &Facts| {
             let c = build(&inv, item, &InventoryUi::default(), &InventoryPreferences::default(), facts);
-            c.entries
-                .iter()
-                .find(|e| e.id == "apply-save-parcel")
-                .expect("parcel save row")
-                .enabled
+            ["apply-save-parcel", "apply-environment"].map(|id| c.entries.iter().find(|e| e.id == id).expect("environment row").enabled)
         };
-        assert!(enabled(&facts()));
+        assert_eq!(enabled(&facts()), [true, true]);
         let locked = Facts {
             environment_locked: true,
             ..facts()
         };
-        assert!(!enabled(&locked));
+        assert_eq!(enabled(&locked), [false, true], "@setenv: ours waits for the release");
+        let lockenv = Facts {
+            own_environment_locked: true,
+            ..locked
+        };
+        assert_eq!(enabled(&lockenv), [false, false]);
     }
 
     #[test]

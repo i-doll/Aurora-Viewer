@@ -23,6 +23,8 @@
 //   newview/rlvhandler.cpp, newview/rlvhandler.h, newview/rlvmodifiers.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//     with changes by Trish (FS:Trish, consent to the profile commands) and
+//     Five (Amalthea Skydancer) (RLVa:ID, @lockenv)
 //   newview/rlvhelper.h
 //     Copyright (c) 2009-2016, Kitty Barnett
 //     originally LGPL 2.1
@@ -507,6 +509,9 @@ pub struct Rlva {
     /// `@blockedimmsg:<text>=force`: what replaces an IM `@sendim` blocks, by
     /// the object that set it.
     blocked_im: BTreeMap<Uuid, String>,
+    /// `@lockenv=n` came since the environment was last matched to the rules,
+    /// even if it is released again.
+    lockenv_taken: bool,
     /// The user's field of view when the first `@setcam_fovmin` /
     /// `@setcam_fovmax` came, given back when the last goes
     /// (RlvBehaviourSetCamFovHandler's `s_nLastCameraAngle`).
@@ -730,6 +735,7 @@ impl Rlva {
         self.clear_environment();
         self.environment_held = Default::default();
         self.blocked_im.clear();
+        self.lockenv_taken = false;
         self.pseudo_sex = None;
         self.resolution_divisor = None;
         self.appearance_busy = false;
@@ -1009,16 +1015,23 @@ impl Rlva {
         (matches!(c.behaviour.as_str(), "setenv" | "lockenv")
             && matches!(c.param, Param::Add | Param::Remove)
             && !self.preferences.allow_environment_locks)
-            || (profile_command(&c.behaviour) && matches!(c.param, Param::Add | Param::Force) && !self.preferences.profile_commands)
+            || (profile_command(&c.behaviour)
+                && matches!(c.param, Param::Add | Param::Force)
+                && !(c.behaviour == "blockedimmsg" && c.option.is_empty())
+                && !self.preferences.profile_commands)
     }
 
     /// What `@blockedimmsg` puts in place of a blocked IM. Several objects
-    /// can set one: an object that holds a restriction comes first.
-    fn blocked_im_text(&self) -> Option<&str> {
+    /// can set one: an object that holds a restriction comes first, then one
+    /// that is still there (Idyll, RlvStrings::getBlockedSendImString).
+    fn blocked_im_text(&self, present: impl Fn(&Uuid) -> bool) -> Option<&str> {
+        if !self.preferences.profile_commands {
+            return None;
+        }
         self.blocked_im
             .iter()
             .find(|(id, _)| self.live.rules.contains_key(id))
-            .or_else(|| self.blocked_im.iter().next())
+            .or_else(|| self.blocked_im.iter().find(|(id, _)| present(id)))
             .map(|(_, text)| text.as_str())
     }
 
@@ -1067,6 +1080,21 @@ impl Rlva {
         {
             return (Outcome::Rejected, self.failure(source, Some(&c)));
         }
+        if c.param == Param::Force && !c.strict {
+            // Idyll's RlvForceHandler<RLV_BHVR_BLOCKEDIMMSG>: at once, so
+            // that a release later in the same message takes it back
+            if c.behaviour == "blockedimmsg" {
+                if c.option.is_empty() {
+                    self.blocked_im.remove(&source);
+                } else {
+                    self.blocked_im.insert(source, c.option);
+                }
+                return (Outcome::Processed, None);
+            }
+            if c.behaviour == "setprofileimage" && numeric::uuid_set(&c.option).is_none_or(|id| id.is_nil()) {
+                return (Outcome::Rejected, self.failure(source, Some(&c)));
+            }
+        }
         use dictionary::Resolution;
         let resolved = dictionary::resolve(&c);
         match resolved {
@@ -1090,6 +1118,7 @@ impl Rlva {
         }
         let mut outcome = Outcome::Processed;
         let was_environment_locked = self.has("setenv");
+        let was_lockenv = self.has("lockenv");
         let was_fov_locked = self.has("setcam_fovmin") || self.has("setcam_fovmax");
         match c.param {
             Param::Add | Param::Remove => {
@@ -1211,6 +1240,17 @@ impl Rlva {
                     !(queued.environment_locked && queued.param == Param::Force && queued.behaviour.starts_with("setenv_"))
                 });
             }
+        }
+        if !was_lockenv && self.has("lockenv") {
+            self.lockenv_taken = true;
+            // The lock ends the local sky those forces would have written.
+            // The ones that fetch an asset end after it, in Idyll too.
+            self.pending.retain(|(_, c)| {
+                c.param != Param::Force
+                    || c.environment_locked
+                    || !c.behaviour.starts_with("setenv_")
+                    || matches!(c.behaviour.as_str(), "setenv_asset" | "setenv_preset" | "setenv_daycycle")
+            });
         }
         if was_fov_locked && !self.has("setcam_fovmin") && !self.has("setcam_fovmax") {
             self.camera_values.remove("setcam_fov");

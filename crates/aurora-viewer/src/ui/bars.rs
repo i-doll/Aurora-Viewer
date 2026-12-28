@@ -31,7 +31,9 @@
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Tonya Souther (auto reply modes) and PanteraPolnocy
-//     (refusal modes, ad-hoc conference options)
+//     (refusal modes, ad-hoc conference options), and by Trish (FS:Trish) and
+//     Five (Amalthea Skydancer) (RLVa:ID): the Search button under
+//     @showsearch
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -3365,6 +3367,8 @@ pub(crate) struct RlvaWindows {
     pub search: bool,
     pub area_search: bool,
     pub wearable_favorites: bool,
+    /// Not a window: `@lockenv` greys an inventory environment's own entry.
+    pub environment: bool,
     /// Not a window: `@showpropertylines` greys their menu entries.
     pub property_lines: bool,
 }

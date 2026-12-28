@@ -97,7 +97,7 @@ use crate::agent::AgentState;
 use crate::scene::Scene;
 use crate::world::World;
 use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -2921,23 +2921,30 @@ impl Camera {
     }
 
     /// Idyll's LLAgent::pitch: `@setcam_pitchmin` and `@setcam_pitchmax`
-    /// bound how far mouselook tilts above and below the horizon.
+    /// bound how far mouselook tilts above and below the horizon. A negative
+    /// one keeps the view on the other side of it.
     fn held_pitch(&self, pitch: f32) -> f32 {
         let look = self.rlva.look;
-        let pitch = look.up.map_or(pitch, |up| pitch.min(up.max(0.0)));
-        look.down.map_or(pitch, |down| pitch.max(-down.max(0.0)))
+        if look.up.is_none() && look.down.is_none() {
+            return pitch;
+        }
+        let pitch = look.up.map_or(pitch, |up| pitch.min(up));
+        crate::agent::clamp_pitch(look.down.map_or(pitch, |down| pitch.max(-down)))
     }
 
     /// Idyll's LLAgent::yaw: while seated in mouselook, `@setcam_yaw` bounds
     /// the turn to either side of the heading we sat down with.
-    fn held_seat_yaw(&self, local_yaw: f32, initial_yaw: f32) -> f32 {
+    /// `turn` is added before the bound is applied, so that a large one stops
+    /// at the side it went to.
+    fn held_seat_yaw(&self, local_yaw: f32, turn: f32, initial_yaw: f32) -> f32 {
         let Some(limit) = self.rlva.look.yaw.filter(|_| self.mouselook()) else {
-            return local_yaw;
+            return local_yaw + turn;
         };
-        let turned = (local_yaw - initial_yaw + PI).rem_euclid(TAU) - PI;
-        let limit = limit.max(0.0);
+        let turned = half_turn(local_yaw - initial_yaw) + turn;
+        // (never past the 90 degrees of Idyll's IDLimitSeatedYaw)
+        let limit = limit.clamp(0.0, FRAC_PI_2);
         if turned.abs() <= limit {
-            local_yaw
+            local_yaw + turn
         } else {
             initial_yaw + turned.clamp(-limit, limit)
         }
@@ -3623,8 +3630,8 @@ impl Camera {
                 // cleared, or mouselook left, while the agent remains seated.
                 let world_heading = Vec3::new(agent.yaw.cos(), agent.yaw.sin(), 0.0);
                 if let Some(local_yaw) = flat(rot.inverse() * world_heading) {
-                    seat.local_yaw = self.held_seat_yaw(local_yaw, seat.initial_yaw);
-                    if seat.local_yaw != local_yaw
+                    seat.local_yaw = self.held_seat_yaw(seat.local_yaw, half_turn(local_yaw - seat.local_yaw), seat.initial_yaw);
+                    if half_turn(seat.local_yaw - local_yaw).abs() > 1e-4
                         && let Some(yaw) = flat(rot * Vec3::new(seat.local_yaw.cos(), seat.local_yaw.sin(), 0.0))
                     {
                         agent.yaw = yaw;
@@ -3635,7 +3642,7 @@ impl Camera {
             }
             (Some(rot), Some(mut seat)) => {
                 // turning keys and steering change the heading inside the seat
-                seat.local_yaw = self.held_seat_yaw(seat.local_yaw + agent.yaw - seat.written_yaw, seat.initial_yaw);
+                seat.local_yaw = self.held_seat_yaw(seat.local_yaw, agent.yaw - seat.written_yaw, seat.initial_yaw);
                 if let Some(yaw) = flat(rot * Vec3::new(seat.local_yaw.cos(), seat.local_yaw.sin(), 0.0)) {
                     agent.yaw = yaw;
                 }
@@ -4746,6 +4753,11 @@ pub fn pick_focus_object(world: &World, idx: usize, now: Instant) -> Option<(Uui
     Some((id, geom))
 }
 
+/// An angle brought within half a turn of zero.
+fn half_turn(angle: f32) -> f32 {
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
 /// A frame's camera position further than this from its view's eye is a
 /// world drawn from another moment's camera. The view's own translation is
 /// rounded to single precision: about 0.04 mm near the ground, up to 0.4 mm
@@ -4781,12 +4793,25 @@ mod tests {
         };
         assert_eq!((cam.held_pitch(1.2), cam.held_pitch(-1.2), cam.held_pitch(0.1)), (0.5, -0.2, 0.1));
         cam.mode = CameraMode::ThirdPerson;
-        assert_eq!(cam.held_seat_yaw(2.0, 0.0), 2.0);
+        assert_eq!(cam.held_seat_yaw(0.0, 2.0, 0.0), 2.0);
         cam.mode = CameraMode::Mouselook;
-        assert!((cam.held_seat_yaw(2.0, 0.0) - 0.3).abs() < 1e-5);
-        assert_eq!(cam.held_seat_yaw(0.2, 0.0), 0.2);
+        assert!((cam.held_seat_yaw(0.0, 2.0, 0.0) - 0.3).abs() < 1e-5);
+        assert!(
+            (cam.held_seat_yaw(0.0, 3.2, 0.0) - 0.3).abs() < 1e-5,
+            "past the half turn, still its side"
+        );
+        assert_eq!(cam.held_seat_yaw(0.0, 0.2, 0.0), 0.2);
         // across the half turn, from the side it left
-        assert!((cam.held_seat_yaw(PI - 1.0, -PI + 0.1) - (-PI - 0.2)).abs() < 1e-5);
+        assert!((cam.held_seat_yaw(-PI + 0.1, -1.1, -PI + 0.1) - (-PI - 0.2)).abs() < 1e-5);
+        cam.rlva.look.yaw = Some(2.0);
+        assert!((cam.held_seat_yaw(0.0, 1.8, 0.0) - FRAC_PI_2).abs() < 1e-5);
+        // a negative limit crosses the horizon
+        cam.rlva.look.up = Some(-0.25);
+        cam.rlva.look.down = None;
+        assert_eq!((cam.held_pitch(1.0), cam.held_pitch(-0.5)), (-0.25, -0.5));
+        cam.rlva.look.up = None;
+        cam.rlva.look.down = Some(-0.25);
+        assert_eq!((cam.held_pitch(-1.0), cam.held_pitch(0.5)), (0.25, 0.5));
     }
 
     #[test]

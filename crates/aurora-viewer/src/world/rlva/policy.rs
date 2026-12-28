@@ -39,9 +39,9 @@
 //   newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//     with changes by Trish (FS:Trish, @tplocal distance)
-//     with changes by Five (Amalthea Skydancer) (RLVa:ID, profile, group
-//     notice and blocked IM commands)
+//     with changes by Trish (FS:Trish, @tplocal distance, @sendgroupnotice)
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID, profile and
+//     blocked IM commands)
 //   newview/rlvextensions.cpp, newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
@@ -1089,20 +1089,17 @@ impl World {
                 None
             }
             "tpto" => teleport(&c.option),
-            // Idyll's RlvForceHandler<RLV_BHVR_SETPROFILEIMAGE>
+            // Idyll's RlvForceHandler<RLV_BHVR_SETPROFILEIMAGE>: refused
+            // without the capability, whose fallback sends the whole profile
+            "setprofileimage" if !self.main_has_cap("AgentProfile") => {
+                log::warn!("@setprofileimage refused: the region has no AgentProfile capability");
+                None
+            }
             "setprofileimage" => super::numeric::uuid_set(&c.option).filter(|id| !id.is_nil()).map(|image| {
                 let mut data = aurora_llsd::Llsd::new_map();
                 data.insert("sl_image_id", image);
                 self.save_profile(self.agent_id, data)
             }),
-            "blockedimmsg" => {
-                if c.option.is_empty() {
-                    self.rlva.blocked_im.remove(&source);
-                } else {
-                    self.rlva.blocked_im.insert(source, c.option.clone());
-                }
-                None
-            }
             _ => None,
         };
         if let Some(mut command) = command

@@ -439,9 +439,9 @@ same options and meaning. `getcommand` lists them.
 | `@showlookat=n` | hides where others look |
 | `@sendlookat=n` | keeps our look-at sent whatever the privacy preferences say |
 | `@sendgroupnotice=n` | refuses new group notices |
-| `@lockenv=n` | gives the shared environment back, then closes the environment windows as `@setenv=n` does; its holder may still set a sky |
-| `@worldsounds[:<m>]=n` (or `@worldsound`), `@soundothers[:<m>]=n`, `@soundself=n` | silence objects, other avatars and ourselves; `:<uuid>=add` excepts a source, a distance fades the sound out to its edge. HUDs are never covered, nor the object we sit on by `@worldsounds` |
-| `@setcam_pitchmin:<rad>=n`, `@setcam_pitchmax:<rad>=n`, `@setcam_yaw:<rad>=n` | bound how far mouselook looks up, down and, seated, to either side |
+| `@lockenv=n` | gives the shared environment back, then closes the environment windows as `@setenv=n` does and refuses "Apply only to myself" of an inventory environment; its holder may still set a sky |
+| `@worldsounds[:<m>]=n` (or `@worldsound`), `@soundothers[:<m>]=n`, `@soundself=n` | silence objects, other avatars and ourselves; `:<uuid>=add` excepts a source, a distance fades the sound out to its edge, measured to the object or to the avatar that wears it. A one-off sound keeps the volume it starts with. HUDs are never covered, nor the object we sit on by `@worldsounds` |
+| `@setcam_pitchmin:<rad>=n`, `@setcam_pitchmax:<rad>=n`, `@setcam_yaw:<rad>=n` | bound how far mouselook looks up, down and, seated, to either side. A negative pitch keeps the view past the horizon; a yaw is never wider than 90 degrees |
 | `@sharedwear:<path>=n`, `@sharedunwear:<path>=n` | except a shared folder and what is under it from the same object's bare rule |
 | `@editprofile=n`, `@editpfp=n`, `@editpicks=n`, `@editdisplayname=n` | refuse edits of our profile texts, pictures, picks and display name |
 | `@setprofileimage:<uuid>=force` | sets our profile picture |
@@ -451,10 +451,15 @@ The last three rows need Preferences > RLVa > "Let scripts change or lock your
 profile", off by default. Turning it off refuses new ones; what is held can
 still be lifted. `@lockenv` follows the environment lock preference.
 
-Differences from Idyll: `@lockenv` also refuses the `@setenv_*` commands of
-other objects, and when several objects set a blocked IM text, one that holds a
-restriction is used first instead of one at random. Idyll's
-`@setweather`/`@getweather` are not supported.
+Differences from Idyll:
+
+- `@lockenv` also refuses the `@setenv_*` commands of other objects.
+- Idyll also refuses an inventory environment under `@setenv`. Aurora keeps
+  Firestorm's way: it is applied once the restriction ends.
+- Idyll keeps a seated mouselook within 90 degrees at all times
+  (`IDLimitSeatedYaw`, on by default); Aurora only under `@setcam_yaw`.
+- `@setprofileimage` needs the region's `AgentProfile` capability.
+- `@setweather` and `@getweather` are not supported.
 
 `getcommand` advertises the handlers actually present. `version` retains the
 legacy RestrainedLife prefix; `versionnew` uses RestrainedLove. `versionnum`

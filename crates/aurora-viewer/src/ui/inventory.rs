@@ -34,7 +34,7 @@
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, filter kept on search
-//     clear)
+//     clear) and Five (Amalthea Skydancer) (RLVa:ID, @lockenv)
 //   [Firestorm] newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -400,6 +400,8 @@ pub struct Facts {
     pub parcel_environment: bool,
     /// RLVa @setenv holds the environment: no save for a parcel.
     pub environment_locked: bool,
+    /// RLVa @lockenv: nor for ourselves.
+    pub own_environment_locked: bool,
     /// What RLVa locks leave of wearing and taking off, for the menus.
     pub rlva: std::sync::Arc<crate::world::rlva::WearLocks>,
     /// RLVa @tplm (or @unsit while seated): a landmark's Teleport is greyed
@@ -443,6 +445,7 @@ impl Facts {
                 .map(|friend| friend.id)
                 .collect(),
             environment_locked: world.eep.rlva_locked,
+            own_environment_locked: world.rlva.has("lockenv"),
             parcel_environment: world
                 .land
                 .sel

@@ -8,7 +8,8 @@
 //   newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by PanteraPolnocy (FS:PP, contact sets in profiles)
+//     with changes by PanteraPolnocy (FS:PP, contact sets in profiles) and
+//     Five (Amalthea Skydancer) (RLVa:ID, profile and picks locks)
 //   [Alchemy] newview/llprofileimagectrl.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -219,11 +220,7 @@ fn status_of(world: &World, id: &Uuid, own: bool, profile: Option<&AvatarProfile
     if seen != Status::Unknown {
         return seen;
     }
-    match profiles::online_status(
-        profile,
-        false,
-        friend.map(|f| (f.online, f.rights_has & rights::ONLINE_STATUS != 0)),
-    ) {
+    match profiles::online_status(profile, false, friend.map(|f| world.social.shown_online(f))) {
         Online::Yes => Status::Online,
         Online::No => Status::Offline,
         Online::Unknown => Status::Unknown,
@@ -1083,7 +1080,7 @@ fn act_button(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, act: Act, f: &Fa
             "check",
             aurora_i18n::tr!("ui-profile-aurora-done"),
             ActionKind::Primary,
-            !w.pick_save_waits(),
+            !w.save_waits(),
             None,
         ),
     };
@@ -1153,7 +1150,15 @@ fn more_menu(resp: &Response, env: &mut Env, w: &Window, f: &Facts, compact: boo
         if menu::item(ui, p, "car-filled", aurora_i18n::tr!("ui-profile-aurora-request-tp")) {
             act(CtxAction::RequestTeleport(id));
         }
-        if compact && menu::item(ui, p, "users", aurora_i18n::tr!("ui-profile-aurora-view-in-people")) {
+        if compact
+            && menu::item_if(
+                ui,
+                p,
+                "users",
+                aurora_i18n::tr!("ui-profile-aurora-view-in-people"),
+                !people_closed(&ctx, f),
+            )
+        {
             act(CtxAction::OpenPeople(people_tab(f)));
         }
         if f.friend && menu::item(ui, p, "user-minus", aurora_i18n::tr!("ui-profile-aurora-remove-friend")) {
@@ -1210,6 +1215,11 @@ fn more_menu(resp: &Response, env: &mut Env, w: &Window, f: &Facts, compact: boo
     if invite {
         env.actions.push(ProfileAction::InviteToGroup(id));
     }
+}
+
+/// RLVa keeps closed the People tab that has the resident.
+fn people_closed(ctx: &egui::Context, f: &Facts) -> bool {
+    crate::ui::bars::rlva_windows(ctx).refuses(if people_tab(f) == 1 { "friends" } else { "people" })
 }
 
 /// The People tab that has the resident: Friends, Blocked, else Nearby
@@ -1396,21 +1406,24 @@ fn badge_widget(ui: &mut egui::Ui, env: &Env, id: Uuid, b: &Badge, is_friend: bo
             );
         }
         Badge::People => {
-            let resp = pill(
-                ui,
-                None,
-                aurora_i18n::tr!("ui-profile-aurora-view-in-people"),
-                Some("chevron-right"),
-                p.violet_light,
-                Color32::TRANSPARENT,
-                Sense::click(),
-            );
+            let facts = Facts {
+                friend: is_friend,
+                blocked: env.world.is_avatar_blocked(&id),
+                ..Facts::default()
+            };
+            let link = |ui: &mut egui::Ui| {
+                pill(
+                    ui,
+                    None,
+                    aurora_i18n::tr!("ui-profile-aurora-view-in-people"),
+                    Some("chevron-right"),
+                    p.violet_light,
+                    Color32::TRANSPARENT,
+                    Sense::click(),
+                )
+            };
+            let resp = ui.add_enabled_ui(!people_closed(ui.ctx(), &facts), link).inner;
             if resp.clicked() {
-                let facts = Facts {
-                    friend: is_friend,
-                    blocked: env.world.is_avatar_blocked(&id),
-                    ..Facts::default()
-                };
                 context::request(ui.ctx(), CtxAction::OpenPeople(people_tab(&facts)));
             }
         }
@@ -1791,7 +1804,8 @@ fn about_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bool) {
             about_editor(ui, env, w);
             return;
         }
-        if w.about.text.trim().is_empty() {
+        let about = w.about.shown(w.about_locked);
+        if about.trim().is_empty() {
             ui.label(
                 RichText::new(aurora_i18n::tr!("ui-profile-aurora-no-about"))
                     .size(12.5)
@@ -1799,7 +1813,7 @@ fn about_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bool) {
             );
         } else {
             ui.spacing_mut().item_spacing.y = 4.0;
-            rich(ui, p, env.emoji, world, env.want_names, &w.about.text);
+            rich(ui, p, env.emoji, world, env.want_names, about);
         }
     });
 }
@@ -2313,7 +2327,7 @@ fn unsaved_bar(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, closing: bool) 
                         aurora_i18n::tr!("common-save"),
                         ActionKind::Primary,
                         size,
-                        !w.pick_save_waits(),
+                        !w.save_waits(),
                     )
                     .clicked()
                     {

@@ -765,7 +765,8 @@ impl World {
         }
         // Under #RLV exactly when `path` would name it, without building the
         // path: the walk above reaches the shared root, or stops before it.
-        let shared = shared_root(&self.inventory).is_some_and(|root| ancestors.contains(&root));
+        let shared_at = shared_root(&self.inventory).and_then(|root| ancestors.iter().position(|id| *id == root));
+        let shared = shared_at.is_some();
         // RlvFolderLocks::isLockedFolder (rlvlocks.cpp) walks up from the
         // folder: the nearest rule of each issuer wins, and among the rules
         // of one folder the one issued first (m_FolderLocks keeps the order):
@@ -805,7 +806,8 @@ impl World {
                         .excepted(self, rule)
                         .and_then(|root| ancestors.iter().position(|id| *id == root))
                 } else if global {
-                    Some(usize::MAX)
+                    // on #RLV itself (@sharedwear) or the inventory's root
+                    Some(shared_at.unwrap_or(usize::MAX))
                 } else {
                     locks
                         .folders(self, *source, &rule.option)

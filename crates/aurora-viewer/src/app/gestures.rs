@@ -360,9 +360,9 @@ impl App {
         }
         if self.demo {
             log::info!("demo sound trigger: {asset}");
-            self.scene
-                .sounds
-                .trigger(asset, self.world.agent.position, Some(self.world.agent_id), 1.0);
+            let (me, at) = (self.world.agent_id, self.world.agent.position);
+            let gain = self.world.rlva_sound_gain(&me, &me, at);
+            self.scene.sounds.trigger(asset, at, Some(me), gain);
             return;
         }
         let Some(offset) = self.world.main_region.and_then(|handle| self.world.region_offset(handle)) else {

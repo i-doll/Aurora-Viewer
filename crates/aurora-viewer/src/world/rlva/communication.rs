@@ -129,7 +129,9 @@ impl World {
     /// What the other party reads in place of an IM `@sendim` blocks: an
     /// object's own words (Idyll's `@blockedimmsg`), else RLVa's.
     pub(crate) fn rlva_blocked_im_text(&self) -> &str {
-        self.rlva.blocked_im_text().unwrap_or_else(|| remote(Remote::BlockedSendIm))
+        self.rlva
+            .blocked_im_text(|id| self.objects.index_of_uuid(id).is_some())
+            .unwrap_or_else(|| remote(Remote::BlockedSendIm))
     }
 
     pub(crate) fn rlva_outgoing_im_text<'a>(&self, to: Uuid, session: bool, message: &'a str) -> Cow<'a, str> {

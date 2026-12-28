@@ -181,7 +181,8 @@ pub(super) fn show(
                     more_menu(ui, p, world, st, actions, group, false);
                     match st.selected {
                         None => {
-                            if tool(ui, p, icons, "users", aurora_i18n::tr!("common-nearby-people"), true, false) {
+                            let open = !crate::ui::bars::rlva_windows(ui.ctx()).people;
+                            if tool(ui, p, icons, "users", aurora_i18n::tr!("common-nearby-people"), open, false) {
                                 actions.push(ConvAction::OpenPeople(0));
                             }
                         }

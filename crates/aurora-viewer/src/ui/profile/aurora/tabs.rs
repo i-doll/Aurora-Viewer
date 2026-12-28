@@ -5,6 +5,8 @@
 //   newview/llpanelprofilepicks.h, newview/llslurl.cpp, newview/llslurl.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID, profile and picks
+//     locks)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1735,8 +1737,8 @@ pub(in super::super) fn first_life(ui: &mut egui::Ui, env: &mut Env, w: &mut Win
                     );
                 }
             });
-        } else if !w.fl_about.text.trim().is_empty() {
-            let fl = w.fl_about.text.clone();
+        } else if !w.fl_about.shown(w.about_locked).trim().is_empty() {
+            let fl = w.fl_about.shown(w.about_locked).to_owned();
             card(
                 ui,
                 p,

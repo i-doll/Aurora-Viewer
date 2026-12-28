@@ -179,7 +179,7 @@ fn person(
         .map_or(0.0, |d| d.as_secs_f64());
     let clicked = pane(ui, p, ("aurora-search-person", Key::Id(id)), &buttons, |ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
-        let status = profiles::online_status(profile, own, friend.map(|f| (f.online, f.rights_has & 1 != 0)));
+        let status = profiles::online_status(profile, own, friend.map(|f| world.social.shown_online(f)));
         let (text, color) = match status {
             Online::Yes => (aurora_i18n::tr!("ui-profile-connected"), p.success),
             Online::No => (aurora_i18n::tr!("ui-profile-disconnected"), p.muted_dim),

@@ -228,7 +228,12 @@ pub(super) fn show(
     match (selected, who.kind) {
         // the nearby chat: the people around (the People window)
         (None, _) => {
-            if tool(ui, p, slot(), "users", aurora_i18n::tr!("common-nearby-people"), Tone::Plain).clicked() {
+            let tone = if crate::ui::bars::rlva_windows(ui.ctx()).people {
+                Tone::Off
+            } else {
+                Tone::Plain
+            };
+            if tool(ui, p, slot(), "users", aurora_i18n::tr!("common-nearby-people"), tone).clicked() {
                 actions.push(ConvAction::OpenPeople(0));
             }
         }

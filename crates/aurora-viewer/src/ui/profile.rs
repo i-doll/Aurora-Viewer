@@ -16,7 +16,8 @@
 //     Copyright (C) 2009-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
-//     PanteraPolnocy (FS:PP, contact sets in profiles)
+//     PanteraPolnocy (FS:PP, contact sets in profiles), and by Five
+//     (Amalthea Skydancer) (RLVa:ID, profile and picks locks)
 //   [Second Life viewer] newview/skins/default/xui/en/floater_profile.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -184,6 +185,12 @@ impl Edit {
         self.text != self.base
     }
 
+    /// The text to read. Under a lock, the saved one: an edit begun before it
+    /// waits unseen.
+    fn shown(&self, locked: bool) -> &str {
+        if locked { &self.base } else { &self.text }
+    }
+
     /// Follow the server value while the user has not changed it.
     fn sync(&mut self, server: &str) {
         if !self.dirty() && self.base != server {
@@ -301,6 +308,10 @@ struct Window {
     /// The pick this window last sent, and when: its confirmation is waited
     /// for `PICK_CONFIRM_WAIT` before the notice says it is not confirmed.
     pick_saved_at: Option<(Uuid, std::time::Instant)>,
+    /// Our own profile under `@editprofile` and `@editpicks`, each frame:
+    /// what was edited before is kept, and cannot be saved.
+    about_locked: bool,
+    picks_locked: bool,
 }
 
 /// The longest pick name and description sent, in bytes of UTF-8: the name
@@ -440,13 +451,15 @@ impl Window {
             demo_photo: None,
             demo_new_pick: false,
             pick_saved_at: None,
+            about_locked: false,
+            picks_locked: false,
         }
     }
 
     /// A new pick or an explicit relocation asks the simulator for the parcel
     /// it chose for those coordinates. A content-only save keeps that parcel.
     fn save_pick(&mut self, actions: &mut Vec<ProfileAction>) -> bool {
-        if self.pick_save_waits() {
+        if self.pick_save_waits() || self.pick_refused() {
             return false;
         }
         self.pick_edits_ended += 1;
@@ -530,6 +543,26 @@ impl Window {
         self.pick_edit
             .as_ref()
             .is_some_and(|(e, base)| e != base && !e.id.is_nil() && e.location.is_none() && e.parcel.is_nil())
+    }
+
+    /// RLVa locks the picks, one of them edited and not saved.
+    fn pick_refused(&self) -> bool {
+        self.picks_locked && self.pick_edit.as_ref().is_some_and(|(e, base)| e != base)
+    }
+
+    /// RLVa refuses an edit of this window: it is kept until the lock goes.
+    fn edits_refused(&self) -> bool {
+        self.pick_refused() || (self.about_locked && (self.about.dirty() || self.fl_about.dirty()))
+    }
+
+    /// Another pick cannot be chosen: the edit of this one would be lost.
+    fn save_waits_on_pick(&self) -> bool {
+        self.pick_save_waits() || self.pick_refused()
+    }
+
+    /// Save and Done are greyed.
+    fn save_waits(&self) -> bool {
+        self.pick_save_waits() || self.edits_refused()
     }
 
     fn pick_wait_notice(&self, ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut Vec<ProfileAction>) {
@@ -962,6 +995,9 @@ impl ProfileUi {
         let screen = ctx.content_rect();
         let mut pick_picture: Option<(PictureSlot, Uuid)> = None;
         for w in self.windows.iter_mut() {
+            let own = w.id == world.agent_id;
+            w.about_locked = own && world.rlva.has("editprofile");
+            w.picks_locked = own && world.rlva.has("editpicks");
             if !world.rlva_shows_name(w.scope, w.id) {
                 // back where it was once the restriction lifts
                 let win_id = if classic {
@@ -1368,7 +1404,7 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, balance: Option<i
                         w.answer_close(CloseChoice::Ignore, balance, actions);
                     }
                     if ui
-                        .add_enabled_ui(!w.pick_save_waits(), |ui| flat_button(ui, p, aurora_i18n::tr!("common-save")))
+                        .add_enabled_ui(!w.save_waits(), |ui| flat_button(ui, p, aurora_i18n::tr!("common-save")))
                         .inner
                         .clicked()
                     {
@@ -1408,7 +1444,7 @@ fn close_or_confirm(w: &mut Window, open: bool) {
 /// Sends every edit of the window; false when one has to wait, and stays.
 /// `balance`: a new classified cannot be published without it.
 fn save_all(w: &mut Window, balance: Option<i32>, actions: &mut Vec<ProfileAction>) -> bool {
-    if !w.save_pick(actions) {
+    if w.edits_refused() || !w.save_pick(actions) {
         return false;
     }
     for (edit, key) in [
@@ -1553,11 +1589,12 @@ fn text_area(
     want_names: &mut HashSet<Uuid>,
     edit: &mut Edit,
     editable: bool,
+    locked: bool,
     size: Vec2,
     max: usize,
     id: egui::Id,
 ) {
-    if editable {
+    if editable && !locked {
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(id)
             .max_width(size.x)
@@ -1582,19 +1619,23 @@ fn text_area(
             .id_salt(id)
             .max_height(size.y - 8.0)
             .auto_shrink([false, true])
-            .show(ui, |ui| rich(ui, p, emoji, world, want_names, &edit.text));
+            .show(ui, |ui| rich(ui, p, emoji, world, want_names, edit.shown(locked)));
     });
 }
 
 /// "Save" / "Cancel" at the bottom right (save_description_changes).
-fn save_buttons(ui: &mut egui::Ui, p: &Palette, edit: &mut Edit) -> bool {
+/// `locked`: RLVa refuses the save, Cancel still drops the edit.
+fn save_buttons(ui: &mut egui::Ui, p: &Palette, edit: &mut Edit, locked: bool) -> bool {
     let mut save = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_enabled_ui(edit.dirty(), |ui| {
             if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
                 edit.text = edit.base.clone();
             }
-            save = flat_button(ui, p, aurora_i18n::tr!("common-save")).clicked();
+            save = ui
+                .add_enabled_ui(!locked, |ui| flat_button(ui, p, aurora_i18n::tr!("common-save")))
+                .inner
+                .clicked();
         });
     });
     if save {
@@ -1775,7 +1816,7 @@ fn second_life_tab(
     ui.horizontal(|ui| {
         label(ui, p, aurora_i18n::tr!("ui-profile-key"));
         let status = (!own).then(|| {
-            let status = profiles::online_status(profile, own, friend.map(|f| (f.online, f.rights_has & 1 != 0)));
+            let status = profiles::online_status(profile, own, friend.map(|f| world.social.shown_online(f)));
             let (text, col) = match status {
                 Online::Yes => (aurora_i18n::tr!("ui-profile-connected"), p.success),
                 Online::No => (aurora_i18n::tr!("ui-profile-disconnected"), p.muted),
@@ -1944,7 +1985,8 @@ fn second_life_tab(
                 world,
                 want_names,
                 &mut w.about,
-                own && !w.about_preview && !world.rlva.has("editprofile"),
+                own && !w.about_preview,
+                w.about_locked,
                 Vec2::new(field_w, info_h),
                 65_000,
                 egui::Id::unique(("sl_about", id)),
@@ -1990,7 +2032,7 @@ fn second_life_tab(
         });
         ui.add_space(4.0);
         if own {
-            own_bottom(ui, p, w, profile, now, world.rlva.has("editprofile"), actions);
+            own_bottom(ui, p, w, profile, now, actions);
         } else {
             action_buttons(ui, p, world, w, friend.is_some(), actions);
         }
@@ -2031,15 +2073,7 @@ fn groups_list(ui: &mut egui::Ui, p: &Palette, world: &World, profile: Option<&A
 
 /// Own profile bottom: "Show in search", "Show full birth
 /// date", Save / Cancel of "Info".
-fn own_bottom(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    w: &mut Window,
-    profile: Option<&AvatarProfile>,
-    now: f64,
-    about_locked: bool,
-    actions: &mut Vec<ProfileAction>,
-) {
+fn own_bottom(ui: &mut egui::Ui, p: &Palette, w: &mut Window, profile: Option<&AvatarProfile>, now: f64, actions: &mut Vec<ProfileAction>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         if let Some(pr) = profile {
@@ -2065,7 +2099,7 @@ fn own_bottom(
         }
     });
     ui.horizontal(|ui| {
-        if !about_locked && save_buttons(ui, p, &mut w.about) {
+        if save_buttons(ui, p, &mut w.about, w.about_locked) {
             actions.push(ProfileAction::Save {
                 target: w.id,
                 data: llsd_map! { "sl_about_text" => w.about.text.clone() },
@@ -2542,7 +2576,7 @@ fn picks_tab(
     ui.horizontal_top(|ui| {
         let before = w.pick_sel;
         side_list(ui, p, &items, &mut w.pick_sel, height, "picks");
-        if before != w.pick_sel && w.pick_save_waits() {
+        if before != w.pick_sel && w.save_waits_on_pick() {
             w.pick_sel = before;
         } else if before != w.pick_sel {
             // another pick: an unsaved new one is dropped
@@ -2628,6 +2662,9 @@ fn pick_detail(
 ) {
     let (p, world, own) = (c.p, c.world, c.own);
     let info = world.profiles.picks.get(&sel);
+    // @editpicks: the pick as saved, or the new one, to read only
+    let editable = own && !w.picks_locked;
+    let edited = editable || (own && sel.is_nil());
     if !sel.is_nil() && info.is_none_or(|i| i.parcel.is_nil()) {
         w.ask(sel, NetCommand::PickInfoRequest { creator: w.id, pick: sel }, actions);
     }
@@ -2642,7 +2679,7 @@ fn pick_detail(
     let picture_w = width.min(300.0);
     ui.set_max_width(width);
     let (snapshot, pos, name, desc) = match (&w.pick_edit, info) {
-        (Some((e, _)), _) if own => (e.snapshot, e.pos, e.name.clone(), e.desc.clone()),
+        (Some((e, _)), _) if edited => (e.snapshot, e.pos, e.name.clone(), e.desc.clone()),
         (_, Some(i)) => (i.snapshot, i.pos_global, i.name.clone(), i.desc.clone()),
         _ => {
             loading(ui, p);
@@ -2673,7 +2710,7 @@ fn pick_detail(
         w.open_photo(PictureSlot::Pick(w.id), snapshot);
     }
     ui.label(RichText::new(aurora_i18n::tr!("common-name-2")).size(12.0).strong().color(p.ink));
-    if let (true, Some((e, _))) = (own, w.pick_edit.as_mut()) {
+    if let (true, Some((e, _))) = (editable, w.pick_edit.as_mut()) {
         ui.add(
             egui::TextEdit::singleline(&mut ByteLimited::new(&mut e.name, PICK_NAME_MAX_BYTES))
                 .desired_width(width)
@@ -2699,7 +2736,7 @@ fn pick_detail(
     let below = ui.ctx().data(|d| d.get_temp::<f32>(below_id)).unwrap_or(PICK_BELOW_GUESS);
     let room = ui.clip_rect().bottom() - ui.cursor().top() - below;
     let desc_h = room.max(PICK_DESC_MIN_H).floor();
-    if let (true, Some((e, _))) = (own, w.pick_edit.as_mut()) {
+    if let (true, Some((e, _))) = (editable, w.pick_edit.as_mut()) {
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("pick_desc", sel))
             .max_width(width)
@@ -2732,7 +2769,7 @@ fn pick_detail(
             .color(p.ink),
     );
     let location = match (&w.pick_edit, info) {
-        (Some((e, _)), _) if own && e.location.is_some() => e.location.clone().unwrap_or_default(),
+        (Some((e, _)), _) if edited && e.location.is_some() => e.location.clone().unwrap_or_default(),
         (_, Some(i)) if !i.parcel.is_nil() => match world.profiles.parcels.get(&i.parcel) {
             Some(pa) => location_text(&["", &pa.name, &pa.sim_name], pos),
             None => {
@@ -2767,7 +2804,7 @@ fn pick_detail(
         if own
             && ui
                 .add_enabled(
-                    !world.rlva.has("showloc"),
+                    editable && !world.rlva.has("showloc"),
                     egui::Button::new(aurora_i18n::tr!("ui-profile-set-location")),
                 )
                 .clicked()
@@ -3083,15 +3120,16 @@ fn first_life_tab(
         c.world,
         want_names,
         &mut w.fl_about,
-        c.own && !w.fl_preview && !c.world.rlva.has("editprofile"),
+        c.own && !w.fl_preview,
+        w.about_locked,
         Vec2::new(width, h),
         65_000,
         egui::Id::unique(("fl_about", w.id)),
     );
-    if c.own && !c.world.rlva.has("editprofile") {
+    if c.own {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if save_buttons(ui, p, &mut w.fl_about) {
+            if save_buttons(ui, p, &mut w.fl_about, w.about_locked) {
                 actions.push(ProfileAction::Save {
                     target: w.id,
                     data: llsd_map! { "fl_about_text" => w.fl_about.text.clone() },
@@ -3132,7 +3170,7 @@ fn notes_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, profile: Option<&Ava
         });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if save_buttons(ui, p, &mut w.notes) {
+        if save_buttons(ui, p, &mut w.notes, false) {
             actions.push(ProfileAction::Save {
                 target: w.id,
                 data: llsd_map! { "notes" => w.notes.text.clone() },
@@ -4154,6 +4192,40 @@ mod tests {
         assert_eq!(buf.insert_text("b", CharIndex(0)), 0);
         buf.delete_char_range(CharIndex(0)..CharIndex(20));
         assert_eq!(long.len(), PICK_DESC_MAX_BYTES - 10);
+    }
+
+    /// An edit begun before RLVa's lock is kept: neither sent nor taken for
+    /// saved, and shown as saved until the lock goes.
+    #[test]
+    fn an_edit_that_rlva_refuses_is_kept_until_the_lock_goes() {
+        let mut w = Window::new(Uuid::from_u128(40));
+        w.about.sync("Saved");
+        w.about.text = "Edited".into();
+        w.about_locked = true;
+        let mut actions = Vec::new();
+        assert!(w.save_waits() && !save_all(&mut w, None, &mut actions));
+        assert!(w.about.dirty() && actions.is_empty());
+        assert_eq!(w.about.shown(w.about_locked), "Saved");
+        w.about_locked = false;
+        assert_eq!(w.about.shown(w.about_locked), "Edited");
+        assert!(!w.save_waits() && save_all(&mut w, None, &mut actions));
+        assert!(!w.about.dirty() && matches!(&actions[..], [ProfileAction::Save { .. }]));
+
+        let info = PickInfo {
+            id: Uuid::from_u128(41),
+            parcel: Uuid::from_u128(42),
+            ..Default::default()
+        };
+        w.follow_pick(&info);
+        w.picks_locked = true;
+        assert!(!w.save_waits(), "nothing edited");
+        w.pick_edit.as_mut().unwrap().0.desc = "Edited".into();
+        actions.clear();
+        assert!(w.save_waits() && !w.save_pick(&mut actions) && !save_all(&mut w, None, &mut actions));
+        assert!(actions.is_empty() && has_unsaved(&w));
+        w.picks_locked = false;
+        assert!(w.save_pick(&mut actions) && !has_unsaved(&w));
+        assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::PickUpdate(pick))] if pick.desc == "Edited"));
     }
 
     #[test]

@@ -6195,8 +6195,10 @@ impl World {
             let Some(line) = self.rlva.take_debug_line() else {
                 return;
             };
+            let ids = std::cell::OnceCell::new();
+            let line = rlva::diagnostics::mask_options(&line, || ids.get_or_init(|| inventory::asset_ids::AssetIds::of(self)));
             let mut c = c;
-            c.message = line;
+            c.message = line.into_owned();
             self.on_chat_line(c, true);
             return;
         }

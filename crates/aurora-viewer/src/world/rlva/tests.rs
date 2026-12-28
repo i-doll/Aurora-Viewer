@@ -1031,8 +1031,7 @@ fn rlva_group_notices_and_sound_aliases_follow_idyll() {
 
 #[test]
 fn rlva_blocked_im_text_is_the_objects_until_it_goes() {
-    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-    world.rlva.configure(true);
+    let mut world = parity_demo_world();
     world.rlva.preferences.profile_commands = true;
     let usual = world.rlva_blocked_im_text().to_owned();
     world.on_chat(chat("@sendim=n,blockedimmsg:Mmph!=force"));
@@ -1045,6 +1044,128 @@ fn rlva_blocked_im_text_is_the_objects_until_it_goes() {
     world.rlva_pending();
     world.on_chat(chat("@clear"));
     assert_eq!(world.rlva_blocked_im_text(), usual);
+    // released in the message that set it
+    world.on_chat(chat("@sendim=n,blockedimmsg:stale=force,clear"));
+    world.rlva_pending();
+    assert_eq!(world.rlva_blocked_im_text(), usual);
+    // an object that holds nothing counts while it is there
+    let source = parity_prim(&mut world, 0xB10C, 0);
+    world.on_chat(ChatMessage {
+        source_id: source,
+        ..chat("@blockedimmsg:mmph=force")
+    });
+    assert_eq!(world.rlva_blocked_im_text(), "mmph");
+    // the preference off: the usual words, and the text can still be cleared
+    world.rlva.preferences.profile_commands = false;
+    assert_eq!(world.rlva_blocked_im_text(), usual);
+    world.rlva.preferences.profile_commands = true;
+    let key = crate::world::objects::ObjKey {
+        region: world.main_region.unwrap(),
+        local_id: parity_local(&world, source),
+    };
+    world.objects.remove(&key);
+    assert_eq!(world.rlva_blocked_im_text(), usual, "gone");
+    world.rlva.preferences.profile_commands = false;
+    world.on_chat(ChatMessage {
+        source_id: source,
+        ..chat("@blockedimmsg=force")
+    });
+    assert!(world.rlva.blocked_im.is_empty());
+}
+
+#[test]
+fn rlva_a_profile_picture_is_set_alone_or_not_at_all() {
+    let mut world = parity_demo_world();
+    world.rlva.preferences.profile_commands = true;
+    let picture = Uuid::from_u128(0x91C7);
+    let sent = |world: &mut crate::world::World, text: &str| {
+        world.on_chat(chat(text));
+        world
+            .rlva_pending()
+            .into_iter()
+            .filter(|(_, c)| matches!(c, NetCommand::UpdateProfile { .. }))
+            .collect::<Vec<_>>()
+    };
+    let force = format!("@setprofileimage:{picture}=force");
+    let handle = world.main_region.unwrap();
+    let caps = |world: &mut crate::world::World, names: &[&str]| {
+        let caps = names
+            .iter()
+            .map(|n| ((*n).to_owned(), "https://example.invalid/cap".to_owned()))
+            .collect::<std::collections::HashMap<_, _>>();
+        world.apply(crate::world::NetEvent::Capabilities { handle, caps: caps.into() });
+    };
+    caps(&mut world, &[]);
+    assert!(sent(&mut world, &force).is_empty(), "no capability");
+    caps(&mut world, &["AgentProfile"]);
+    let commands = sent(&mut world, &force);
+    let [(_, NetCommand::UpdateProfile { target, data })] = &commands[..] else {
+        panic!("one update: {commands:?}")
+    };
+    assert_eq!(*target, world.agent_id);
+    assert_eq!(*data, aurora_llsd::llsd_map! { "sl_image_id" => picture });
+    for refused in [
+        "@setprofileimage:nope=force".to_owned(),
+        format!("@setprofileimage:{}=force", Uuid::nil()),
+    ] {
+        assert!(sent(&mut world, &refused).is_empty(), "{refused}");
+    }
+}
+
+#[test]
+fn rlva_the_chat_line_of_a_command_hides_an_asset_id() {
+    let ids = crate::world::inventory::asset_ids::AssetIds::of(&parity_demo_world());
+    let picture = Uuid::from_u128(0x91C7);
+    let line = format!("executes command: @setprofileimage:{picture}=force");
+    let shown = super::diagnostics::mask_options(&line, || &ids);
+    assert!(
+        !shown.contains(&picture.to_string()) && shown.starts_with("executes command: @setprofileimage:"),
+        "{shown}"
+    );
+}
+
+/// The distance of a restricted sound is to the object or its wearer, not to
+/// where the simulator says it plays.
+#[test]
+fn rlva_sound_distance_follows_the_source() {
+    let mut world = parity_demo_world();
+    let region = world.main_region.unwrap();
+    let mut place = |id: u128, parent: u32, state: u8, at: glam::Vec3| {
+        let mut prim = crate::demo::outfit_attachment(&attach_request(Uuid::from_u128(id), 5, true));
+        prim.parent_id = parent;
+        prim.name_values.clear();
+        prim.state = state;
+        prim.position = at;
+        let id = prim.full_id;
+        world.objects.upsert(region, prim);
+        id
+    };
+    let ear = glam::Vec3::new(100.0, 100.0, 30.0);
+    let near = place(0x50D1, 0, 0, ear + glam::Vec3::X);
+    // worn by an avatar that is not loaded
+    let collar = place(0x50D2, 0x7FFF_0001, 5u8.rotate_right(4), glam::Vec3::ZERO);
+    let hud = place(0x50D3, 0x7FFF_0001, 35u8.rotate_right(4), glam::Vec3::ZERO);
+    world.agent.position = ear;
+    let owner = Uuid::from_u128(0x0E4);
+    let far = ear + glam::Vec3::X * 50.0;
+    world.on_chat(chat("@worldsounds:10=n"));
+    assert!(world.rlva_sound_gain(&near, &owner, far) > 0.9, "the object is near");
+    assert_eq!(
+        world.rlva_sound_gain(&Uuid::from_u128(0x50DF), &owner, far),
+        0.0,
+        "not loaded: where it plays"
+    );
+    assert_eq!(world.rlva_sound_gain(&collar, &owner, ear), 1.0, "worn: not the world's");
+    world.on_chat(chat("@soundothers:10=n"));
+    assert_eq!(world.rlva_sound_gain(&collar, &owner, ear), 0.0, "its wearer is nowhere near");
+    assert_eq!(world.rlva_sound_gain(&hud, &owner, ear), 1.0, "a HUD");
+    assert_eq!(world.rlva_sound_gain(&owner, &owner, ear), 0.0, "an avatar not seen");
+    world.on_chat(chat(&format!("@soundothers:{owner}=add")));
+    assert_eq!(world.rlva_sound_gain(&collar, &owner, ear), 1.0, "excepted");
+    let me = world.agent_id;
+    assert_eq!(world.rlva_sound_gain(&collar, &me, ear), 1.0, "ours");
+    world.on_chat(chat("@soundself=n"));
+    assert_eq!(world.rlva_sound_gain(&collar, &me, ear), 0.0);
 }
 
 #[test]
@@ -1063,10 +1184,29 @@ fn rlva_lockenv_gives_the_shared_environment_back_and_holds_it() {
         ..chat("@setenv_ambient:0.2/0.4/0.6=force")
     });
     world.rlva_pending();
-    assert!(world.rlva.environment.is_none(), "another object's sky");
+    assert!(!world.eep.has_local(), "another object's sky");
+    // an inventory environment is refused too, with nothing kept for later
+    world.request_inventory_environment(Uuid::from_u128(0xE9), crate::world::env_select::SettingsKind::Sky);
+    // the holder's own force works
+    world.on_chat(chat("@setenv_ambient:0.2/0.4/0.6=force"));
+    world.rlva_pending();
+    assert!(world.eep.has_local(), "the holder's sky");
     world.on_chat(chat("@lockenv=y"));
     world.rlva_sync_environment_lock();
     assert!(!world.eep.rlva_locked);
+}
+
+#[test]
+fn rlva_lockenv_ends_the_sky_of_its_own_message() {
+    use crate::world::{eep::SkyFrame, eep_env::SourceRights};
+    let mut world = parity_demo_world();
+    world.eep.apply_local_sky(SkyFrame::default(), SourceRights::Flags(0));
+    world.on_chat(chat("@lockenv=n,lockenv=y"));
+    world.rlva_pending();
+    assert!(!world.eep.has_local() && !world.eep.rlva_locked, "taken and released at once");
+    world.on_chat(chat("@setenv_ambient:0.2/0.4/0.6=force,lockenv=n"));
+    world.rlva_pending();
+    assert!(!world.eep.has_local(), "set before the lock");
 }
 
 #[test]

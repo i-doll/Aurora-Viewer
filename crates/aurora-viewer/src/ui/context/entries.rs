@@ -636,7 +636,7 @@ fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
         CtxAction::StopAnimations,
     );
     ui.separator();
-    community_submenu(ui, f.me);
+    community_submenu(ui, f, f.me);
     ui.item_if(
         "info-circle-filled",
         aurora_i18n::tr!("ui-context-object-profile"),
@@ -1088,7 +1088,7 @@ fn self_menu(ui: &mut Builder, f: &Facts, id: Uuid) {
     take_off_submenu(ui, f);
     appearance_submenu(ui, f);
     reload_avatar_item(ui, id);
-    community_submenu(ui, id);
+    community_submenu(ui, f, id);
     // not in Firestorm's menu: kept from Aurora's (fly is in menu_attachment_self.xml)
     ui.item_if(
         if f.flying {
@@ -1301,12 +1301,27 @@ fn reset_skeleton_items(ui: &mut Builder, avatar: Uuid) {
     );
 }
 
-fn community_submenu(ui: &mut Builder, me: Uuid) {
+fn community_submenu(ui: &mut Builder, f: &Facts, me: Uuid) {
     ui.submenu("users-group", aurora_i18n::tr!("ui-context-community"), true, |ui| {
-        ui.item("users", aurora_i18n::tr!("common-friends"), CtxAction::OpenPeople(1));
-        ui.item("users-group", aurora_i18n::tr!("common-groups"), CtxAction::OpenPeople(2));
+        ui.item_if(
+            "users",
+            aurora_i18n::tr!("common-friends"),
+            !f.friends_closed,
+            CtxAction::OpenPeople(1),
+        );
+        ui.item_if(
+            "users-group",
+            aurora_i18n::tr!("common-groups"),
+            !f.people_closed,
+            CtxAction::OpenPeople(2),
+        );
         ui.item("user-filled", aurora_i18n::tr!("common-profile"), CtxAction::Profile(me));
-        ui.item("id-filled", aurora_i18n::tr!("ui-context-display-name"), CtxAction::DisplayName);
+        ui.item_if(
+            "id-filled",
+            aurora_i18n::tr!("ui-context-display-name"),
+            !f.display_name_locked,
+            CtxAction::DisplayName,
+        );
     });
 }
 
@@ -2786,5 +2801,28 @@ mod rlva_showinv_tests {
         assert!(row(menu(&f)));
         f.show_original_blocked = true;
         assert!(!row(menu(&f)));
+    }
+
+    #[test]
+    fn the_community_entries_follow_the_windows_rlva_closes() {
+        let enabled = |f: &Facts| {
+            let mut menu = Builder::default();
+            community_submenu(&mut menu, f, Uuid::nil());
+            let Some(Entry {
+                kind: Kind::Submenu(rows), ..
+            }) = menu.0.pop()
+            else {
+                panic!("a submenu")
+            };
+            rows.iter().map(|e| e.enabled).collect::<Vec<_>>()
+        };
+        // Friends, Groups, Profile, Display name
+        let mut f = Facts::default();
+        assert_eq!(enabled(&f), [true; 4]);
+        f.friends_closed = true;
+        assert_eq!(enabled(&f), [false, true, true, true]);
+        f.people_closed = true;
+        f.display_name_locked = true;
+        assert_eq!(enabled(&f), [false, false, true, false]);
     }
 }

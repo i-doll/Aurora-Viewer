@@ -10,6 +10,8 @@
 //   newview/llviewerobject.h, newview/pipeline.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Trish (FS:Trish, RLVa sound restrictions) and Five
+//     (Amalthea Skydancer) (RLVa:ID, sound taper)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1613,7 +1615,7 @@ impl SoundManager {
             {
                 t.pos = p;
             }
-            if world.can_hear_sound(t.pos) && world.rlva_sound_gain(&t.source, &t.owner, t.pos) > 0.0 {
+            if world.can_hear_sound(t.pos) {
                 return true;
             }
             if let Some(p) = t.playing {
@@ -1622,8 +1624,8 @@ impl SoundManager {
             false
         });
         for (i, t) in self.triggered.iter().enumerate() {
-            // (a triggered sound keeps a zero velocity, as LLAudioSource)
-            let held = world.rlva_sound_gain(&t.source, &t.owner, t.pos);
+            // (a triggered sound keeps a zero velocity, as LLAudioSource, and
+            // the gain RLVa left it when it came, process_sound_trigger)
             active.push((
                 t.pos.distance(l.pos),
                 1,
@@ -1632,7 +1634,7 @@ impl SoundManager {
                 true,
                 false,
                 Vec3::ZERO,
-                held,
+                1.0,
             ));
         }
         // the nearest within their cut-off radius play (unplaced voices

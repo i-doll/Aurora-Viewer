@@ -54,6 +54,7 @@ const ASSET_OPTIONS: &[&str] = &[
     "setenv_cloudtexture",
     "setenv_moontexture",
     "setenv_suntexture",
+    "setprofileimage",
 ];
 
 /// The queries that reply with a texture id.
@@ -86,35 +87,40 @@ impl Entry {
                 None => Cow::Borrowed(&self.text),
             };
         }
-        let text = self.text.as_str();
-        let is_delimiter = |c: char| matches!(c, '@' | ',' | '/' | ';' | '=') || c.is_whitespace();
-        let mut found = Vec::new();
-        let mut from = 0;
-        while let Some(colon) = text[from..].find(':').map(|at| from + at) {
-            let name_start = text[..colon].rfind(is_delimiter).map_or(0, |at| at + 1);
-            let option_start = colon + 1;
-            let option_end = text[option_start..].find(is_delimiter).map_or(text.len(), |at| option_start + at);
-            if ASSET_OPTIONS.contains(&super::canonical(&text[name_start..colon].to_ascii_lowercase()))
-                && let Some(id) = any_key(&text[option_start..option_end])
-            {
-                found.push((option_start..option_end, id));
-            }
-            from = option_start;
-        }
-        if found.is_empty() {
-            return Cow::Borrowed(text);
-        }
-        let ids = ids();
-        let mut out = String::with_capacity(text.len());
-        let mut last = 0;
-        for (range, id) in found {
-            out.push_str(&text[last..range.start]);
-            out.push_str(&ids.id(id).to_string());
-            last = range.end;
-        }
-        out.push_str(&text[last..]);
-        Cow::Owned(out)
+        mask_options(&self.text, ids)
     }
+}
+
+/// `text` with the texture id of each command's option passed through the
+/// asset id rule.
+pub(crate) fn mask_options<'t, 'a>(text: &'t str, ids: impl FnOnce() -> &'a AssetIds) -> Cow<'t, str> {
+    let is_delimiter = |c: char| matches!(c, '@' | ',' | '/' | ';' | '=') || c.is_whitespace();
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(colon) = text[from..].find(':').map(|at| from + at) {
+        let name_start = text[..colon].rfind(is_delimiter).map_or(0, |at| at + 1);
+        let option_start = colon + 1;
+        let option_end = text[option_start..].find(is_delimiter).map_or(text.len(), |at| option_start + at);
+        if ASSET_OPTIONS.contains(&super::canonical(&text[name_start..colon].to_ascii_lowercase()))
+            && let Some(id) = any_key(&text[option_start..option_end])
+        {
+            found.push((option_start..option_end, id));
+        }
+        from = option_start;
+    }
+    if found.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let ids = ids();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (range, id) in found {
+        out.push_str(&text[last..range.start]);
+        out.push_str(&ids.id(id).to_string());
+        last = range.end;
+    }
+    out.push_str(&text[last..]);
+    Cow::Owned(out)
 }
 
 #[derive(Default)]

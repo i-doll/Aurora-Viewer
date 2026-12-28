@@ -454,6 +454,10 @@ impl App {
         f.fly_blocked = !w.agent.flying && !crate::autopilot::can_takeoff(w);
         f.build_blocked = !self.build.open && !w.rlva_can_build();
         f.show_original_blocked = w.rlva.has("showinv");
+        let closed = super::rlva::closed_windows(&w.rlva);
+        f.people_closed = closed.people;
+        f.friends_closed = closed.refuses("friends");
+        f.display_name_locked = w.rlva.has("editdisplayname");
         if let Some(Target::Object { key, full_id, offset }) = self.context_menu.as_ref().map(|m| &m.target) {
             f.object_sit_blocked = refused(NetCommand::RequestSit {
                 handle: key.region,

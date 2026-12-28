@@ -181,6 +181,22 @@ fn a_shared_path_escapes_its_own_objects_lock() {
     assert!(!l.world.rlva_can_remove(collar, nil), "the other object's lock holds");
 }
 
+/// The exception of the shared root itself weighs as much as the bare rule:
+/// the first of the two holds (RlvFolderLocks::isLockedFolder, rlvlocks.cpp).
+#[test]
+fn a_shared_path_on_the_root_yields_to_an_earlier_lock() {
+    let mut l = linked();
+    let (collar, issuer) = (l.collar, l.issuer);
+    let nil = Uuid::nil();
+    say(&mut l.world, issuer, "@sharedunwear=n");
+    say(&mut l.world, issuer, "@sharedunwear:/=n");
+    assert!(!l.world.rlva_can_remove(collar, nil), "locked first");
+    say(&mut l.world, issuer, "@clear");
+    say(&mut l.world, issuer, "@sharedunwear:/=n");
+    say(&mut l.world, issuer, "@sharedunwear=n");
+    assert!(l.world.rlva_can_remove(collar, nil), "excepted first");
+}
+
 /// The Delete of an old-style outfit (`World::rlva_outfit_removable`, which
 /// the Appearance menu and its dispatch read) follows the same
 /// RlvFolderLocks::canRemoveFolder rule: a locked folder stays, one outside

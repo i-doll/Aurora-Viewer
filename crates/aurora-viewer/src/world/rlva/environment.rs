@@ -1,8 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llenvironment.cpp, llinventory/llsettingssky.cpp
-//     Copyright (C) 2011-2017, Linden Research, Inc.
+//   newview/llenvironment.cpp, newview/llinventorybridge.cpp,
+//   llinventory/llsettingssky.cpp
+//     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Five (Amalthea Skydancer) (RLVa:ID, @lockenv)
 //   newview/rlvenvironment.cpp, newview/rlvenvironment.h,
 //   newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
@@ -418,6 +420,16 @@ impl World {
         }
     }
 
+    /// An inventory settings item's "Apply only to myself". Idyll refuses it
+    /// under `@lockenv` (LLSettingsBridge::performAction,
+    /// indra/newview/llinventorybridge.cpp). Under `@setenv` alone it waits
+    /// for the release, as in Firestorm (`request_local_item`).
+    pub fn request_inventory_environment(&mut self, asset: Uuid, kind: crate::world::env_select::SettingsKind) {
+        if !self.rlva.has("lockenv") {
+            self.eep.request_local_item(asset, kind);
+        }
+    }
+
     /// RlvEnvironment's `daytime` -1: back to the shared environment, or
     /// only RLVa's sky while `@setenv=n` is held (getTargetEnvironment).
     fn rlva_reset_environment(&mut self, locked: bool) {
@@ -443,7 +455,7 @@ impl World {
     pub fn rlva_sync_environment_lock(&mut self) {
         let (setenv, lockenv) = (self.rlva.has("setenv"), self.rlva.has("lockenv"));
         let (was_setenv, was_lockenv) = std::mem::replace(&mut self.rlva.environment_held, (setenv, lockenv));
-        if lockenv && !was_lockenv {
+        if std::mem::take(&mut self.rlva.lockenv_taken) || (lockenv && !was_lockenv) {
             self.eep.rlva_locked = false;
             self.eep.clear_local();
         }

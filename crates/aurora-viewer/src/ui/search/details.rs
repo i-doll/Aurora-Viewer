@@ -341,7 +341,7 @@ fn person(
             ui.vertical(|ui| {
                 ui.add(egui::Label::new(RichText::new(&name).size(15.0).strong().color(p.ink)).truncate());
                 key_row(ui, p, id);
-                let status = profiles::online_status(profile, own, friend.map(|f| (f.online, f.rights_has & 1 != 0)));
+                let status = profiles::online_status(profile, own, friend.map(|f| world.social.shown_online(f)));
                 let (text, color) = match status {
                     Online::Yes => (aurora_i18n::tr!("ui-profile-connected"), p.success),
                     Online::No => (aurora_i18n::tr!("ui-profile-disconnected"), p.muted),

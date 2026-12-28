@@ -828,6 +828,8 @@ fn aurora_tabs(ui: &mut egui::Ui, p: &Palette, world: &World, radar: &RadarData,
             _ => None,
         }
     };
+    // the Friends tab is Contacts', which @showcontacts closes
+    let allowed = |t: u8| t != TAB_FRIENDS || !world.rlva.has("showcontacts");
     let open = tab;
     let counted = |t: u8| (t == open).then(|| count(t).map(|n| aurora_i18n::integer(n as i64))).flatten();
     let widths: Vec<f32> = AURORA_TABS
@@ -850,7 +852,7 @@ fn aurora_tabs(ui: &mut egui::Ui, p: &Palette, world: &World, radar: &RadarData,
         let resp = widgets::pill_tab(ui, p, "", "…", None, false, false, true);
         menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for t in &hidden {
-                if menu::item(ui, p, icon(*t), label(*t)) {
+                if menu::item_if(ui, p, icon(*t), label(*t), allowed(*t)) {
                     *tab = *t;
                 }
             }
@@ -864,7 +866,7 @@ fn aurora_tabs(ui: &mut egui::Ui, p: &Palette, world: &World, radar: &RadarData,
         }
         for i in shown.clone() {
             let t = AURORA_TABS[i];
-            if widgets::pill_tab(ui, p, "", label(t), counted(t), true, t == open, true).clicked() {
+            if widgets::pill_tab(ui, p, "", label(t), counted(t), true, t == open, allowed(t)).clicked() {
                 tab = t;
             }
         }

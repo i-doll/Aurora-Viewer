@@ -6191,6 +6191,7 @@ impl App {
                     if !self.world.can_hear_sound(off + position) {
                         return;
                     }
+                    let gain = gain * self.world.rlva_sound_gain(&object, &owner, off + position);
                     self.scene
                         .sounds
                         .trigger_owned(sound, off + position, None, gain, crate::scene::sounds::Origin { object, owner });
@@ -8292,7 +8293,8 @@ impl App {
                     .index_of_uuid(&av)
                     .and_then(|i| Scene::object_transform(&self.world, i, Instant::now(), 0))
             {
-                self.scene.sounds.trigger(id, pos.0, Some(av), 1.0);
+                let gain = self.world.rlva_sound_gain(&av, &av, pos.0);
+                self.scene.sounds.trigger(id, pos.0, Some(av), gain);
             }
         }
         let engine = self.audio_engine.as_ref();

@@ -171,13 +171,15 @@ fn toolbar_buttons(ui: &mut egui::Ui, c: &mut Ctx, named: bool) {
     let p = c.p;
     let size = Vec2::new(0.0, rows::TOOLBAR_H);
     let shown = |name: &'static str| if named { name } else { "" };
-    if widgets::action_button(
+    let search = !crate::ui::bars::rlva_windows(ui.ctx()).search;
+    if widgets::action_button_if(
         ui,
         p,
         "world-search",
         shown(aurora_i18n::tr!("people-groups-join")),
         ActionKind::Flat,
         size,
+        search,
     )
     .on_hover_text(aurora_i18n::tr!("people-groups-join-tip"))
     .clicked()
