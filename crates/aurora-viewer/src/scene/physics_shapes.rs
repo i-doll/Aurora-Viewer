@@ -202,6 +202,14 @@ impl PhysicsShapes {
         }
     }
 
+    /// Before `clear` where the meshes stay: they no longer keep the files of
+    /// the shapes shown.
+    pub fn release(&mut self, meshes: &mut MeshStreamer) {
+        for id in self.wanted.drain() {
+            meshes.want_physics(id, false);
+        }
+    }
+
     pub fn clear(&mut self, renderer: &mut Renderer) {
         for geometry in self.geometry.values() {
             free(renderer, geometry);
