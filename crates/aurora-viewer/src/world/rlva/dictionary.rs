@@ -335,6 +335,9 @@ const ENTRIES: &[Row] = &[
     world("editpicks", ADD),
     world("editdisplayname", ADD),
     world("editpfp", ADD),
+    world("editclassifieds", ADD),
+    world("editappearance", ADD),
+    world("editgroups", ADD),
     world("unsit", ADD),
     world("viewnote", ADD),
     world("viewscript", ADD),
@@ -517,7 +520,7 @@ fn rlva_catalogue_drives_all_forms_and_feature_gates() {
             assert_eq!(indexed.route, row.route);
         }
     }
-    assert_eq!(ENTRIES.iter().filter(|row| row.visible()).count(), 214);
+    assert_eq!(ENTRIES.iter().filter(|row| row.visible()).count(), 217);
     assert_eq!(ENTRIES.iter().filter(|row| row.flags & STRICT != 0).count(), 23);
     assert_eq!(ENTRIES.iter().filter(|row| row.flags & EXPERIMENTAL != 0).count(), 29);
     assert!(queued("setrot", true));

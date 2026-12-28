@@ -443,7 +443,9 @@ same options and meaning. `getcommand` lists them.
 | `@worldsounds[:<m>]=n` (or `@worldsound`), `@soundothers[:<m>]=n`, `@soundself=n` | silence objects, other avatars and ourselves; `:<uuid>=add` excepts a source, a distance fades the sound out to its edge, measured to the object or to the avatar that wears it. A one-off sound keeps the volume it starts with. HUDs are never covered, nor the object we sit on by `@worldsounds` |
 | `@setcam_pitchmin:<rad>=n`, `@setcam_pitchmax:<rad>=n`, `@setcam_yaw:<rad>=n` | bound how far mouselook looks up, down and, seated, to either side. A negative pitch keeps the view past the horizon; a yaw is never wider than 90 degrees |
 | `@sharedwear:<path>=n`, `@sharedunwear:<path>=n` | except a shared folder and what is under it from the same object's bare rule |
-| `@editprofile=n`, `@editpfp=n`, `@editpicks=n`, `@editdisplayname=n` | refuse edits of our profile texts, pictures, picks and display name |
+| `@editappearance=n` | closes the shape, clothing and physics editors, and refuses to open them or to save a wearable. An edit not saved yet is lost; a save already sent goes through. What is worn can still be changed: `@addoutfit` and `@remoutfit` hold that |
+| `@editgroups=n` | keeps our groups as they are: none joined, created or left, and an invitation can only be declined. The active group is held by `@setgroup` |
+| `@editprofile=n`, `@editpfp=n`, `@editpicks=n`, `@editclassifieds=n`, `@editdisplayname=n` | refuse edits of our profile texts, pictures, picks, classifieds and display name |
 | `@setprofileimage:<uuid>=force` | sets our profile picture |
 | `@blockedimmsg:<text>=force` | what the other party reads when `@sendim` blocks an IM; in lower case, as RLVa reads every command; no text gives the usual words back |
 
@@ -453,6 +455,9 @@ still be lifted. `@lockenv` follows the environment lock preference.
 
 Differences from Idyll:
 
+- `@editappearance`, `@editgroups` and `@editclassifieds` are Aurora's own:
+  neither Idyll nor Firestorm has them, and scripts can check for them with
+  `getcommand`.
 - `@lockenv` also refuses the `@setenv_*` commands of other objects.
 - Idyll also refuses an inventory environment under `@setenv`. Aurora keeps
   Firestorm's way: it is applied once the restriction ends.

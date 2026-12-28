@@ -494,7 +494,17 @@ fn actions_row(
         } else {
             aurora_i18n::tr!("ui-group-profile-join").to_owned()
         };
-        if widgets::action_button(acts, p, "door-enter", &label, ActionKind::Primary, size).clicked() {
+        if widgets::action_button_if(
+            acts,
+            p,
+            "door-enter",
+            &label,
+            ActionKind::Primary,
+            size,
+            c.world.rlva_can_join_groups(),
+        )
+        .clicked()
+        {
             *clicked = Some(Header::Join);
         }
     }

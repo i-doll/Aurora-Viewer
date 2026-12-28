@@ -232,6 +232,9 @@ impl GroupCreateUi {
     /// LLGroupActions::createGroup: an empty form (onOpen), or
     /// JoinedTooManyGroups at the group limit (People's "+" validation).
     pub fn open(&mut self, world: &World) {
+        if !world.rlva_can_join_groups() {
+            return;
+        }
         if !can_join_groups(world) {
             self.dialog = Some(Dialog::TooManyGroups);
             return;
@@ -287,6 +290,12 @@ impl GroupCreateUi {
             self.dialog = Some(Dialog::Refused(message.to_owned()));
             None
         }
+    }
+
+    /// `@editgroups` came: the window and its question close.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.dialog = None;
     }
 
     /// The insignia chosen in the texture picker (after the windows).

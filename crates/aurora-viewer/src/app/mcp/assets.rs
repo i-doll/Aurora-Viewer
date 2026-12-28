@@ -63,6 +63,9 @@ pub(super) fn gate(app: &App, name: &str, a: &Value) -> Result<(), Error> {
     if (name.ends_with(".write") || name.ends_with(".create") || name == "inventory.setPermissions") && r.has("edit") {
         return Err(blocked(app, "edit"));
     }
+    if name == "wearable.write" && r.has("editappearance") {
+        return Err(blocked(app, "editappearance"));
+    }
     if name == "gesture.play" && r.has("sendgesture") {
         return Err(blocked(app, "sendgesture"));
     }

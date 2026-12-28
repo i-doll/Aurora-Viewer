@@ -328,11 +328,12 @@ fn folder_lock(name: &str) -> bool {
 }
 
 /// The profile commands, which the user opts in to (Idyll's
-/// FSRLVaProfileCommands, `Preferences::profile_commands`).
+/// FSRLVaProfileCommands, `Preferences::profile_commands`), and Aurora's own
+/// `@editclassifieds`.
 fn profile_command(name: &str) -> bool {
     matches!(
         name,
-        "editprofile" | "editpicks" | "editdisplayname" | "editpfp" | "setprofileimage" | "blockedimmsg"
+        "editprofile" | "editpicks" | "editclassifieds" | "editdisplayname" | "editpfp" | "setprofileimage" | "blockedimmsg"
     )
 }
 

@@ -328,6 +328,8 @@ pub struct Facts {
     pub friends_closed: bool,
     /// RLVa's @editdisplayname: "Display name" is greyed.
     pub display_name_locked: bool,
+    /// RLVa's @editappearance: "Edit shape" is greyed.
+    pub appearance_locked: bool,
     /// RLVa is on for the session: Derender is greyed on our own
     /// attachments (enable_derender_object, indra/newview/llviewermenu.cpp).
     pub rlva_enabled: bool,
@@ -1829,7 +1831,7 @@ impl GroupLinkItems {
         let open = world.search.groups.get(&id).is_some_and(|g| g.open_enrollment);
         Self {
             activate: member && world.groups.active != id && can_change,
-            join: !member && can_change && open && super::group_profile::create::can_join_groups(world),
+            join: !member && can_change && world.rlva_can_join_groups() && open && super::group_profile::create::can_join_groups(world),
             leave: member && world.rlva_can_leave_group(id),
             copy_name: name_known,
         }

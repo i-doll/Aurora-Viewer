@@ -250,7 +250,8 @@ fn group(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, actions: &mut
         Btn::new("messages-filled", aurora_i18n::tr!("search-group-chat"))
     } else {
         // LLGroupActions::join: fee confirmation and JoinGroupRequest
-        Btn::new("users-plus", aurora_i18n::tr!("search-group-join")).enabled(data.is_some_and(|g| g.open_enrollment))
+        Btn::new("users-plus", aurora_i18n::tr!("search-group-join"))
+            .enabled(data.is_some_and(|g| g.open_enrollment) && world.rlva_can_join_groups())
     };
     let buttons = [
         Btn::new("users-group", aurora_i18n::tr!("search-aurora-group-profile")).primary(),

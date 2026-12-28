@@ -458,6 +458,7 @@ impl App {
         f.people_closed = closed.people;
         f.friends_closed = closed.refuses("friends");
         f.display_name_locked = w.rlva.has("editdisplayname");
+        f.appearance_locked = w.rlva.has("editappearance");
         if let Some(Target::Object { key, full_id, offset }) = self.context_menu.as_ref().map(|m| &m.target) {
             f.object_sit_blocked = refused(NetCommand::RequestSit {
                 handle: key.region,

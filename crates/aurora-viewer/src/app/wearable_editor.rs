@@ -39,6 +39,9 @@ impl App {
     }
 
     pub(super) fn open_wearable_editor(&mut self, item: uuid::Uuid) {
+        if self.rlva_appearance_edit_refused() {
+            return;
+        }
         if !self.close_shape_editor_for_physics() || !self.close_physics_editor_for_shape() {
             return;
         }

@@ -851,7 +851,9 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
         .get(&w.id)
         .map(|l| l.iter().map(|(id, _)| *id).collect())
         .unwrap_or_default();
-    if let Some((e, _)) = &w.classified_edit
+    // @editclassifieds: what is published, an edit begun before kept aside
+    if !w.classifieds_locked
+        && let Some((e, _)) = &w.classified_edit
         && e.id.is_nil()
     {
         ids.push(Uuid::nil());
@@ -865,7 +867,7 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
                 "speakerphone",
                 aurora_i18n::tr!("ui-profile-aurora-classifieds-empty-own"),
                 &aurora_i18n::tr!("ui-profile-aurora-classifieds-empty-own-text", price = MINIMUM_PRICE_FOR_LISTING),
-                Some(("plus", aurora_i18n::tr!("ui-profile-aurora-new-classified"))),
+                (!w.classifieds_locked).then(|| ("plus", aurora_i18n::tr!("ui-profile-aurora-new-classified"))),
                 None,
             )
         } else {
@@ -929,7 +931,9 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
     for id in ids {
         classified_card(ui, env, w, id, own, compact);
     }
-    if let Some(mut publish) = w.publish.take() {
+    if !w.classifieds_locked
+        && let Some(mut publish) = w.publish.take()
+    {
         let name = w.classified_edit.as_ref().map(|(e, _)| e.name.clone()).unwrap_or_default();
         match publish_strip(ui, p, &mut publish, &name) {
             Some(true) => match publishable(&name, world.balance).and_then(|()| publish_price(&publish.price)) {
@@ -950,7 +954,7 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
         }
     }
     let creating = w.classified_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil());
-    if own && !creating && !world.rlva.has("showloc") {
+    if own && !creating && !w.classifieds_locked && !world.rlva.has("showloc") {
         ui.horizontal(|ui| {
             ui.add_space(0.0);
             if widgets::action_button(
@@ -1068,7 +1072,7 @@ fn publish_strip(ui: &mut egui::Ui, p: &Palette, publish: &mut Publish, name: &s
 fn classified_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, id: Uuid, own: bool, compact: bool) {
     let (p, world) = (env.p, env.world);
     let info = world.profiles.classifieds.get(&id);
-    let editing = w.classified_edit.as_ref().is_some_and(|(e, _)| e.id == id);
+    let editing = !w.classifieds_locked && w.classified_edit.as_ref().is_some_and(|(e, _)| e.id == id);
     let open = w.classified_sel == Some(id) || editing;
     let radius = ui.visuals().window_corner_radius;
     let width = ui.available_width();
@@ -1118,7 +1122,7 @@ fn classified_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, id: Uuid, o
         w.confirm_delete = None;
     }
     // (the one unfolded: another may be open in its form)
-    if w.classified_sel == Some(id) && w.asks_delete(Some(id)) && !id.is_nil() {
+    if !w.classifieds_locked && w.classified_sel == Some(id) && w.asks_delete(Some(id)) && !id.is_nil() {
         let name = info.map(|c| c.name.clone()).unwrap_or_default();
         match confirm_strip(ui, p, &aurora_i18n::tr!("ui-profile-aurora-delete-classified", name = name)) {
             Some(true) => {
@@ -1294,12 +1298,33 @@ fn classified_more(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, c: &Classif
             env.actions.push(ProfileAction::ShowOnMap(c.pos_global));
         }
         if own {
-            if widgets::action_button(ui, p, "pencil-filled", aurora_i18n::tr!("common-edit"), ActionKind::Flat, size).clicked() {
+            let free = !w.classifieds_locked;
+            if widgets::action_button_if(
+                ui,
+                p,
+                "pencil-filled",
+                aurora_i18n::tr!("common-edit"),
+                ActionKind::Flat,
+                size,
+                free,
+            )
+            .clicked()
+            {
                 let e = edit_of(c);
                 edit_classified(w, (e.clone(), e));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
+                if widgets::action_button_if(
+                    ui,
+                    p,
+                    "trash-filled",
+                    aurora_i18n::tr!("common-delete"),
+                    ActionKind::Danger,
+                    size,
+                    free,
+                )
+                .clicked()
+                {
                     w.confirm_delete = Some(c.id);
                 }
             });

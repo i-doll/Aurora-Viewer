@@ -158,8 +158,46 @@ impl App {
         refused
     }
 
-    /// Idyll's `@editprofile`, `@editpfp` and `@editpicks`: an edit of our
-    /// own profile they refuse says so, and our profile is asked again so
+    /// `@editappearance`: the shape, clothing and physics editors do not open.
+    pub(super) fn rlva_appearance_edit_refused(&mut self) -> bool {
+        let refused = self.world.rlva.has("editappearance");
+        if refused {
+            self.world
+                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        }
+        refused
+    }
+
+    /// The editors `@editappearance` finds open close, and the avatar is
+    /// shown as saved again. One whose save is on its way waits for the
+    /// answer, which has to put the saved item on.
+    fn close_locked_appearance_editors(&mut self) {
+        if !self.world.rlva.has("editappearance") {
+            return;
+        }
+        let world = &mut self.world;
+        let mut closed = false;
+        if self.shape_ui.open && self.shape_ui.draft.as_ref().is_none_or(|d| d.pending.is_none()) {
+            self.shape_ui.close(world);
+            closed = true;
+        }
+        if (self.wearable_ui.open || self.wearable_ui.suspended_for_shape)
+            && self.wearable_ui.draft.as_ref().is_none_or(|d| d.pending.is_none())
+        {
+            self.wearable_ui.close(world);
+            closed = true;
+        }
+        if self.physics_ui.open && self.physics_ui.draft.as_ref().is_none_or(|d| d.pending.is_none()) {
+            self.physics_ui.close(world);
+            closed = true;
+        }
+        if closed {
+            world.system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+        }
+    }
+
+    /// Idyll's `@editprofile`, `@editpfp` and `@editpicks`, and
+    /// `@editclassifieds`: an edit of our own profile they refuse says so, and our profile is asked again so
     /// that its windows show what is still published. Checked before the
     /// edit shows locally.
     pub(super) fn rlva_profile_edit_refused(&mut self, command: &NetCommand) -> bool {
@@ -429,6 +467,10 @@ impl App {
         keep_windows_closed(&self.world.rlva, &mut self.panels);
         self.world.social.hide_online(self.world.rlva.has("showcontacts"));
         self.display_name_ui.open &= !self.world.rlva.has("editdisplayname");
+        self.close_locked_appearance_editors();
+        if !self.world.rlva_can_join_groups() {
+            self.group_profile_ui.create.close();
+        }
         if self.world.rlva.has("showinv") {
             self.inventory_ui.close_showinv_windows();
         }

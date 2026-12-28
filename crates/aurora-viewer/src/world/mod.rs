@@ -7145,6 +7145,14 @@ impl World {
             self.experiences.open_profile(experience);
             return (Vec::new(), None);
         }
+        // @editgroups: the invitation stays, to be declined or answered later
+        if matches!(r, notifications::Response::Accept)
+            && matches!(data, Some(notifications::Data::Group { .. }))
+            && !self.rlva_can_join_groups()
+        {
+            self.system_notice(aurora_i18n::tr!("rlva-blocked"), notice_topics::Topic::Warning);
+            return (Vec::new(), None);
+        }
         // send_join_group_response: joining for a fee is confirmed first,
         // naming the cost (JoinGroupCanAfford); short of L$, the invitation
         // stays and says so (JoinGroupCannotAfford, LLGroupActions::join)

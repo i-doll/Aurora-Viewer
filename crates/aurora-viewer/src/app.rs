@@ -26043,8 +26043,12 @@ impl App {
                             let cmd = self.world.save_profile(target, data);
                             self.send(cmd);
                         }
-                        ui::profile::ProfileAction::Net(cmd @ (NetCommand::PickUpdate(_) | NetCommand::PickDelete(_)))
-                            if self.rlva_profile_edit_refused(&cmd) => {}
+                        ui::profile::ProfileAction::Net(
+                            cmd @ (NetCommand::PickUpdate(_)
+                            | NetCommand::PickDelete(_)
+                            | NetCommand::ClassifiedUpdate(_)
+                            | NetCommand::ClassifiedDelete(_)),
+                        ) if self.rlva_profile_edit_refused(&cmd) => {}
                         ui::profile::ProfileAction::Net(cmd) => {
                             self.world.profile_command(&cmd);
                             self.send(cmd);

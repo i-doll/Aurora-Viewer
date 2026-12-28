@@ -94,9 +94,15 @@ impl World {
     /// LLGroupActions::leave (indra/newview/llgroupactions.cpp): the active
     /// group is not left while @setgroup holds it. It returns before its
     /// question; LLGroupList and the conversations' menu grey "Leave", the
-    /// other buttons stay and do nothing.
+    /// other buttons stay and do nothing. `@editgroups` keeps every group.
     pub fn rlva_can_leave_group(&self, group: Uuid) -> bool {
-        group != self.groups.active || self.rlva_can_change_group()
+        self.rlva_can_join_groups() && (group != self.groups.active || self.rlva_can_change_group())
+    }
+
+    /// `@editgroups` (Aurora's own): the list of our groups stays as it is,
+    /// none joined, created or left.
+    pub fn rlva_can_join_groups(&self) -> bool {
+        !self.rlva.has("editgroups")
     }
 
     pub(super) fn rlva_group_force(&mut self, source: Uuid, c: &Command, now: Instant) -> Vec<(Uuid, NetCommand)> {

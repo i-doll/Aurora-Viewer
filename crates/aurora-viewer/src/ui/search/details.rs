@@ -418,7 +418,8 @@ pub(super) fn group(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, st
         Btn::new("refresh", aurora_i18n::tr!("search-refresh")),
         Btn::new("messages-filled", aurora_i18n::tr!("search-group-chat")).enabled(member),
         // LLGroupActions::join: fee confirmation and JoinGroupRequest
-        Btn::new("users-plus", aurora_i18n::tr!("search-group-join")).enabled(!member && data.is_some_and(|g| g.open_enrollment)),
+        Btn::new("users-plus", aurora_i18n::tr!("search-group-join"))
+            .enabled(!member && data.is_some_and(|g| g.open_enrollment) && world.rlva_can_join_groups()),
     ];
     if !standalone {
         // LLGroupActions::show

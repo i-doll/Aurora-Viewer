@@ -308,10 +308,12 @@ struct Window {
     /// The pick this window last sent, and when: its confirmation is waited
     /// for `PICK_CONFIRM_WAIT` before the notice says it is not confirmed.
     pick_saved_at: Option<(Uuid, std::time::Instant)>,
-    /// Our own profile under `@editprofile` and `@editpicks`, each frame:
+    /// Our own profile under `@editprofile`, `@editpicks` and
+    /// `@editclassifieds`, each frame:
     /// what was edited before is kept, and cannot be saved.
     about_locked: bool,
     picks_locked: bool,
+    classifieds_locked: bool,
 }
 
 /// The longest pick name and description sent, in bytes of UTF-8: the name
@@ -453,6 +455,7 @@ impl Window {
             pick_saved_at: None,
             about_locked: false,
             picks_locked: false,
+            classifieds_locked: false,
         }
     }
 
@@ -552,7 +555,9 @@ impl Window {
 
     /// RLVa refuses an edit of this window: it is kept until the lock goes.
     fn edits_refused(&self) -> bool {
-        self.pick_refused() || (self.about_locked && (self.about.dirty() || self.fl_about.dirty()))
+        self.pick_refused()
+            || (self.classifieds_locked && self.classified_edit.as_ref().is_some_and(|(e, base)| e != base))
+            || (self.about_locked && (self.about.dirty() || self.fl_about.dirty()))
     }
 
     /// Another pick cannot be chosen: the edit of this one would be lost.
@@ -998,6 +1003,7 @@ impl ProfileUi {
             let own = w.id == world.agent_id;
             w.about_locked = own && world.rlva.has("editprofile");
             w.picks_locked = own && world.rlva.has("editpicks");
+            w.classifieds_locked = own && world.rlva.has("editclassifieds");
             if !world.rlva_shows_name(w.scope, w.id) {
                 // back where it was once the restriction lifts
                 let win_id = if classic {
@@ -2880,12 +2886,15 @@ fn classifieds_tab(
             ui.add_enabled(false, egui::Button::new(aurora_i18n::tr!("ui-profile-new-2")))
                 .on_disabled_hover_text(aurora_i18n::tr!("ui-profile-publish-a-classified-listing-paid-coming-soon"));
             if ui
-                .add_enabled(w.classified_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
+                .add_enabled(
+                    w.classified_sel.is_some() && !w.classifieds_locked,
+                    egui::Button::new(aurora_i18n::tr!("common-delete-2")),
+                )
                 .clicked()
             {
                 w.confirm_delete = w.classified_sel;
             }
-            if w.asks_delete(w.classified_sel) {
+            if !w.classifieds_locked && w.asks_delete(w.classified_sel) {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-profile-delete-this-classified"))
                         .size(12.0)
@@ -4226,6 +4235,28 @@ mod tests {
         w.picks_locked = false;
         assert!(w.save_pick(&mut actions) && !has_unsaved(&w));
         assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::PickUpdate(pick))] if pick.desc == "Edited"));
+    }
+
+    #[test]
+    fn a_classified_that_rlva_locks_keeps_its_edit() {
+        let mut w = Window::new(Uuid::from_u128(40));
+        let base = ClassifiedEdit {
+            id: Uuid::from_u128(43),
+            name: "Saved".into(),
+            ..Default::default()
+        };
+        let edit = ClassifiedEdit {
+            name: "Edited".into(),
+            ..base.clone()
+        };
+        w.classified_edit = Some((edit, base));
+        w.classifieds_locked = true;
+        let mut actions = Vec::new();
+        assert!(w.save_waits() && !save_all(&mut w, None, &mut actions));
+        assert!(actions.is_empty() && has_unsaved(&w));
+        w.classifieds_locked = false;
+        assert!(!w.save_waits() && save_all(&mut w, None, &mut actions));
+        assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))] if c.name == "Edited"));
     }
 
     #[test]

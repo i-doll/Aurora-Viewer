@@ -353,12 +353,12 @@ pub(super) fn worn_touch_edit_menu(ui: &mut egui::Ui, p: &Palette, world: &World
 /// attachment must be on the avatar and allowed by RlvActions::canEdit
 /// (`@edit`, `@editattach`, `@editobj:<id>`); clothing and body parts need
 /// the modify right (LLAgentWearables::isWearableModifiable), the rule of the
-/// wearable editor's `can_modify`.
+/// wearable editor's `can_modify`, and no `@editappearance`.
 pub(super) fn worn_editable(world: &World, it: &InvItem) -> bool {
     use crate::world::inventory::actions;
     match it.asset_type {
         6 => world.worn_attachment(&it.id).is_some_and(|i| world.rlva_can_edit(i)),
-        5 | 13 => actions::agent_mask(it, world.agent_id) & actions::MODIFY != 0,
+        5 | 13 => !world.rlva.has("editappearance") && actions::agent_mask(it, world.agent_id) & actions::MODIFY != 0,
         _ => false,
     }
 }

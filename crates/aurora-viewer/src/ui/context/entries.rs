@@ -1200,7 +1200,7 @@ fn appearance_submenu(ui: &mut Builder, f: &Facts) {
         ui.item_if(
             "man-filled",
             aurora_i18n::tr!("ui-context-edit-shape"),
-            f.worn_shape.is_some(),
+            f.worn_shape.is_some() && !f.appearance_locked,
             CtxAction::EditWorn(f.worn_shape.unwrap_or_default()),
         );
         // The whole avatar, in the place of the shape-only "Export shape

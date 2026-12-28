@@ -58,6 +58,9 @@ impl App {
     }
 
     pub(super) fn open_physics_editor(&mut self, item: uuid::Uuid) {
+        if self.rlva_appearance_edit_refused() {
+            return;
+        }
         if !self.close_wearable_editor() {
             return;
         }

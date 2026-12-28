@@ -188,9 +188,17 @@ fn toolbar_buttons(ui: &mut egui::Ui, c: &mut Ctx, named: bool) {
     }
     // LLPanelPeople's "+" › New group: the window, or
     // JoinedTooManyGroups at the limit (onGroupPlusButtonValidate)
-    if widgets::action_button(ui, p, "plus", shown(aurora_i18n::tr!("ui-contacts-create")), ActionKind::Flat, size)
-        .on_hover_text(aurora_i18n::tr!("ui-group-create-create-tip"))
-        .clicked()
+    if widgets::action_button_if(
+        ui,
+        p,
+        "plus",
+        shown(aurora_i18n::tr!("ui-contacts-create")),
+        ActionKind::Flat,
+        size,
+        c.world.rlva_can_join_groups(),
+    )
+    .on_hover_text(aurora_i18n::tr!("ui-group-create-create-tip"))
+    .clicked()
     {
         crate::ui::group_profile::request_create(ui.ctx());
     }

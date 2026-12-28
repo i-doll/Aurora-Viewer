@@ -1960,7 +1960,12 @@ pub fn show(
                         st.editing = true;
                     }
                     if let Some(shape) = shape
-                        && icon_button(ui, p, "man-filled", aurora_i18n::tr!("shape-edit-worn")).clicked()
+                        && ui
+                            .add_enabled_ui(!world.rlva.has("editappearance"), |ui| {
+                                icon_button(ui, p, "man-filled", aurora_i18n::tr!("shape-edit-worn"))
+                            })
+                            .inner
+                            .clicked()
                     {
                         super::context::request(ui.ctx(), super::context::CtxAction::EditWorn(shape));
                     }

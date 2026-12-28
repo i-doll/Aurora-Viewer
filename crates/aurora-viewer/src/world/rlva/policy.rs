@@ -365,6 +365,18 @@ impl World {
             // Idyll's profile locks hold the user's own edits; a script's
             // `@setprofileimage` still goes through
             NetCommand::PickUpdate(_) | NetCommand::PickDelete(_) if actor.is_nil() && r.has("editpicks") => false,
+            // `@editclassifieds`, `@editappearance` and `@editgroups` are
+            // Aurora's own, in none of the reference viewers
+            NetCommand::ClassifiedUpdate(_) | NetCommand::ClassifiedDelete(_) if actor.is_nil() && r.has("editclassifieds") => false,
+            NetCommand::SaveWearable { .. } if r.has("editappearance") => false,
+            NetCommand::JoinGroup(_)
+            | NetCommand::LeaveGroup(_)
+            | NetCommand::CreateGroup { .. }
+            | NetCommand::AnswerOfflineGroupInvite { accept: true, .. }
+            | NetCommand::SendImDialog {
+                dialog: crate::world::notifications::im::GROUP_INVITATION_ACCEPT,
+                ..
+            } if !self.rlva_can_join_groups() => false,
             NetCommand::SetDisplayName { .. } => !actor.is_nil() || !r.has("editdisplayname"),
             NetCommand::UpdateProfile { target, data } => !actor.is_nil() || self.rlva_allows_profile_edit(*target, data),
             NetCommand::PickUpdate(pick) if r.has("showloc") => self

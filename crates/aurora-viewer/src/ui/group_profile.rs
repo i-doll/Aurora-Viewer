@@ -438,7 +438,7 @@ impl GroupProfileUi {
     /// without needing to open the profile (LLGroupActions::join).
     pub fn join(&mut self, world: &World, group: Uuid) {
         let v = view::View::of(world, group);
-        if v.member.is_none() && v.profile.is_some_and(|g| g.open_enrollment) {
+        if world.rlva_can_join_groups() && v.member.is_none() && v.profile.is_some_and(|g| g.open_enrollment) {
             self.ask_join(world, &v, group);
         }
     }

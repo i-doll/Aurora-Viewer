@@ -119,6 +119,7 @@ pub(super) fn gate(app: &App, a: &Value) -> Result<(), Error> {
                 return Err(blocked(app, "sendchannel"));
             }
         }
+        Data::Group { .. } if button == "Accept" && !w.rlva_can_join_groups() => return Err(blocked(app, "editgroups")),
         Data::Lure { from, .. } if button == "Accept" && !w.rlva_can_accept_teleport(*from, false) => {
             return Err(blocked(
                 app,

@@ -992,19 +992,32 @@ fn rlva_profile_commands_wait_for_the_users_consent() {
         old: "Old".into(),
         new: "New".into(),
     };
-    let rules = "@editprofile=n,editpicks=n,editdisplayname=n,editpfp=n";
+    let classified = NetCommand::ClassifiedUpdate(Box::default());
+    let rules = "@editprofile=n,editpicks=n,editclassifieds=n,editdisplayname=n,editpfp=n";
     command(&mut world.rlva, A, rules);
     assert!(world.rlva.restrictions().is_empty(), "off by default");
     world.rlva.preferences.profile_commands = true;
     command(&mut world.rlva, A, rules);
-    for refused in [&about(TARGET), &picture, &name, &NetCommand::PickDelete(B)] {
+    let edits = [
+        about(TARGET),
+        picture,
+        name,
+        NetCommand::PickDelete(B),
+        classified,
+        NetCommand::ClassifiedDelete(B),
+    ];
+    for refused in &edits {
         assert!(!world.rlva_allows_command(refused, nil), "{refused:?}");
     }
     assert!(world.rlva_allows_command(&about(B), nil), "notes on someone else stay ours");
     // turned off again, what is held can still be lifted
     world.rlva.preferences.profile_commands = false;
-    command(&mut world.rlva, A, "@editprofile=y,editpicks=y,editdisplayname=y,editpfp=y");
-    for allowed in [&about(TARGET), &picture, &name, &NetCommand::PickDelete(B)] {
+    command(
+        &mut world.rlva,
+        A,
+        "@editprofile=y,editpicks=y,editclassifieds=y,editdisplayname=y,editpfp=y",
+    );
+    for allowed in &edits {
         assert!(world.rlva_allows_command(allowed, nil), "{allowed:?}");
     }
 }
@@ -3678,6 +3691,60 @@ fn rlva_delete_take_return_and_duplicate_follow_the_delete_or_return_rule() {
         !world.rlva_can_edit(other) && allowed(&world, other, derez::ACQUIRE_TO_AGENT_INVENTORY),
         "an edit lock does not refuse a copy"
     );
+}
+
+#[test]
+fn rlva_editgroups_keeps_the_groups_we_have() {
+    use crate::world::notifications::im;
+    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    let nil = Uuid::nil();
+    let answer = |dialog| NetCommand::SendImDialog {
+        to: B,
+        dialog,
+        id: nil,
+        message: String::new(),
+        bucket: Vec::new(),
+    };
+    let offline = |accept| NetCommand::AnswerOfflineGroupInvite { group: B, accept };
+    let changes = [
+        NetCommand::JoinGroup(B),
+        NetCommand::LeaveGroup(B),
+        NetCommand::CreateGroup {
+            name: "New group".into(),
+            info: Default::default(),
+        },
+        answer(im::GROUP_INVITATION_ACCEPT),
+        offline(true),
+    ];
+    assert!(changes.iter().all(|c| world.rlva_allows_command(c, nil)));
+    command(&mut world.rlva, A, "@editgroups=n");
+    for refused in &changes {
+        assert!(!world.rlva_allows_command(refused, nil), "{refused:?}");
+    }
+    assert!(!world.rlva_can_leave_group(B));
+    for allowed in [answer(im::GROUP_INVITATION_DECLINE), offline(false), NetCommand::ActivateGroup(B)] {
+        assert!(world.rlva_allows_command(&allowed, nil), "{allowed:?}");
+    }
+    command(&mut world.rlva, A, "@editgroups=y");
+    assert!(changes.iter().all(|c| world.rlva_allows_command(c, nil)));
+}
+
+#[test]
+fn rlva_editappearance_refuses_saved_wearables() {
+    let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    let save = NetCommand::SaveWearable {
+        request: B,
+        item: Box::default(),
+        data: Vec::new(),
+        copy_name: None,
+    };
+    assert!(world.rlva_allows_command(&save, Uuid::nil()));
+    command(&mut world.rlva, A, "@editappearance=n");
+    assert!(!world.rlva_allows_command(&save, Uuid::nil()));
+    command(&mut world.rlva, A, "@editappearance=y");
+    assert!(world.rlva_allows_command(&save, Uuid::nil()));
 }
 
 /// LLGroupActions::leave: the active group cannot be left under @setgroup.

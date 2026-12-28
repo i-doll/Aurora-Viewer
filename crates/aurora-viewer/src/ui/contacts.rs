@@ -1972,9 +1972,18 @@ fn group_buttons(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Con
     ui.add_space(6.0);
     // FSFloaterContacts: under the group limit only
     let can_create = super::group_profile::create::can_join_groups(world);
-    if side_button_resp(ui, p, aurora_i18n::tr!("ui-contacts-create-2"), can_create)
-        .on_disabled_hover_text(aurora_i18n::tr!("ui-group-profile-too-many-groups"))
-        .clicked()
+    if side_button_resp(
+        ui,
+        p,
+        aurora_i18n::tr!("ui-contacts-create-2"),
+        can_create && world.rlva_can_join_groups(),
+    )
+    .on_disabled_hover_text(if can_create {
+        aurora_i18n::tr!("rlva-blocked")
+    } else {
+        aurora_i18n::tr!("ui-group-profile-too-many-groups")
+    })
+    .clicked()
     {
         super::group_profile::request_create(ui.ctx());
     }
