@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn catalogue_and_arguments() {
         let names: std::collections::HashSet<_> = tools().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 124);
+        assert_eq!(names.len(), 125);
         assert_eq!(names.len(), tools().len());
         let faces = &schema("object.setFaces").unwrap()["properties"]["faces"];
         assert!(valid(faces, &json!("all")));

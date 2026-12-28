@@ -14,6 +14,75 @@ pub(super) struct State {
     started: Option<Instant>,
     entered_ml: bool,
     resend: Option<(Instant, aurora_net::GameControlPacket)>,
+    /// The places asked about under @showloc, with the last time of each.
+    places: Vec<(Place, Instant)>,
+}
+
+/// What `agent.isAtPlace` asks about, its region name in lower case.
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    region: String,
+    position: [f64; 3],
+    radius: f64,
+}
+const MAX_PLACE_RADIUS: f64 = 64.0;
+/// Under @showloc: enough for a few errands, too few to search for the agent
+/// with one guess after the other.
+const HIDDEN_PLACES: usize = 6;
+const HIDDEN_PLACES_FOR: Duration = Duration::from_secs(3600);
+
+impl Place {
+    fn parse(a: &Value) -> Result<Self, Error> {
+        let number = |v: &Value| v.as_f64().filter(|n| n.is_finite());
+        let region = string(a, "region")?.trim().to_lowercase();
+        if region.is_empty() {
+            return Err(invalid("Expected a region name"));
+        }
+        let position: Option<Vec<f64>> = a["position"].as_array().and_then(|p| p.iter().map(number).collect());
+        let position = position
+            .and_then(|p| p.try_into().ok())
+            .ok_or_else(|| invalid("Expected a region position [x, y, z]"))?;
+        let radius = number(&a["radius"])
+            .filter(|r| *r > 0.0 && *r <= MAX_PLACE_RADIUS)
+            .ok_or_else(|| invalid("Expected a radius above 0 and up to 64 metres"))?;
+        Ok(Self { region, position, radius })
+    }
+    fn holds(&self, region: &str, position: glam::Vec3) -> bool {
+        region.to_lowercase() == self.region
+            && position.as_dvec3().distance_squared(glam::DVec3::from_array(self.position)) <= self.radius * self.radius
+    }
+}
+
+/// Whether a new question about `place` is within the @showloc limit. The
+/// refusal is the same whatever the answer would have been.
+fn may_ask(places: &mut Vec<(Place, Instant)>, place: &Place, now: Instant) -> bool {
+    places.retain(|(_, asked)| now.saturating_duration_since(*asked) < HIDDEN_PLACES_FOR);
+    if let Some((_, asked)) = places.iter_mut().find(|(known, _)| known == place) {
+        *asked = now;
+        return true;
+    }
+    if places.len() >= HIDDEN_PLACES {
+        return false;
+    }
+    places.push((place.clone(), now));
+    true
+}
+
+/// A deliberate, narrow exception to @showloc, which still refuses
+/// `agent.getLocation`: the answer is yes or no about a place the caller
+/// names, and never why.
+fn at_place(world: &crate::world::World, places: &mut Vec<(Place, Instant)>, a: &Value, now: Instant) -> Reply {
+    let place = Place::parse(a)?;
+    if world.rlva.has("showloc") && !may_ask(places, &place, now) {
+        return Err(denied(
+            "Too many different places in an hour while @showloc is active: ask again about one of the earlier ones, or later",
+        ));
+    }
+    let region = world.region_name();
+    if world.teleporting || !world.arrived_once || region.is_empty() {
+        return Err(busy("The viewer does not know its position yet: try again in a few seconds"));
+    }
+    Ok(json!({"at_place":place.holds(&region, world.agent.position)}))
 }
 impl Session {
     pub(in crate::app) fn apply_movement(&self, i: &mut crate::agent::MoveInput) {
@@ -530,6 +599,7 @@ fn teleport(app: &mut App, a: &Value) -> Reply {
 fn command(app: &mut App, n: &str, a: &Value) -> Reply {
     match n {
         "agent.getLocation" => location(app),
+        "agent.isAtPlace" => at_place(&app.world, &mut app.mcp.actions.places, a, Instant::now()),
         "chat.history" => Ok(history(app, a)),
         "chat.send" => chat(app, a),
         "movement.teleport" => teleport(app, a),
@@ -748,6 +818,105 @@ pub(super) fn poll(app: &mut App, n: &str, a: &Value, state: &mut Value) -> Opti
 mod tests {
     use super::*;
     use crate::game_control::Mode;
+
+    #[test]
+    fn a_place_holds_its_edge_and_any_case_of_its_region() {
+        let place = |radius: f64| Place::parse(&json!({"region":" Test Région ","position":[10,20,30],"radius":radius})).unwrap();
+        let at = |x, y, z| glam::Vec3::new(x, y, z);
+        assert!(place(5.0).holds("TEST RÉGION", at(13.0, 24.0, 30.0)));
+        assert!(!place(4.9).holds("Test Région", at(13.0, 24.0, 30.0)));
+        assert!(!place(5.0).holds("Test Région", at(10.0, 20.0, 36.0)), "height counts");
+        assert!(!place(5.0).holds("Test Région 2", at(10.0, 20.0, 30.0)));
+        assert!(place(64.0).holds("Test Région", at(10.0, 20.0, 94.0)));
+        for bad in [
+            json!({"region":" ","position":[1,2,3],"radius":5}),
+            json!({"region":"a","position":[1,2],"radius":5}),
+            json!({"region":"a","position":[1,2,"3"],"radius":5}),
+            json!({"region":"a","position":[1,2,3],"radius":0}),
+            json!({"region":"a","position":[1,2,3],"radius":64.1}),
+            json!({"region":"a","position":[1,2,3]}),
+        ] {
+            assert!(Place::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn showloc_leaves_only_a_yes_or_no_about_a_few_places() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let mut places = Vec::new();
+        let now = Instant::now();
+        let ask = |region: &str, x: f32| json!({"region":region,"position":[x,20,30],"radius":5});
+        let unknown = at_place(&world, &mut places, &ask("Here", 10.0), now).unwrap_err();
+        assert_eq!(unknown.i, -32006, "no region yet");
+
+        let mut info = crate::demo::events()
+            .into_iter()
+            .find_map(|e| match e {
+                aurora_net::NetEvent::RegionHandshake(info) => Some((*info).clone()),
+                _ => None,
+            })
+            .expect("demo handshake");
+        info.name = "Here".into();
+        let handle = info.handle;
+        world.main_region = Some(handle);
+        world.apply(aurora_net::NetEvent::RegionHandshake(std::sync::Arc::new(info)));
+        assert_eq!(world.region_name(), "Here");
+        assert_eq!(
+            at_place(&world, &mut places, &ask("Here", 10.0), now).unwrap_err().i,
+            -32006,
+            "not placed there yet"
+        );
+        world.apply(aurora_net::NetEvent::AgentMovementComplete {
+            handle,
+            position: glam::Vec3::new(10.0, 20.0, 30.0),
+            look_at: glam::Vec3::X,
+        });
+        world.rlva.configure(true);
+        world.rlva_console_input("@showloc=n");
+        assert!(world.rlva.has("showloc"));
+        let yes = Some(json!({"at_place":true}));
+        let no = Some(json!({"at_place":false}));
+        assert_eq!(at_place(&world, &mut places, &ask("here", 10.0), now).ok(), yes);
+        let spot = at_place(&world, &mut places, &ask("Here", 90.0), now).ok();
+        let region = at_place(&world, &mut places, &ask("Elsewhere", 10.0), now).ok();
+        assert_eq!((&spot, &region), (&no, &no), "nothing says which part was wrong");
+
+        world.teleporting = true;
+        assert_eq!(at_place(&world, &mut places, &ask("Here", 10.0), now).unwrap_err().i, -32006);
+        world.teleporting = false;
+
+        for x in 0..3 {
+            assert!(at_place(&world, &mut places, &ask("Here", x as f32), now).is_ok());
+        }
+        let refusal = |places: &mut Vec<_>, a: &Value| {
+            let e = at_place(&world, places, a, now).unwrap_err();
+            (e.i, e.message)
+        };
+        assert_eq!(
+            refusal(&mut places, &ask("Here", 11.0)),
+            refusal(&mut places, &ask("Elsewhere", 11.0)),
+            "a refusal says nothing either"
+        );
+        let half = now + HIDDEN_PLACES_FOR / 2;
+        assert_eq!(
+            at_place(&world, &mut places, &ask("Here", 10.0), half).ok(),
+            yes,
+            "a known place stays open"
+        );
+        let later = now + HIDDEN_PLACES_FOR;
+        assert_eq!(at_place(&world, &mut places, &ask("Here", 11.0), later).ok(), yes);
+        assert_eq!(places.len(), 2);
+
+        world.rlva_console_input("@showloc=y");
+        for x in 100..120 {
+            assert!(
+                at_place(&world, &mut places, &ask("Here", x as f32), later).is_ok(),
+                "no limit without @showloc"
+            );
+        }
+    }
+
     #[test]
     fn game_control_respects_mode_axis_limits_and_high_button() {
         let a = json!({"mode_axes":[{"index":6,"value":-1.0}],"buttons":[31]});

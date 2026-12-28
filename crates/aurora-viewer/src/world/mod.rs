@@ -1231,7 +1231,7 @@ pub struct World {
     pub region_titles: region_titles::RegionTitles,
     /// The parcels and accounts of the group whose "Land and L$" tab shows.
     pub group_money: group_money::GroupMoney,
-    arrived_once: bool,
+    pub(crate) arrived_once: bool,
     /// Since when a teleport or crossing awaits its arrival (`arrival_wait.rs`).
     arrival_wait_since: Option<Instant>,
     /// The instant messages kept while offline were asked for (once per

@@ -26,11 +26,13 @@ curl --no-buffer -H 'Content-Type: application/json' \
   http://127.0.0.1:33777/mcp
 ```
 
-Use `tools/list` for the [tool catalogue and input schemas](../crates/aurora-viewer/src/app/mcp/tools.json). The desktop server offers 123 tools. Firestorm registers `viewer.quit` and `headless.getSession` only in its separate headless runner. They are excluded here. There is no remote login tool.
+Use `tools/list` for the [tool catalogue and input schemas](../crates/aurora-viewer/src/app/mcp/tools.json). The desktop server offers 125 tools. Firestorm registers `viewer.quit` and `headless.getSession` only in its separate headless runner. They are excluded here. There is no remote login tool.
 
 Start with `viewer.getGrid`, `rlv.getStatus` and `rlv.canDo`. The last checks restrictions for a proposed tool and arguments. Other permission checks and simulator decisions still apply. A restriction can change while a call is pending. A blocked call returns error -32011 with restriction details. Some operations depend on visible geometry, loaded inventory, region capabilities or an attached bridge. A timeout or disconnect cannot reverse requests already sent.
 
 With `@showloc` active, `vision.snapshot` can capture the user or agent view. `camera.set` and `camera.get` omit coordinates, distance and orbit angles. Camera locks, visibility masks and other privacy restrictions still apply. `agent.getLocation` remains blocked.
+
+`agent.isAtPlace` is a deliberate, narrow exception to `@showloc`: a client can confirm a visit to a place it already knows. It takes a region name, a region-local position and a radius of up to 64 metres, and answers only `{"at_place": true}` or `{"at_place": false}`. It never returns the region, position or distance, nor which part did not match. While `@showloc` is active, a client can ask about 6 different places per hour, so that it cannot search for the avatar by guessing. Repeating a question about the same place is not limited. During a teleport the call returns an error instead of `false`.
 
 `object.setFaces` can edit your own modifiable attachments and HUDs. RLVa edit restrictions and the Build panel’s worn texture and material permissions still apply, including when specifying an asset UUID.
 
