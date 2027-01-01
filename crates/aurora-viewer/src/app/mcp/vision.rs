@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm sources (indra/):
 //   [Firestorm, Five's custom fork] newview/idmcptools_vision.cpp
-//     No copyright line in the custom MCP header, originally LGPL 2.1
+//     No copyright line, originally LGPL 2.1
+//     with changes by Five (Idyll viewer, the MCP tools)
 // See NOTICE.md.
 
 //! MCP views use the viewer's existing offscreen photo path. Agent poses are
@@ -458,6 +459,8 @@ impl App {
             photo: size,
             cube: None,
             id: 0,
+            preview: false,
+            more: false,
             interface: view.is_none() && shot.args["hide_ui"] == false,
             huds: view.is_none() && shot.args["show_hud"] == true,
         };

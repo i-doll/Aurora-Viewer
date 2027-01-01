@@ -796,7 +796,8 @@ impl World {
             | NetCommand::IncrementCofVersion
             | NetCommand::AvatarTexturesRequest(..)
             | NetCommand::DummyWearablesUpdate
-            | NetCommand::ClearObjectCache => true,
+            | NetCommand::ClearObjectCache
+            | NetCommand::SyncHostImages(_) => true,
         }
     }
 

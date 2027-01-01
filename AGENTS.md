@@ -1143,11 +1143,11 @@ Labels (created by `scripts/setup-labels.ps1`):
   (above), never by hand. Do not review a PR that carries it: its author
   completes the description first. An outside contributor's PR that still
   carries it 3 days after the workflow's comment is closed by the
-  workflow's daily sweep; the team's PRs never are.
+  workflow's manual sweep; the team's PRs never are.
 - **`needs-viewer-test`**, set and removed by the same workflow (above),
   never by hand. Do not review a PR that carries it: its author tries the
   change first. An outside contributor's PR that still carries it 7 days
-  after the workflow's comment is closed by the daily sweep, and can be
+  after the workflow's comment is closed by the manual sweep, and can be
   reopened once tried; the team's PRs never are. A draft or a PR on hold is
   not asked, and its 7 days start again afterwards. When someone else tried
   it (a volunteer, a maintainer), the line says who.

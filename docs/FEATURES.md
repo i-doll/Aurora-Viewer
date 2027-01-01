@@ -229,7 +229,7 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
   currency helper and money symbol. After a Hypergrid teleport the map,
   search and links follow the grid you are on, and a trip that would leave
   worn items behind asks first.
-- **Fly where you choose**: Me › Fly override (Ctrl+Alt+V) flies over land
+- **Fly where you choose**: Me › Movement › Fly override (Ctrl+Alt+V) flies over land
   that forbids it, after a word of caution on the risk of a ban.
 - **Voice calls**: nearby voice, one-to-one, group and conference calls,
   invitations, adding participants, and a volume for each of them. Voice is
@@ -379,7 +379,7 @@ simulator's physics.
 - **A particle editor**: Build › Edit particles shapes an effect on the
   selected prim, live, then puts the matching script into it or copies it,
   with no `llParticleSystem` written by hand.
-- **Animation explorer**: World › Animation explorer shows which object or
+- **Animation explorer**: World › Sound and animation › Animation explorer shows which object or
   resident plays an animation on you, previews it on a stand-in avatar, and
   stops it, revokes the object's permissions or blocks it for good.
 - **One Import window** for meshes, textures, materials, sounds and animations
@@ -623,6 +623,10 @@ simulator's physics.
 - **Just for fun**: name tags that jiggle like jelly under the pointer, and a
   click combo counter that bursts into northern lights. Both off by default,
   in Preferences › Just for fun.
+
+### MCP
+
+[Connect a local MCP client](MCP.md) through Preferences → MCP. The server is off by default.
 
 ## Open
 

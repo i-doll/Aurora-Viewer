@@ -117,7 +117,9 @@ impl Entry {
     pub(super) fn is_main(&self) -> bool {
         let deep = self.place.contains(" › ");
         match &self.run {
-            Run::Menu(_) => !deep && self.place != tr!("common-advanced") && self.place != tr!("vehicle-menu"),
+            // (by its id, which leaves out the groups that only gather a
+            // menu's own commands, `menu::Named::group`)
+            Run::Menu(id) => id.matches('/').count() <= 1 && self.place != tr!("common-advanced") && self.place != tr!("vehicle-menu"),
             Run::Act(act) => !deep && matches!(act, Action::Preferences(..)),
         }
     }

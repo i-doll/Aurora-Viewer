@@ -81,7 +81,7 @@ impl Version {
     }
 
     #[cfg(test)]
-    fn query(&self, source: Uuid, command: &Command) -> Option<String> {
+    pub(super) fn query(&self, source: Uuid, command: &Command) -> Option<String> {
         self.answer(source, super::dictionary::version_kind(&command.behaviour)?, command)
     }
 

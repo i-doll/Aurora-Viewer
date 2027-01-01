@@ -388,15 +388,15 @@ impl super::super::World {
 
     /// Notes the attachment each issuer is part of, while it is there.
     fn rlva_bind_sources(&mut self) {
-        let bindings: Vec<_> = self
-            .rlva
-            .view()
-            .rules
-            .keys()
-            .filter_map(|source| self.rlva_attachment_item(*source).map(|item| (*source, item)))
-            .collect();
-        self.rlva.watchdog.sources.extend(bindings);
-        self.rlva.watchdog.sources.retain(|source, _| self.rlva.rules.contains_key(source));
+        let active = self.rlva.active_issuers();
+        for &source in &active {
+            if let Some(item) = self.rlva_attachment_item(source) {
+                self.rlva.watchdog.sources.insert(source, item);
+            }
+            self.rlva_bind_attachment_root(source);
+        }
+        self.rlva.watchdog.issuer_roots.retain(|source, _| active.contains(source));
+        self.rlva.watchdog.sources.retain(|source, _| active.contains(source));
     }
 
     /// Forgets the rejected objects that are gone, their outfit links with

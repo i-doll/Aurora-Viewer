@@ -267,6 +267,8 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // World to the avatars' cover map (avatar_cover_map); zero: not drawn
+    avatar_cover: mat4x4<f32>,
     // rt_hit_light.rs sky_air: sun, ambient, combined density (before
     // distance scaling), air and directional light.
     sky_air: array<vec4<f32>, 5>,
@@ -662,7 +664,7 @@ const PALETTE_STRIDE: u32 = 277u;
 @group(0) @binding(48) var point_clamp: sampler;
 // the avatars near and what they wear, seen from above (object.wgsl
 // avatar_covered)
-@group(0) @binding(49) var avatar_cover_map: texture_depth_2d;
+@group(0) @binding(50) var avatar_cover_map: texture_depth_2d;
 @group(0) @binding(5) var water_refl_tex: texture_2d<f32>;
 @group(0) @binding(6) var mirror_tex: texture_2d<f32>;
 @group(0) @binding(7) var scene_tex: texture_2d<f32>;

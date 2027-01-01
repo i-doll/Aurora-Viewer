@@ -331,7 +331,7 @@ impl Rlva {
     /// RlvActions::getCameraAvatarDistanceLimits and
     /// getCameraOriginDistanceLimits (indra/newview/rlvactions.cpp): the two
     /// limits once one of them is set, the other at its default.
-    fn camera_distance_limits(&self, low: &str, high: &str) -> Option<(f32, f32)> {
+    pub(crate) fn camera_distance_limits(&self, low: &str, high: &str) -> Option<(f32, f32)> {
         let (min, max) = (self.camera_number(low, true), self.camera_number(high, false));
         (min.is_some() || max.is_some()).then(|| (min.unwrap_or(0.0), max.unwrap_or(f32::INFINITY)))
     }

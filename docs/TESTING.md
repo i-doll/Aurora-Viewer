@@ -9643,8 +9643,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PEOPLE_FILTER=<text>` | Initial name filter for a People demo scenario |
 | `AURORA_DEMO_ANTI_SPAM=1\|off\|global\|text\|burst` | Synthetic offer, script prompt and sound floods with Protections controls; `burst` many sources at once, one grouped notice |
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
-| `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
+| `AURORA_DEMO_RLVA=chat-relay` | A nearby resident and an object repeating their speech |
+| `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the next-login alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=burst` | 700 folder locks at once on a large wardrobe, then their release, over and over: the picture never stops |
+| `AURORA_DEMO_RLVA=windows` | The buttons and menu entries of the inventory, the mini-map, the world map and the beacons greyed by their restrictions |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
 | `AURORA_DEMO_CACHE_MOVE=<folder>` | At frame 600, that folder chosen as the cache's: the "cache will be moved" notice and the pending folder in Preferences; that scripted choice is never saved |

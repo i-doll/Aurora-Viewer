@@ -179,28 +179,16 @@ impl World {
         // (nor does a batch that fails later put it back)
         self.rlva.requested_wears.remove(&item);
         self.rlva.batch_wears.retain(|(worn, _)| *worn != item);
-        let mut gone: std::collections::BTreeSet<Uuid> = self
-            .objects
-            .subtree(idx)
-            .into_iter()
-            .filter_map(|i| self.objects.get(i).map(|o| o.full_id))
-            .collect();
-        // A child prim can be killed before its root (the note in onDetach,
-        // which matches on the remembered m_idRoot): the watchdog remembers
-        // which attachment each issuer belonged to.
-        gone.extend(
-            remembered
-                .iter()
-                .filter_map(|(source, id)| (*id == root.full_id).then_some(*source)),
-        );
-        // (onDetach walks the objects that hold restrictions: a prim that
-        // holds none keeps the commands it has queued)
-        gone.retain(|source| self.rlva.rules.contains_key(source));
+        // A login command or a sky being fetched can be waiting even if this
+        // prim has no lock (`Rlva::release` keeps its forces and queries).
+        let active = self.rlva.active_issuers();
+        gone.retain(|source| active.contains(source));
         // LLVOAvatarSelf::detachObject tells the watchdog before the rules
         // go: an attachment its own `@detach=n` locks is put back too
         // (RlvAttachmentLockWatchdog::onDetach, rlvlocks.cpp).
         let point = root.attachment_point();
-        if !gone.is_empty() && point != 0 && !super::super::bridge::viewer_bridge(self, item, point) {
+        let restricts = gone.iter().any(|source| self.rlva.view().rules.contains_key(source));
+        if restricts && point != 0 && !super::super::bridge::viewer_bridge(self, item, point) {
             let locks = super::inventory::FolderLocks::default();
             let removable =
                 self.rlva_attachment_remove_at(item, point, Uuid::nil()) && self.rlva_item_folders_removable_in(&locks, item, Uuid::nil());

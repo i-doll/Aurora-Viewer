@@ -14,7 +14,7 @@
 // Must match gpu_cull.rs.
 const BIN_SHADOW: u32 = 4u;
 const BIN_SHADOW_ALPHA: u32 = 10u;
-const COUNT_SHADOW_LEFT: u32 = 57u;
+const COUNT_SHADOW_LEFT: u32 = 58u;
 const OBJ_POSED: u32 = 32u;
 const OBJ_BOUNDED: u32 = 1024u;
 const FACE_OLD_LEVEL: u32 = 32u;

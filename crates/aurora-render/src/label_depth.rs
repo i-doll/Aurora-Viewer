@@ -645,6 +645,9 @@ fn collect(
     // the label being collected, one more at each mark
     let mut label = 0u32;
     let whole = [0, 0, view.size[0], view.size[1]];
+    // the side-by-side eye's own move, in points
+    let mut eye_dx = 0.0;
+    let mut eye_line = None;
     for p in primitives {
         match &p.primitive {
             Primitive::Callback(c) => {
@@ -661,6 +664,8 @@ fn collect(
                 }
                 if let Some(&At { at, key }) = mark {
                     along = None;
+                    eye_line = None;
+                    eye_dx = view.shift_of_mark(at);
                     // (behind the camera: its label is not on screen)
                     let clip = at.map(|at| view.view_proj * at.extend(1.0)).filter(|clip| clip.w > 1e-6);
                     depth = clip.map_or(NEVER_HIDDEN, |clip| clip.z / clip.w);
@@ -691,7 +696,7 @@ fn collect(
                             None => (depth, label_shift),
                         };
                         Vertex {
-                            pos: [v.pos.x, v.pos.y],
+                            pos: [v.pos.x + eye_line.map_or(eye_dx, |line| view.shift_along(line, v.pos)), v.pos.y],
                             uv: [v.uv.x, v.uv.y],
                             color: v.color.to_array(),
                             depth,
@@ -3018,6 +3023,8 @@ mod several {
     #[test]
     fn each_label_collected_keeps_its_way_back() {
         let view = |frame, last: Mat4, now: Mat4| LabelView {
+            centre_view_proj: now,
+            eye_shift: None,
             view_proj: now,
             pixels_per_point: 1.0,
             size: [800, 600],

@@ -13,10 +13,10 @@
 @group(0) @binding(2) var<storage, read> records: array<u32>;
 @group(0) @binding(3) var<storage, read_write> weights: array<u32>;
 @group(0) @binding(4) var<storage, read_write> bakes: array<u32>;
-const PRE1: u32 = 35u;
-const PRE2: u32 = 39u;
-const COUNT1: u32 = 38u;
-const REGIONS: u32 = 43u;
+const PRE1: u32 = 36u;
+const PRE2: u32 = 40u;
+const COUNT1: u32 = 39u;
+const REGIONS: u32 = 44u;
 const WIDTH: u32 = 5u;
 const RECORD_WORDS: u32 = 76u;
 const FLAGS: u32 = 36u;
@@ -24,9 +24,9 @@ const RIG: u32 = 4224u;
 const TEST: u32 = 13536u;
 const MIN_INDICES: u32 = 24576u;
 
-const COUNT_KEYS: u32 = 65u;
-const COUNT_JOBS: u32 = 66u;
-const COUNT_TRIS: u32 = 67u;
+const COUNT_KEYS: u32 = 66u;
+const COUNT_JOBS: u32 = 67u;
+const COUNT_TRIS: u32 = 68u;
 const MASK_AT: u32 = 160u;
 const CAND_AT: u32 = 2304u;
 // Separate dispatches reuse these arrays. 9216 bytes per workgroup.

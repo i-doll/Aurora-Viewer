@@ -2506,6 +2506,7 @@ fn picks_tab(
                     .color(p.muted),
             );
         });
+        let picks_locked = world.rlva.has("editpicks");
         // wrapped: the delete question carries the pick's name
         ui.horizontal_wrapped(|ui| {
             let creating = w.pick_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil());
@@ -2831,13 +2832,19 @@ fn pick_detail(
         widgets::divider(ui, p);
         ui.horizontal(|ui| {
             if e.id.is_nil() {
-                if ui.button(aurora_i18n::tr!("ui-profile-create-pick")).clicked() {
+                if ui
+                    .add_enabled(editable, egui::Button::new(aurora_i18n::tr!("ui-profile-create-pick")))
+                    .clicked()
+                {
                     save = true;
                 }
             } else {
                 let dirty = e != base;
                 if ui
-                    .add_enabled(dirty && !waiting, egui::Button::new(aurora_i18n::tr!("ui-profile-save-pick")))
+                    .add_enabled(
+                        dirty && !waiting && editable,
+                        egui::Button::new(aurora_i18n::tr!("ui-profile-save-pick")),
+                    )
                     .clicked()
                 {
                     save = true;

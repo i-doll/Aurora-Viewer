@@ -117,13 +117,19 @@ pub mod avatar_state {
     pub const LOADING: u32 = 4;
 }
 
-pub const BINS: usize = 35;
+pub const BINS: usize = 36;
 pub const BIN_WATER_EXCLUSION: usize = 29;
 /// Shadow casters of the probe being captured, drawn with the alpha test.
 pub const BIN_PROBE_SHADOW: usize = 30;
 /// What avatars are and wear, for the map of them seen from above
 /// (renderer.rs `avatar_cover_matrix`).
 pub const BIN_AVATAR_COVER: usize = 31;
+/// A face's mask has a bit for each bin below `BIN_AVATAR_COVER`, but for the
+/// water exclusion: its faces are in no other bin and never worn, so that
+/// `MASK_WEATHER` alone, which else comes with a main bin, stands for it and
+/// its bit is the cover's (`in_bin`).
+pub const MASK_WATER_EXCLUSION: u32 = MASK_WEATHER;
+pub const MASK_AVATAR_COVER: u32 = 1 << BIN_WATER_EXCLUSION;
 pub const MAIN_BINS: usize = 4;
 /// Shadow casters of each cascade drawn depth only: opaque faces, which
 /// `fs_shadow` never discards.
@@ -140,7 +146,7 @@ pub const BIN_SPOT: usize = 13;
 /// The main bins again, of the faces that show water or snow on an avatar:
 /// they alone are drawn with the code for it. In a face's mask, its main bin
 /// with `MASK_WEATHER` beside it.
-pub const BIN_WEATHER: usize = 31;
+pub const BIN_WEATHER: usize = 32;
 pub const MASK_WEATHER: u32 = 1 << 31;
 /// Projector shadow maps of a frame.
 pub const SPOT_SHADOWS: usize = crate::projector_shadows::MAX_PROJECTOR_SHADOWS;
@@ -160,20 +166,20 @@ pub const COUNT_PRE2: usize = COUNT_PRE1 + MAIN_BINS;
 /// casters, then its rigged casters, then their triangles.
 const COUNT_SHADOW: usize = COUNT_PRE2 + MAIN_BINS;
 /// After the shadow statistics (`COUNT_SHADOW` .. `+ SHADOW_STATS`).
-const COUNT_CLAMPED: usize = 55;
+const COUNT_CLAMPED: usize = 56;
 /// Profile (`frame_flags::SHADOW_STATS`): triangles drawn into the probe
 /// capture.
-const COUNT_PROBE_TRIS: usize = 56;
+const COUNT_PROBE_TRIS: usize = 57;
 #[cfg(test)]
 const SHADOW_STATS: usize = 9;
 /// Per cascade: the casters of its bins that the frame did not draw, the
 /// light being hidden from them, then their triangles (written by
 /// shadow_occlusion.wgsl, after this shader).
-pub(crate) const COUNT_SHADOW_LEFT: usize = 57;
+pub(crate) const COUNT_SHADOW_LEFT: usize = 58;
 /// Triangles of the main draws the occlusion hides.
-const COUNT_HIDDEN_TRIS: usize = 63;
+const COUNT_HIDDEN_TRIS: usize = 64;
 /// Triangles of the main draws from `BIN_WEATHER`, those hidden taken off.
-const COUNT_WEATHER_TRIS: usize = 64;
+const COUNT_WEATHER_TRIS: usize = 65;
 // Written after culling by the optional opaque depth pass.
 const COUNT_SKIN_KEYS: usize = COUNT_WEATHER_TRIS + 1;
 pub(crate) const COUNT_SKIN_JOBS: usize = COUNT_SKIN_KEYS + 1;
@@ -993,7 +999,10 @@ pub fn face_bins_from(
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
         && sphere_in(&frame.spots[shelter_map], c, r);
-    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters {
+    // the avatars' cover map: they and what they wear, shadows or not
+    let worn = o.flags & (object_flags::AVATAR | object_flags::RIGGED) != 0 || o.avatar < n;
+    let covers = !hidden && worn && frame.groups[3] & COVER_DRAWN != 0 && sphere_in(&frame.cover, c, r);
+    if !viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters && !covers {
         return (0, false);
     }
     // small object culling is the camera's too
@@ -1009,7 +1018,7 @@ pub fn face_bins_from(
     }
     if p == pass::WATER_EXCLUSION {
         let allowed = in_view && o.flags & (object_flags::AVATAR | object_flags::RIGGED) == 0 && o.avatar >= n;
-        return (if allowed { 1 << BIN_WATER_EXCLUSION } else { 0 }, visible);
+        return (if allowed { MASK_WATER_EXCLUSION } else { 0 }, visible);
     }
     let mut m = 0u32;
     let rigged = o.flags & (object_flags::RIGGED | object_flags::AVATAR) != 0;
@@ -1034,7 +1043,7 @@ pub fn face_bins_from(
         }
     }
     if covers {
-        m |= 1 << BIN_AVATAR_COVER;
+        m |= MASK_AVATAR_COVER;
     }
     if caster || shelters {
         let moves = worn || o.flags & object_flags::PHYSICAL != 0;
@@ -1075,6 +1084,12 @@ pub fn in_bin(m: u32, b: usize) -> bool {
     let weather = m & MASK_WEATHER != 0;
     if b >= BIN_WEATHER {
         return weather && (m >> (b - BIN_WEATHER)) & 1 != 0;
+    }
+    if b == BIN_AVATAR_COVER {
+        return m & MASK_AVATAR_COVER != 0;
+    }
+    if b == BIN_WATER_EXCLUSION {
+        return m == MASK_WATER_EXCLUSION;
     }
     (m >> b) & 1 != 0 && !(weather && b < MAIN_BINS)
 }
@@ -2247,7 +2262,7 @@ mod tests {
             max_storage_buffer_binding_size: 2 << 20,
             ..Default::default()
         };
-        assert_eq!(face_capacity(&limits), 2432);
+        assert_eq!(face_capacity(&limits), 2304);
         assert_eq!(sphere_capacity(&limits), 32768);
         limits.max_storage_buffer_binding_size = 1 << 20;
         assert_eq!(face_capacity(&limits), 1152);
@@ -2431,7 +2446,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 62] = [
+        let pairs: [(&str, u32); 65] = [
             ("COUNT_WEATHER_TRIS", COUNT_WEATHER_TRIS as u32),
             ("BIN_WEATHER", BIN_WEATHER as u32),
             ("OBJ_BOUNDED", object_flags::BOUNDED),
@@ -2465,6 +2480,7 @@ mod tests {
             ("BIN_PROBE", BIN_PROBE as u32),
             ("BIN_PROBE_SHADOW", BIN_PROBE_SHADOW as u32),
             ("BIN_AVATAR_COVER", BIN_AVATAR_COVER as u32),
+            ("MASK_AVATAR_COVER", MASK_AVATAR_COVER),
             ("COVER_DRAWN", COVER_DRAWN),
             ("REGION_PRE1", REGION_PRE1 as u32),
             ("REGION_PRE2", REGION_PRE2 as u32),
@@ -2511,6 +2527,7 @@ mod tests {
             assert_eq!(value(name), v, "{name}");
         }
         assert!(src.contains(&format!("const MASK_WEATHER: u32 = {MASK_WEATHER:#x}u;")));
+        assert!(src.contains("const MASK_WATER_EXCLUSION: u32 = MASK_WEATHER;"));
         for (name, v) in [
             ("AVATAR_SNOW_MARK", AVATAR_SNOW_MARK),
             ("WATER_MARGIN", WATER_MARGIN),
@@ -2655,6 +2672,10 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
+        // (the exclusion has the mask to itself, the cover the exclusion's bit)
+        assert!(in_bin(MASK_WATER_EXCLUSION, BIN_WATER_EXCLUSION) && !in_bin(MASK_WATER_EXCLUSION, BIN_AVATAR_COVER));
+        assert!(in_bin(MASK_AVATAR_COVER, BIN_AVATAR_COVER) && !in_bin(MASK_AVATAR_COVER, BIN_WATER_EXCLUSION));
+        assert_eq!((0..BINS).filter(|&b| in_bin(MASK_WATER_EXCLUSION, b)).count(), 1);
         for round in 0..20 {
             let masks: Vec<u32> = (0..CLASSIFY_GROUP)
                 .map(|_| if round == 0 { u32::MAX } else { rand() as u32 })
@@ -2827,7 +2848,7 @@ mod tests {
                 ..CullFace::NONE
             };
             let m = face_bins(f, &[face], &[object], &[(Vec3::new(x, 0.0, 0.0), 0.5)], 0).0;
-            (m >> BIN_AVATAR_COVER & 1, m >> (BIN_SPOT + 15) & 1)
+            (u32::from(in_bin(m, BIN_AVATAR_COVER)), m >> (BIN_SPOT + 15) & 1)
         };
         assert_eq!(covers(&frame, object_flags::RIGGED, pass::OPAQUE, 7.0), (0, 0), "not drawn");
         frame.draw_cover(Mat4::from_scale(Vec3::new(0.05, 0.05, 0.01)));
@@ -2887,7 +2908,7 @@ mod tests {
             ..CullFace::NONE
         }];
         let spheres = world_spheres(&objects, &[], &[], &[]);
-        assert_eq!(face_bins(&frame, &faces, &objects, &spheres, 0), (1 << BIN_WATER_EXCLUSION, true));
+        assert_eq!(face_bins(&frame, &faces, &objects, &spheres, 0), (MASK_WATER_EXCLUSION, true));
         for flag in [object_flags::HUD, object_flags::AVATAR, object_flags::RIGGED] {
             objects[0].flags = object_flags::ACTIVE | flag;
             assert_eq!(face_bins(&frame, &faces, &objects, &spheres, 0).0, 0);

@@ -697,40 +697,9 @@ impl FrameGen {
         self.blit.copy(device, encoder, scene, &self.hudless);
     }
 
-    /// The window's image right after its world labels, before the HUD
-    /// attachments and the windows, after [`Self::copy_hudless`] in the same
-    /// frame: its labels are moved onto the generated frame
-    /// ([`Self::moved_target`]). Nothing while the video memory refuses its
-    /// images (`lost`: the device is lost, not the memory full).
-    pub fn copy_labelled(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, window: &wgpu::TextureView, lost: bool) {
-        // (an sRGB window, which the renderer takes only when the surface
-        // offers no other 8-bit format, would have the labels drawn in
-        // another encoding than NGX's frame they are drawn on: as before)
-        if self.format.is_srgb() {
-            return;
-        }
-        if self.labelled.is_none() {
-            let now = std::time::Instant::now();
-            if !self.labelled_backoff.ready(now) {
-                return;
-            }
-            let (made, refused) = crate::gpu_alloc::scoped(device, || self.make_labelled(device));
-            if refused {
-                if !lost {
-                    log::warn!(
-                        "DLSS frame generation: the video memory refused the copies that move the name tags: they show as before for now"
-                    );
-                    self.labelled_backoff.failed_try(now);
-                }
-                return;
-            }
-            self.labelled_backoff.succeeded();
-            self.labelled = Some(made);
-        }
-        if let Some(labelled) = &self.labelled {
-            self.blit.copy(device, encoder, window, &labelled.labelled);
-            self.labelled_now = true;
-        }
+    /// The world's labels alone, drawn on frames generation runs on.
+    pub fn labels(&self) -> &Labels {
+        &self.labels
     }
 
     /// The window's image once [`Labels::over`] laid the labels on it.
@@ -741,14 +710,13 @@ impl FrameGen {
     /// This frame's labels are to be moved onto the generated frame
     /// ([`Self::moved_target`]), after [`Self::copy_labeled`]. Nothing while
     /// the video memory refuses the image they are drawn on (`lost`: the
-    /// device is lost, not the memory full), or with `AURORA_DLSS_FG_DUMP`
-    /// (its frame as shown is the old mix's): they then lie where the real
+    /// device is lost, not the memory full): they then lie where the real
     /// frame has them.
     pub fn prepare_moved(&mut self, device: &wgpu::Device, lost: bool) {
         // (an sRGB window, which the renderer takes only when the surface
         // offers no other 8-bit format, would have the labels drawn in
         // another encoding than NGX's frame they are drawn on: as before)
-        if self.dump_mix.is_some() || self.format.is_srgb() {
+        if self.format.is_srgb() {
             return;
         }
         if self.moved.is_none() {

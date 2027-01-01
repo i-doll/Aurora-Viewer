@@ -361,6 +361,22 @@ impl App {
             crate::world::rlva::Boundary::Send => {}
             crate::world::rlva::Boundary::Dropped => return,
             crate::world::rlva::Boundary::Refused => {
+                if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                    object_id,
+                    item_id,
+                    running,
+                    ..
+                }) = &cmd
+                {
+                    self.build.running_refused(*object_id, *item_id, *running);
+                    self.script_editors.running_refused(
+                        aurora_net::scripts::ScriptTarget {
+                            object: *object_id,
+                            item: *item_id,
+                        },
+                        *running,
+                    );
+                }
                 // (what a "restricted" notice stood for: the log names the
                 // command, never its content)
                 log::info!(
@@ -379,6 +395,10 @@ impl App {
                 }
                 return;
             }
+        }
+        // (the answer to it is told from what the region sends by itself)
+        if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
+            self.world.objects.asked_again(*handle, local_ids);
         }
         // (not before: a payment refused above waits for no answer)
         self.pay_ui.object_sent(&cmd, &self.interactions, &self.world);
@@ -712,6 +732,9 @@ impl App {
                     log::info!("demo IncrementCOFVersion: {version:?}");
                     let _ = self.world.apply(NetEvent::CofVersionIncremented(version));
                 }
+                NetCommand::RequestServerAppearance { cof_version } => {
+                    log::info!("demo UpdateAvatarAppearance: COF version {cof_version}")
+                }
                 _ => {}
             }
             let expense = match &cmd {
@@ -794,6 +817,13 @@ impl App {
                 for ev in self.build_demo.reply(&self.world, b) {
                     if let Some(e) = self.world.apply(ev) {
                         self.on_app_event(e);
+                    }
+                }
+                if let aurora_net::build::BuildCmd::Cap { cap, body, .. } = b
+                    && cap == "RenderMaterials"
+                {
+                    for (id, material) in crate::build::demo_sim::DemoSim::store_materials(&mut self.world, body) {
+                        self.scene.legacy_mats.insert(id, material);
                     }
                 }
                 return;
@@ -1151,6 +1181,11 @@ impl App {
             }
             if let NetCommand::UpdateOutfit { request, change } = &cmd {
                 let result = crate::world::appearance::demo_mutate(&mut self.world.inventory, self.world.agent_id, change);
+                if result.is_ok()
+                    && let Some(folder) = &change.create
+                {
+                    self.on_app_event(NetEvent::OutfitFolderCreated(folder.clone()));
+                }
                 self.on_app_event(NetEvent::OutfitUpdated { request: *request, result });
                 return;
             }
@@ -1274,7 +1309,10 @@ impl App {
                 if matches!(cmd, NetCommand::ObjectRelease { .. }) {
                     crate::demo::hud::preserve_touch_transform(&self.world, &mut ev);
                 }
-                if let NetEvent::InventoryContents(contents) | NetEvent::InventoryTreeFetched { result: Ok(contents), .. } = &mut ev {
+                if let NetEvent::InventoryContents(contents)
+                | NetEvent::InventoryUdpContents(contents)
+                | NetEvent::InventoryTreeFetched { result: Ok(contents), .. } = &mut ev
+                {
                     for c in contents {
                         // the synthetic listing of its folder keeps the offered item
                         if let Some(offer) = self.world.inventory.items.get(&crate::demo::DEMO_OFFER)

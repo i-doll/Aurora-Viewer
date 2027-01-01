@@ -495,7 +495,7 @@ fn rlva_burst_locks_follow_every_inventory_change() {
     w.world.inventory.add_items(vec![object(HAT.as_u128(), w.clothes)]);
     wear(&mut w.world, HAT, SKULL);
     w.say("@detachthis:blue=n");
-    let rules = w.world.rlva.revision;
+    let rules = w.world.rlva.view().revision;
     for (step, change, off) in steps {
         change(&mut w);
         assert_eq!(removable(&w, HAT), off, "{step}");
@@ -508,7 +508,7 @@ fn rlva_burst_locks_follow_every_inventory_change() {
         let checked = w.world.rlva.watchdog.checked.as_ref().expect("checked");
         assert_eq!(!checked.locked.contains(&HAT), off, "{step}: watchdog");
     }
-    assert_eq!(w.world.rlva.revision, rules);
+    assert_eq!(w.world.rlva.view().revision, rules);
 }
 
 /// The index of the links stands when rules come and go; the locks do not.

@@ -4,7 +4,7 @@
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //     with changes by Five (Amalthea Skydancer) (RLVa:ID) and Trish
-//     (FS:Trish): Idyll's own commands
+//     (FS:Trish, Idyll's own commands)
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1

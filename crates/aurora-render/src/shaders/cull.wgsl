@@ -38,9 +38,10 @@
 // The tests mirror Scene::build_lists (CPU path) and `gpu_cull::face_bins`.
 // The Hi-Z sphere test (hiz_test.wgsl) is prepended to this module.
 
-const BINS: u32 = 35u;
+const BINS: u32 = 36u;
 const BIN_WATER_EXCLUSION: u32 = 29u;
 const BIN_PROBE_SHADOW: u32 = 30u;
+const BIN_AVATAR_COVER: u32 = 31u;
 // Radius of the smallest caster of that map (m, probes.rs).
 const PROBE_CASTER_MIN: f32 = 0.0625;
 const MAIN_BINS: u32 = 4u;
@@ -52,29 +53,33 @@ const BIN_SHADOW_ALPHA: u32 = 10u;
 const BIN_SPOT: u32 = 13u;
 // the main bins of the faces with water or snow on them: in the masks, their
 // main bin with MASK_WEATHER beside it (`in_bin`)
-const BIN_WEATHER: u32 = 31u;
+const BIN_WEATHER: u32 = 32u;
 const MASK_WEATHER: u32 = 0x80000000u;
+// that bit alone: a water exclusion face, in no other bin and never worn; the
+// bit of its bin is the avatars' cover map's (`in_bin`)
+const MASK_WATER_EXCLUSION: u32 = MASK_WEATHER;
+const MASK_AVATAR_COVER: u32 = 536870912u;
 // argument regions after the bins: occlusion phase 1 and phase 2 prepass
 // lists of each main bin (own counts)
-const REGION_PRE1: u32 = 35u;
-const REGION_PRE2: u32 = 39u;
+const REGION_PRE1: u32 = 36u;
+const REGION_PRE2: u32 = 40u;
 
 // counts: bin sizes, then statistics
-const COUNT_VISIBLE: u32 = 35u;
-const COUNT_TRIANGLES: u32 = 36u;
-const COUNT_HIDDEN: u32 = 37u;
-const COUNT_PRE1: u32 = 38u;
-const COUNT_PRE2: u32 = 42u;
-const COUNT_CLAMPED: u32 = 55u;
+const COUNT_VISIBLE: u32 = 36u;
+const COUNT_TRIANGLES: u32 = 37u;
+const COUNT_HIDDEN: u32 = 38u;
+const COUNT_PRE1: u32 = 39u;
+const COUNT_PRE2: u32 = 43u;
+const COUNT_CLAMPED: u32 = 56u;
 // profile (F_SHADOW_STATS): triangles drawn into the probe capture
-const COUNT_PROBE_TRIS: u32 = 56u;
+const COUNT_PROBE_TRIS: u32 = 57u;
 // triangles of the main draws the occlusion hides
-const COUNT_HIDDEN_TRIS: u32 = 63u;
+const COUNT_HIDDEN_TRIS: u32 = 64u;
 // triangles of the main draws of BIN_WEATHER, those hidden taken off
-const COUNT_WEATHER_TRIS: u32 = 64u;
+const COUNT_WEATHER_TRIS: u32 = 65u;
 // profile (F_SHADOW_STATS), per cascade: triangles of its casters, then its
 // rigged casters (avatars and rigged meshes), then their triangles
-const COUNT_SHADOW: u32 = 46u;
+const COUNT_SHADOW: u32 = 47u;
 const SHADOW_STATS: u32 = 9u;
 
 // planes of a cascade's caster volume (CullFrame.shadow_planes)
@@ -259,7 +264,7 @@ struct OcclParams {
 @group(0) @binding(4) var<storage, read_write> masks: array<vec2<u32>>;
 // per workgroup and bin: face count, then (after cs_scan) offset
 @group(0) @binding(5) var<storage, read_write> group_data: array<u32>;
-@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 68>;
+@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 69>;
 // DrawIndexedIndirect: index_count, instance_count, first_index, base_vertex, first_instance
 @group(0) @binding(7) var<storage, read_write> args: array<u32>;
 @group(0) @binding(8) var<uniform> occl: OcclParams;
@@ -648,6 +653,12 @@ fn in_bin(m: u32, b: u32) -> bool {
     if (b >= BIN_WEATHER) {
         return weather && ((m >> (b - BIN_WEATHER)) & 1u) != 0u;
     }
+    if (b == BIN_AVATAR_COVER) {
+        return (m & MASK_AVATAR_COVER) != 0u;
+    }
+    if (b == BIN_WATER_EXCLUSION) {
+        return m == MASK_WATER_EXCLUSION;
+    }
     return ((m >> b) & 1u) != 0u && !(weather && b < MAIN_BINS);
 }
 
@@ -773,7 +784,10 @@ fn face_mask(i: u32) -> u32 {
     // open to the rain, cut at the seams between a building's meshes)
     let shelter_map = min(frame.groups.w & (COVER_DRAWN - 1u), 15u);
     let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
-    if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters) {
+    // the avatars' cover map: they and what they wear, shadows or not
+    let worn = (o.flags & (OBJ_AVATAR | OBJ_RIGGED)) != 0u || o.avatar < n;
+    let covers = !hidden && worn && (frame.groups.w & COVER_DRAWN) != 0u && sphere_in(frame.cover, c, r);
+    if (!viewed && !shadow_reach && !reflect_reach && !captured && !probe_caster && !shelters && !covers) {
         return 0u;
     }
     // tiny objects far away (small object culling)
@@ -792,7 +806,7 @@ fn face_mask(i: u32) -> u32 {
     }
     if (fp == PASS_WATER_EXCLUSION) {
         let allowed = in_view && (o.flags & (OBJ_AVATAR | OBJ_RIGGED)) == 0u && o.avatar >= n;
-        return select(0u, 1u << BIN_WATER_EXCLUSION, allowed);
+        return select(0u, MASK_WATER_EXCLUSION, allowed);
     }
     var m = 0u;
     let tris = select(0u, f.index_count / 3u, index_range_fits(f));
@@ -830,7 +844,7 @@ fn face_mask(i: u32) -> u32 {
         m |= 1u << BIN_PROBE_SHADOW;
     }
     if (covers) {
-        m |= 1u << BIN_AVATAR_COVER;
+        m |= MASK_AVATAR_COVER;
     }
     // casters of the projectors' shadow maps, all drawn with the alpha test
     // (the shelter map takes blended faces too: a glass roof keeps the rain

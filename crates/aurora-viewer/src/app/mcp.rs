@@ -2,7 +2,8 @@
 // Firestorm sources (indra/):
 //   [Firestorm, Five's custom fork] newview/idmcpserver.cpp, newview/idmcprlvgate.cpp,
 //   newview/idmcptoolregistry.h, newview/idsearchmodel.cpp, newview/idmcptools_*.cpp
-//     No copyright line in the custom MCP headers, originally LGPL 2.1
+//     No copyright line, originally LGPL 2.1
+//     with changes by Five (Idyll viewer, the MCP tools)
 // See NOTICE.md.
 
 //! Session-local MCP. The catalogue is the input contract from Five's

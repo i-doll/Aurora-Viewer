@@ -12,7 +12,7 @@
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //     with changes by Five (Amalthea Skydancer) (RLVa:ID) and Trish
-//     (FS:Trish): Idyll's own commands
+//     (FS:Trish, Idyll's own commands)
 //   newview/rlveffects.cpp
 //     Copyright (c) 2021, Kitty Barnett
 //     originally LGPL 2.1

@@ -554,6 +554,7 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    ground_reset: GroundReset,
     /// When unused targets were returned and when growth may resume.
     /// The latter is also the cutoff for the tickets that can try early.
     released_for_uploads: Option<(Instant, Instant)>,
@@ -1307,6 +1308,7 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            ground_reset: GroundReset::default(),
             released_for_uploads: None,
             last_blend: BlendDraw::Unmeasured,
             gpu_new: Default::default(),
@@ -2231,6 +2233,7 @@ impl Renderer {
         }
         self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
+        self.ground_reset.complete(r.index);
         // A capture can finish two frames in one call. Log each order
         // before combining the submissions delivered to the profiler.
         let draw = r.stats.blend_draw;
@@ -2708,7 +2711,12 @@ impl Renderer {
         // would not trace. What changes meanwhile is still followed, and
         // the next frame gathered takes it, a moved world origin included.
         // (nor the Avatar Studio's, whose lamps' maps alone are drawn)
-        let rt_gather = rt_on && params.shadows && !params.projector_shadows_only;
+        // Nor on those the side-by-side mode's eyes draw: they trace
+        // nothing, and a ray-traced left eye would differ from the right.
+        let rt_gather = rt_on
+            && params.shadows
+            && !params.projector_shadows_only
+            && !sbs_draws_eyes(self.settings.sbs.is_some(), capture, output.is_some());
         let of_a_point = matches!(params.lens.map(|what| what.step), Some(crate::LensStep::Point(_)));
         let whole_poses = params.strobe.is_some_and(|what| what.step.compared());
         if !rt_on || self.rt_made != self.rt_followed {
@@ -2756,6 +2764,7 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        self.ground_reset.submit(index, params.rain_look.clean, params.rain_look.fill);
         // (at each frame, as none there means that the memory cannot be read)
         let memory_reported = rt_asked.then(|| self.video_memory.free_reported()).flatten();
         params.exposure_cut = cut_for(&mut self.exposure_cut, params.scene_paused);
@@ -3894,6 +3903,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ground_reset_waits_for_its_own_frame() {
+        let mut reset = GroundReset::default();
+        reset.submit(5, false, true);
+        reset.complete(4);
+        assert_eq!(reset.ground(false, false), (false, true));
+        reset.submit(6, true, false);
+        reset.complete(5);
+        assert_eq!(reset.ground(true, true), (false, false));
+        reset.complete(6);
+        assert_eq!(reset.ground(true, false), (true, false));
+        reset.submit(7, true, true);
+        assert_eq!(reset.ground(true, false), (false, true));
+        reset.complete(7);
+        assert_eq!(reset.ground(false, false), (false, false));
+    }
+
+    /// The side-by-side mode's eyes trace no shadows: their frames gather
+    /// no faces, a photo the window's renderer draws does, and nothing
+    /// changes without the mode.
+    #[test]
+    fn eye_frames_gather_no_faces_to_trace() {
+        use crate::packet::Capture;
+        assert!(sbs_draws_eyes(true, None, false));
+        assert!(sbs_draws_eyes(true, Some(Capture::Full), false), "a screen grab shows the eyes");
+        assert!(!sbs_draws_eyes(true, None, true), "drawn into a texture");
+        assert!(!sbs_draws_eyes(false, None, false));
+        assert!(!sbs_draws_eyes(false, Some(Capture::Full), false));
+    }
+
+    #[test]
     fn a_crowd_can_use_a_smaller_joint_table_without_removing_a_joint() {
         let first = (16 << 20) / std::mem::size_of::<SkinBind>();
         assert_eq!(Renderer::skin_bind_ceiling(first, true), u64::MAX);
@@ -3952,19 +3991,6 @@ mod tests {
         assert!(cut_for(&mut pending, false));
         assert!(!pending);
         assert!(!cut_for(&mut pending, false));
-    }
-
-    /// The side-by-side mode's eyes trace no shadows: their frames gather
-    /// no faces, a photo the window's renderer draws does, and nothing
-    /// changes without the mode.
-    #[test]
-    fn eye_frames_gather_no_faces_to_trace() {
-        use crate::packet::Capture;
-        assert!(sbs_draws_eyes(true, None, false));
-        assert!(sbs_draws_eyes(true, Some(Capture::Full), false), "a screen grab shows the eyes");
-        assert!(!sbs_draws_eyes(true, None, true), "drawn into a texture");
-        assert!(!sbs_draws_eyes(false, None, false));
-        assert!(!sbs_draws_eyes(false, Some(Capture::Full), false));
     }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked

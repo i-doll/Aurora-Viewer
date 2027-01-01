@@ -381,6 +381,7 @@ impl FrameResult {
     pub(crate) fn empty(index: u64) -> Self {
         FrameResult {
             index,
+            released_for_uploads: None,
             stats: RenderStats::default(),
             hover: None,
             picks: Vec::new(),
@@ -389,6 +390,7 @@ impl FrameResult {
             cull: CullCounts::default(),
             captured: None,
             snapshot: false,
+            drew: false,
             equirect: None,
             histogram: None,
             thumbnails: Vec::new(),

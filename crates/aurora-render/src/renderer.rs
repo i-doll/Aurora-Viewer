@@ -50,8 +50,9 @@
 
 use crate::curvature::Curvature;
 use crate::gpu_cull::{
-    BIN_PROBE, BIN_PROBE_SHADOW, BIN_REFL_MIRROR, BIN_REFL_WATER, BIN_SHADOW, BIN_SHADOW_ALPHA, BIN_SPOT, BIN_WATER_EXCLUSION, BIN_WEATHER,
-    COUNT_PRE1, COUNT_PRE2, CullFrame, GpuCull, MAIN_BINS, REGION_PRE1, REGION_PRE2, SPOT_SHADOWS, frame_flags,
+    BIN_AVATAR_COVER, BIN_PROBE, BIN_PROBE_SHADOW, BIN_REFL_MIRROR, BIN_REFL_WATER, BIN_SHADOW, BIN_SHADOW_ALPHA, BIN_SPOT,
+    BIN_WATER_EXCLUSION, BIN_WEATHER, COUNT_PRE1, COUNT_PRE2, CullFrame, GpuCull, MAIN_BINS, REGION_PRE1, REGION_PRE2, SPOT_SHADOWS,
+    frame_flags,
 };
 use crate::helpers::Helpers;
 use crate::light_list::{LightList, LightU, ProjectorU};
@@ -396,6 +397,9 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
+    /// World to the avatars' cover map (`avatar_cover_matrix`); zero: not
+    /// drawn.
+    avatar_cover: [[f32; 4]; 4],
     /// Sun, ambient and haze shared with the traced hits. Last so all
     /// offsets of the existing frame stay the same.
     sky_air: crate::rt_hit_light::SkyAir,
@@ -4606,26 +4610,41 @@ struct XrWorld {
     runtime: openxr::Instance,
 }
 
-/// Both eyes use the same submitted records and the same blend order.
-#[cfg(any(test, target_os = "linux", target_os = "windows", target_os = "macos"))]
-fn other_eye_lists(lists: &DrawLists) -> DrawLists {
-    let mut other = DrawLists::default();
-    other.copy_from(lists);
-    other.blend_materials.clone_from(&lists.blend_materials);
-    other
+/// The side-by-side glasses' mode: one renderer per eye, each drawing into its
+/// own picture, put side by side in the window.
+struct SbsWorld {
+    backends: [Backend; 2],
+    eyes: [wgpu::Texture; 2],
+    layout: crate::sbs::EyeLayout,
+    params: crate::sbs::SbsParams,
+    compositor: crate::sbs_present::Compositor,
+    ui: SbsEyeUi,
 }
 
-/// `stats` with the probes of both eyes: each has a set of its own, made or
-/// refused on its own, and the viewer places and captures the same probes for
-/// the two.
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-fn with_eye_probes(mut stats: RenderStats, eyes: &[Backend; 2]) -> RenderStats {
-    // (0: nothing was drawn, the last answer stays)
-    if stats.probe_slots != 0 {
-        let [left, right] = eyes.each_ref().map(|eye| (eye.probes.slots, eye.probes.set));
-        (stats.probe_slots, stats.probe_set) = probes_of_both(left, right);
+/// Whether the eye renderers hold every texture of the interface: made
+/// without any, they draw no interface until the main thread sends them all
+/// again (`FramePacket::ui_full_set`), asked for once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct SbsEyeUi {
+    ready: bool,
+    asked: bool,
+}
+
+impl SbsEyeUi {
+    /// A frame the eyes draw: whether they get its interface, and whether
+    /// to ask the main thread for every texture.
+    fn frame(&mut self, full_set: bool) -> (bool, bool) {
+        self.ready |= full_set;
+        let ask = !self.ready && !self.asked;
+        self.asked |= ask;
+        (self.ready, ask)
     }
-    stats
+
+    /// A frame drawn without the eyes changed the interface's textures:
+    /// theirs are behind until every texture comes again.
+    fn missed(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// An eye's packet drawn from `eye` into `output`, `size` pixels.
@@ -4641,6 +4660,7 @@ fn aim_eye_packet(p: &mut FramePacket, eye: crate::stereo_view::EyeView, output:
     p.params.photo_context = crate::types::PhotoContext::None;
     p.params.photo_job = None;
     p.params.film_job = None;
+    p.params.film_dt = None;
     p.surface.width = size[0];
     p.surface.height = size[1];
     if let Some(gpu) = &mut p.lists.gpu {
@@ -4654,8 +4674,7 @@ fn aim_eye_packet(p: &mut FramePacket, eye: crate::stereo_view::EyeView, output:
 /// only one renderer answers or applies (the frame's writes and uploads, the
 /// interface, the readbacks, the weather's move).
 fn split_eye_packet(packet: &FramePacket) -> FramePacket {
-    let mut lists = DrawLists::default();
-    lists.copy_from(&packet.lists);
+    let lists = other_eye_lists(&packet.lists);
     let mut params = packet.params.clone();
     params.part_pick = None;
     FramePacket {
@@ -4679,6 +4698,9 @@ fn split_eye_packet(packet: &FramePacket) -> FramePacket {
         capture_under_way: packet.capture_under_way,
         film_begins: false,
         memory_free: None,
+        memory_reported: None,
+        rt_sooner: false,
+        rt_held: false,
         equirect: None,
         histogram: None,
         thumbnail: None,
@@ -4691,68 +4713,13 @@ fn split_eye_packet(packet: &FramePacket) -> FramePacket {
     }
 }
 
-/// On a new set, wait for a whole sky cube. During a refresh the
-/// filtered sky stays usable until its replacement has been drawn.
-#[derive(Clone, Copy, Default)]
-struct ProbeFaces {
-    /// Faces of this sky's radiance in the shared scratch cube.
-    sky_faces: u8,
-    /// Faces with a separate irradiance capture in the current cycle.
-    irradiance: u8,
-    /// Slot zero already holds a complete filtered sky.
-    sky_ready: bool,
-}
-
-impl ProbeFaces {
-    // Start the cycle when the packet arrives, even if a view will not draw
-    // this frame. All slots write to the same unfiltered scratch cube.
-    fn begin(&mut self, c: crate::types::ProbeCapture) {
-        if c.first {
-            self.irradiance = 0;
-        }
-        if c.first || c.slot != 0 {
-            self.sky_faces = 0;
-        }
-    }
-
-    // The main thread can skip a packet before we see it, including
-    // the final face. Once the scene enables the sky, check it again
-    // between captures, never partway through a new sky.
-    fn check_sky(drew: bool, enabled: bool, capture: Option<crate::types::ProbeCapture>) -> bool {
-        if !drew {
-            return false;
-        }
-        match capture {
-            Some(c) if c.slot == 0 => c.finish,
-            _ => enabled,
-        }
-    }
-
-    fn can_filter(self, c: &crate::types::ProbeCapture) -> bool {
-        c.finish && (c.slot != 0 || self.sky_faces == 0x3f)
-    }
-
-    fn after(mut self, capture: Option<crate::types::ProbeCapture>) -> Self {
-        let Some(c) = capture else { return self };
-        if c.slot == 0 {
-            if c.pass.radiance() {
-                self.sky_faces |= 1 << c.face;
-            }
-            self.sky_ready |= self.can_filter(&c);
-        }
-        self
-    }
-}
-
-/// The window's surface, shared with the renderers that draw beside the
-/// window's own (VR's eyes, the second camera).
-type WindowSurface = Option<Arc<wgpu::Surface<'static>>>;
-
-/// The surface a renderer has from the moment it draws. Only one that a
-/// worker still makes has none: the surface is made from the window's raw
-/// handles, and nothing keeps the window for a worker that outlives it.
-fn surface_of(surface: &WindowSurface) -> &Arc<wgpu::Surface<'static>> {
-    surface.as_ref().expect("a renderer has its surface before it draws")
+/// `delta` without the writes into a texture the renderer `holds` does not:
+/// egui-wgpu panics at one. An eye renderer gets every texture whole with the
+/// full set it waits for, so this drops only what it can never draw.
+fn keep_held_writes(delta: &mut egui::TexturesDelta, holds: impl Fn(&egui::TextureId) -> bool) {
+    delta
+        .set
+        .retain(|id, changes| changes.first().is_none_or(egui::epaint::ImageDelta::is_whole) || holds(id));
 }
 
 /// Who draws a frame of the side-by-side mode.
@@ -4822,6 +4789,14 @@ fn merge_window_products(eye0: &mut FrameResult, window: FrameResult) {
     eye0.rt = rt;
 }
 
+/// Both eyes use the same submitted records and the same blend order.
+fn other_eye_lists(lists: &DrawLists) -> DrawLists {
+    let mut other = DrawLists::default();
+    other.copy_from(lists);
+    other.blend_materials.clone_from(&lists.blend_materials);
+    other
+}
+
 /// `stats` with the probes of both eyes: each has a set of its own, made or
 /// refused on its own, and the viewer places and captures the same probes for
 /// the two.
@@ -4841,6 +4816,70 @@ fn with_eye_probes(mut stats: RenderStats, eyes: &[Backend; 2]) -> RenderStats {
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn probes_of_both(left: (u32, u32), right: (u32, u32)) -> (u32, u32) {
     (left.0.min(right.0), left.1.max(right.1))
+}
+
+/// On a new set, wait for a whole sky cube. During a refresh the
+/// filtered sky stays usable until its replacement has been drawn.
+#[derive(Clone, Copy, Default)]
+struct ProbeFaces {
+    /// Faces of this sky's radiance in the shared scratch cube.
+    sky_faces: u8,
+    /// Faces with a separate irradiance capture in the current cycle.
+    irradiance: u8,
+    /// Slot zero already holds a complete filtered sky.
+    sky_ready: bool,
+}
+
+impl ProbeFaces {
+    // Start the cycle when the packet arrives, even if a view will not draw
+    // this frame. All slots write to the same unfiltered scratch cube.
+    fn begin(&mut self, c: crate::types::ProbeCapture) {
+        if c.first {
+            self.irradiance = 0;
+        }
+        if c.first || c.slot != 0 {
+            self.sky_faces = 0;
+        }
+    }
+
+    // The main thread can skip a packet before we see it, including
+    // the final face. Once the scene enables the sky, check it again
+    // between captures, never partway through a new sky.
+    fn check_sky(drew: bool, enabled: bool, capture: Option<crate::types::ProbeCapture>) -> bool {
+        if !drew {
+            return false;
+        }
+        match capture {
+            Some(c) if c.slot == 0 => c.finish,
+            _ => enabled,
+        }
+    }
+
+    fn can_filter(self, c: &crate::types::ProbeCapture) -> bool {
+        c.finish && (c.slot != 0 || self.sky_faces == 0x3f)
+    }
+
+    fn after(mut self, capture: Option<crate::types::ProbeCapture>) -> Self {
+        let Some(c) = capture else { return self };
+        if c.slot == 0 {
+            if c.pass.radiance() {
+                self.sky_faces |= 1 << c.face;
+            }
+            self.sky_ready |= self.can_filter(&c);
+        }
+        self
+    }
+}
+
+/// The window's surface, shared with the renderers that draw beside the
+/// window's own (VR's eyes, the second camera).
+type WindowSurface = Option<Arc<wgpu::Surface<'static>>>;
+
+/// The surface a renderer has from the moment it draws. Only one that a
+/// worker still makes has none: the surface is made from the window's raw
+/// handles, and nothing keeps the window for a worker that outlives it.
+fn surface_of(surface: &WindowSurface) -> &Arc<wgpu::Surface<'static>> {
+    surface.as_ref().expect("a renderer has its surface before it draws")
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -8924,7 +8963,7 @@ impl Backend {
             // the water reflection's depth (common.wgsl `water_refl_depth`)
             tex_entry(47, wgpu::TextureSampleType::Depth),
             // the avatars seen from above (object.wgsl `avatar_covered`)
-            tex_entry(49, wgpu::TextureSampleType::Depth),
+            tex_entry(50, wgpu::TextureSampleType::Depth),
             // the sun's shadow map read texel by texel (common.wgsl
             // `point_clamp`, shadow_plane.wgsl)
             wgpu::BindGroupLayoutEntry {
@@ -12981,7 +13020,7 @@ impl Backend {
                         resource: wgpu::BindingResource::Sampler(lin_clamp),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 49,
+                        binding: 50,
                         resource: wgpu::BindingResource::TextureView(avatar_cover_view),
                     },
                     wgpu::BindGroupEntry {
@@ -15085,7 +15124,8 @@ impl Backend {
     /// window's format, from `seed` (a kept start of this renderer).
     fn new_eye_backends(&self, seed: &BackendInit, size: [u32; 2], scene: &SceneGpu) -> Result<[Backend; 2], RenderError> {
         let mut init = seed.clone();
-        init.surface = Some(Arc::clone(&self.surface));
+        init.surface = Option::clone(&self.surface);
+        init.start.probe_slots = self.settings.probe_slots;
         init.external = true;
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         {
@@ -17367,19 +17407,7 @@ impl Backend {
                     packet.settings.vr_resolution,
                 )?;
                 self.vr.set_default_resolution(Some(session.default_resolution));
-                let mut init = (**seed).clone();
-                init.surface = Option::clone(&self.surface);
-                init.external = true;
-                init.xr = None;
-                init.start.probe_slots = packet.settings.probe_slots;
-                init.width = session.width;
-                init.height = session.height;
-                init.output_format = Some(self.config.format);
-                init.scene = Some(packet.scene.clone());
-                // Eye backends own independent depth, visibility, exposure and temporal history.
-                // Scene geometry/textures and the frame's write/upload journal stay shared.
-                let left = Backend::new(init.clone())?;
-                let right = Backend::new(init)?;
+                let backends = self.new_eye_backends(seed, [session.width, session.height], &packet.scene)?;
                 Ok(XrWorld {
                     backends,
                     drew: false,
@@ -17485,40 +17513,7 @@ impl Backend {
             ui
         });
         packet.lists.strip_viewer_overlays();
-        let mut other = FramePacket {
-            output: None,
-            index: packet.index,
-            writes: Default::default(),
-            uploads: packet.uploads.empty_sibling(),
-            scene: packet.scene.clone(),
-            params: packet.params.clone(),
-            lists: other_eye_lists(&packet.lists),
-            ui: None,
-            outside: Default::default(),
-            surface: packet.surface,
-            settings: packet.settings,
-            hover: None,
-            picks: Vec::new(),
-            drawn: Vec::new(),
-            drawn_forgotten: Vec::new(),
-            capture: None,
-            capture_under_way: packet.capture_under_way,
-            film_begins: false,
-            memory_free: None,
-            memory_reported: None,
-            rt_sooner: false,
-            rt_held: false,
-            equirect: None,
-            histogram: None,
-            thumbnail: None,
-            second_view: None,
-            present_gate: None,
-            motion_cut: packet.motion_cut,
-            // (moved above, every renderer once)
-            world_shift: [0.0; 2],
-            input_at: None,
-            rt: None,
-        };
+        let mut other = split_eye_packet(&packet);
         let bounded = |value: f32, min: f32, max: f32| if value.is_finite() { value.clamp(min, max) } else { 1.0 };
         let grade = [
             bounded(packet.settings.vr_gamma, 0.5, 2.5),
@@ -17533,30 +17528,12 @@ impl Backend {
                 .get_or_insert_with(|| crate::vr_mirror::HeadsetGrade::new(&self.device, &eyes.textures[0]))
         });
         let sources = grading.as_ref().map_or(&eyes.textures, |grading| &grading.sources);
+        let size = [world.session.width, world.session.height];
         let apply = |p: &mut FramePacket, i: usize| {
-            let eye = eyes.cameras[i];
-            p.output = Some(sources[i].clone());
-            p.params.view = eye.view;
-            p.params.proj = eye.projection;
-            p.params.camera_pos = eye.position;
-            p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
-            p.params.photo_tile = Mat4::IDENTITY;
-            p.params.photo_scale = 1.0;
-            p.params.photo_reduced = 1;
-            p.params.photo_context = crate::types::PhotoContext::None;
-            p.params.photo_job = None;
-            p.params.film_job = None;
-            p.params.film_dt = None;
+            aim_eye_packet(p, eyes.cameras[i], sources[i].clone(), size);
             // the headset shows no prompt, and a view that bends is
             // unpleasant in it: no light of a gift there
             p.params.gift_lights.clear();
-            p.surface.width = world.session.width;
-            p.surface.height = world.session.height;
-            if let Some(gpu) = &mut p.lists.gpu {
-                gpu.planes = crate::gpu_cull::view_planes(eye.projection * eye.view);
-                gpu.eye = eye.position;
-                gpu.pixel_scale = world.session.height as f32 * eye.projection.y_axis.y;
-            }
         };
         // minimised, the mirror gets 0 x 0 and draws nothing: like the
         // desktop frames, it must not recreate the swapchain at the old size
@@ -17796,10 +17773,11 @@ impl Backend {
             .take()
             .map(|p| crate::sbs::pointer_draw(&p, hover_depth, world.params, focal_px, near));
         // (before the eyes' outputs: a frame drawn into a texture draws none)
-        let second_view = self.second_view_packet(&mut packet).map(|mut p| {
+        let second_wanted = packet.second_view.is_some_and(|job| !job.size.contains(&0));
+        let mut second_view = self.ask_second_view(&mut packet);
+        if let SecondAsked::Draws(p) = &mut second_view {
             p.world_shift = shift;
-            p
-        });
+        }
         let wanted = packet.capture.take();
         let cutout = packet.params.cutout;
         let views = crate::sbs::eye_views(packet.params.view, proj, world.params);
@@ -17812,7 +17790,12 @@ impl Backend {
         let eye_ui = ui.filter(|_| eyes_draw_ui);
         other.ui = eye_ui.as_ref().map(crate::ui_frame::EguiFrame::duplicate);
         packet.ui = eye_ui;
-        let second_picture = self.second.as_ref().and_then(|s| s.target.as_ref()).map(|t| t.texture.clone());
+        let second_picture = self
+            .second
+            .as_ref()
+            .and_then(|s| s.target.as_ref())
+            .filter(|t| t.shown().is_some())
+            .map(|t| t.texture.clone());
         for (eye, (backend, p)) in world.backends.iter_mut().zip([&mut packet, &mut other]).enumerate() {
             if let Some(ui) = &mut p.ui {
                 keep_held_writes(&mut ui.textures_delta, |id| backend.ui_textures.holds(&backend.egui, id));
@@ -17844,7 +17827,7 @@ impl Backend {
             world.compositor.present(
                 &self.device,
                 &self.queue,
-                &self.surface,
+                surface_of(&self.surface),
                 [&world.eyes[0], &world.eyes[1]],
                 world.layout,
                 pointer.as_ref(),
@@ -17866,7 +17849,8 @@ impl Backend {
         films.map();
         self.film_reads = films;
         let captured = grab.and_then(|grab| self.read_capture(grab, cutout));
-        self.render_second_view(second_view, Some(&world.backends[0].probes));
+        first.stats.second_view_preparing = self.second_view_preparing(second_wanted);
+        self.render_second_view(second_view, Some(&world.backends[0]));
         // what the window's renderer held is answered now, with nothing:
         // it draws no frame for as long as the eyes do
         self.give_up_picks();
@@ -17948,6 +17932,11 @@ impl Backend {
                     eye.probe_faces.begin(c);
                 }
             }
+            if let Some(world) = &mut self.sbs_world {
+                for eye in &mut world.backends {
+                    eye.probe_faces.begin(c);
+                }
+            }
         }
         let sky_enabled = packet.params.probes.enabled;
         let (mut result, probes_active) = self.render_frame(packet);
@@ -17976,6 +17965,9 @@ impl Backend {
         // Like with_eye_probes, report the latest set of the active views.
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if let Some(world) = self.xr_world.as_mut().filter(|w| w.drew) {
+            return world.backends.iter_mut().find_map(restart);
+        }
+        if let Some(world) = &mut self.sbs_world {
             return world.backends.iter_mut().find_map(restart);
         }
         restart(self)
@@ -18048,12 +18040,23 @@ impl Backend {
         if !self.vr.wanted() && self.xr_world.is_none() {
             self.xr_retry = (0, None);
         }
+        if self.sbs_world.is_some() && (self.lost.get() || packet.settings.sbs.is_none() || self.vr_holds_window()) {
+            self.end_sbs();
+        }
+        if packet.settings.sbs.is_none() {
+            self.sbs_failed = false;
+        }
         // another place than the last frame's: each view that is there takes its
         // level at once, whichever of them this frame draws
         if packet.params.exposure_cut {
             self.local_exposure.cut();
             if let Some(second) = &mut self.second {
                 second.backend.local_exposure.cut();
+            }
+            if let Some(world) = &mut self.sbs_world {
+                for eye in &mut world.backends {
+                    eye.local_exposure.cut();
+                }
             }
         }
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -18083,24 +18086,24 @@ impl Backend {
         };
         let packet = if !self.external && !self.lost.get() && !self.sbs_failed && packet.settings.sbs.is_some() && !self.vr_holds_window() {
             match self.render_sbs(packet) {
-                Ok(result) => return result,
+                Ok(result) => return (result, true),
                 Err(packet) => *packet,
             }
         } else {
             packet
         };
         let mut packet = packet;
+        // (not the frames the mode only lends to the normal path: a photo,
+        // a minimised window, the window not taken yet)
+        let sbs_failed = self.sbs_failed && packet.settings.sbs.is_some();
         let second_wanted = packet.second_view.is_some_and(|job| !job.size.contains(&0));
         let second = self.ask_second_view(&mut packet);
         let mut result = self.render_view(packet);
+        result.sbs_failed = sbs_failed;
         // (before this frame's picture: the window's frame shows the one
         // drawn before it)
-        result.stats.second_view_preparing = crate::second_view::still_to_come(
-            second_wanted,
-            self.second_seed.is_some() && !self.lost.get(),
-            self.second_view_texture().is_some(),
-        );
-        self.render_second_view(second);
+        result.stats.second_view_preparing = self.second_view_preparing(second_wanted);
+        self.render_second_view(second, None);
         // Keep the eyes' set across a skipped XR frame. Restarting it
         // while only the window draws would repeatedly reset the scene
         // without giving the eyes a chance to finish their sky.
@@ -18111,13 +18114,43 @@ impl Backend {
             let stats = with_eye_probes(result.stats, &world.backends);
             return (FrameResult { stats, ..result }, false);
         }
-        (result, true)
+        (result, self.sbs_world.is_none())
+    }
+
+    /// A wanted second view whose first picture is still to come.
+    fn second_view_preparing(&self, wanted: bool) -> bool {
+        crate::second_view::still_to_come(
+            wanted,
+            self.second_seed.is_some() && !self.lost.get(),
+            self.second_view_texture().is_some(),
+        )
     }
 
     /// The egui texture of the second camera's last picture, once one is
     /// drawn.
     fn second_view_texture(&self) -> Option<egui::TextureId> {
-        self.second.as_ref().and_then(|s| s.target.as_ref()).and_then(|t| t.shown())
+        self.second
+            .as_ref()
+            .and_then(|s| s.target.as_ref())
+            .and_then(|t| t.shown())
+            .or(self.borrowed_second_view.as_ref().map(|(_, id)| *id))
+    }
+
+    /// An eye of the side-by-side mode shows the window's second camera
+    /// picture (`texture`, None without one) through its own egui renderer:
+    /// registered there again whenever the window makes a new one.
+    fn borrow_second_view(&mut self, texture: Option<&wgpu::Texture>) {
+        if self.borrowed_second_view.as_ref().map(|(t, _)| t) == texture {
+            return;
+        }
+        if let Some((_, id)) = self.borrowed_second_view.take() {
+            self.egui.free_texture(&id);
+        }
+        if let Some(texture) = texture {
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let id = self.egui.register_native_texture(&self.device, &view, wgpu::FilterMode::Linear);
+            self.borrowed_second_view = Some((texture.clone(), id));
+        }
     }
 
     /// The second camera's copy of this frame (second_view.rs), when the
@@ -18186,8 +18219,10 @@ impl Backend {
 
     /// Draw the second camera's view after the window's frame, into its
     /// texture, or let its renderer go once the view is no longer asked
-    /// for.
-    fn render_second_view(&mut self, asked: SecondAsked) {
+    /// for. It is lit by the reflection probes of `lit_by`: the window's own
+    /// when None, the left eye's in the side-by-side mode (the window then
+    /// captures none).
+    fn render_second_view(&mut self, asked: SecondAsked, lit_by: Option<&Backend>) {
         // (lost by the window's own frame: nothing more is drawn or made on
         // the device)
         if self.lost.get() {
@@ -18214,7 +18249,7 @@ impl Backend {
             }
         };
         let size = [packet.surface.width, packet.surface.height];
-        self.draw_second_view(packet);
+        self.draw_second_view(packet, lit_by);
         // (its first settings refused by the video memory: made again on a
         // worker too, never by itself on this thread, `remake_refused`)
         if self.second.as_ref().is_some_and(|s| s.backend.remake) {
@@ -18357,7 +18392,7 @@ impl Backend {
     }
 
     /// The second camera's picture of `packet`, by its renderer.
-    fn draw_second_view(&mut self, mut packet: FramePacket) {
+    fn draw_second_view(&mut self, mut packet: FramePacket, lit_by: Option<&Backend>) {
         let Some(second) = self.second.as_mut() else {
             return;
         };
@@ -18394,11 +18429,14 @@ impl Backend {
         // the window's reflection probes, captured by this renderer: the
         // second one's own stay empty, and without them the ambient light
         // of everything in shade is black
-        if second.backend.probes.share_cubes(&self.probes) {
+        let (probes, sky_ready) = lit_by.map_or((&self.probes, self.probe_faces.sky_ready), |eye| {
+            (&eye.probes, eye.probe_faces.sky_ready)
+        });
+        if second.backend.probes.share_cubes(probes) {
             second.backend.bind_probe_groups("second camera frame groups after sharing probes");
         }
         second.backend.probe_faces = ProbeFaces {
-            sky_ready: self.probe_faces.sky_ready,
+            sky_ready,
             ..ProbeFaces::default()
         };
         let drew = second.backend.render_view(packet).drew;
@@ -18502,6 +18540,8 @@ impl Backend {
                 // (what was refused before stays remembered: the water's
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
+                fresh.sbs_eye = self.sbs_eye;
+                fresh.borrowed_second_view = self.borrowed_second_view.take();
                 if !fresh.rt_aside.on() {
                     fresh.rt_aside = std::mem::take(&mut self.rt_aside);
                 }
@@ -20074,7 +20114,7 @@ impl Backend {
         // footprints while snow lies and they are wanted
         let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
         // the map of what avatars wear, its size only while it is drawn
-        let cover_on = snow_about && !scene.dry_avatars && !f.scene_paused;
+        let cover_on = snow_about && scene.avatar_marks.any() && !f.scene_paused;
         let cover_size = if snow_about { AVATAR_COVER_SIZE } else { 1 };
         if cover_size != self.avatar_cover_size && !f.scene_paused {
             let lost = self.lost.get();
@@ -21590,6 +21630,9 @@ impl Backend {
                 flags,
             );
             frame.groups[3] = self.shelter_slot as u32;
+            if let Some(vp) = self.avatar_cover {
+                frame.draw_cover(vp);
+            }
             frame.edge[2] = match apart {
                 pipeline_fold::Apart::No => 0.0,
                 pipeline_fold::Apart::Yes => 1.0,
@@ -22078,7 +22121,7 @@ impl Backend {
                 },
             )
         });
-        let draw_pick = |encoder: &mut wgpu::CommandEncoder, mode: crate::DrawnMode| {
+        let draw_pick = |groups: &FrameGroups, encoder: &mut wgpu::CommandEncoder, mode: crate::DrawnMode| {
             if let Some(filtered) = &pick_commands {
                 filtered.encode(encoder);
             }
@@ -22639,6 +22682,7 @@ impl Backend {
                     &self.probes,
                     &self.water_effects,
                     &self.stars,
+                    &self.light_list.buffer,
                     &self.milky_way,
                     self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
                     self.fog.as_ref().map(|f| f.ground_view()),
@@ -32931,6 +32975,8 @@ fn cape(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
             photo: (3840, 2160),
             cube: None,
             id: 0,
+            preview: false,
+            more: false,
         };
         let face = SnapshotSpec { cube: Some(2), ..photo };
         let shutter = crate::film_readback::Shutter { index: 0, count: 4 };

@@ -3106,7 +3106,11 @@ fn emote_name(
             Some(SenderLink::Object(_)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
                 underline(ui, &r);
-                line_object_sender(r, p, world, emote.line, emote.menu);
+                if let Some(id) = relay {
+                    relay_profile(r, p, world, id);
+                } else {
+                    line_object_sender(r, p, world, emote.line, emote.menu);
+                }
             }
             Some(SenderLink::Resident(id)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
@@ -4397,7 +4401,11 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                     } else {
                         // (none for a speaker `@shownames` hid:
                         // FSChatHistoryHeader shows Unknown_Icon)
-                        let pictured = if line.anonymous() { uuid::Uuid::nil() } else { line.source };
+                        let pictured = if line.anonymous() {
+                            uuid::Uuid::nil()
+                        } else {
+                            relay.unwrap_or(line.source)
+                        };
                         // (asked for once in sight: the view also lays out
                         // the rows out of sight, to learn their heights,
                         // and each resident asked for is a request)

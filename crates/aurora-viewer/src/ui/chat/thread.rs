@@ -305,7 +305,9 @@ fn tags(ui: &mut egui::Ui, env: &LineEnv, th: &Thread, line: &ChatLine, who: &Wh
         crate::ui::staff::after_name(ui, p, who.mark, 9.5);
     }
     if who.object {
-        tag(ui, aurora_i18n::tr!("ui-chat-tag-object"), Some(p.raised), p.muted);
+        if env.world.relayed_resident(line).is_none() {
+            tag(ui, aurora_i18n::tr!("ui-chat-tag-object"), Some(p.raised), p.muted);
+        }
     } else if who.is_moderator(line.source, th.moderators) {
         tag(
             ui,

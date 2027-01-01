@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm sources (indra/):
 //   [Firestorm] newview/idmcptools_chat.cpp
-//     No copyright line in Five's custom fork source, originally LGPL 2.1
+//     No copyright line, originally LGPL 2.1
+//     with changes by Five (Idyll viewer, the MCP tools)
 //   [Firestorm] newview/fs_resources/EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt
 //     Tozh Taurog, Arrehn Oberlander, Tonya Souther, originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

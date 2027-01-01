@@ -51,6 +51,7 @@ $pages = @(
     @{ Section = 'Create'; Page = 'Animation-creation'; Title = 'Animations'; Source = 'docs/ANIMATION_CREATION.md' }
     @{ Section = 'Get help'; Page = 'Reporting-bugs'; Title = 'Reporting bugs'; Source = 'docs/BUG_REPORTING.md' }
     @{ Section = 'Get help'; Page = 'Command-line'; Title = 'Command line'; Source = 'docs/COMMAND_LINE.md' }
+    @{ Section = 'Get help'; Page = 'MCP'; Title = 'MCP'; Source = 'docs/MCP.md' }
     @{ Section = 'Get help'; Page = 'Dev-Toolbox'; Title = 'Dev Toolbox'; Source = 'docs/DEV_TOOLBOX.md' }
     @{ Section = 'Take part'; Page = 'Contributing'; Title = 'Contributing'; Source = 'docs/CONTRIBUTING.md' }
     @{ Section = 'Take part'; Page = 'Build-from-source'; Title = 'Build from source'; Source = 'docs/BUILDING.md' }

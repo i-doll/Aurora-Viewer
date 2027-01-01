@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm sources (indra/):
 //   [Firestorm, Five's custom fork] newview/idmcpconnection.cpp, newview/idmcpserver.cpp
-//     No copyright line in either header, originally LGPL 2.1
+//     No copyright line, originally LGPL 2.1
+//     with changes by Five (Idyll viewer, the MCP tools)
 // See NOTICE.md.
 
 //! The wire format follows Five's embedded server. Network threads only

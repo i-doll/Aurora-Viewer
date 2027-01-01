@@ -404,11 +404,8 @@ pub(super) fn revert(w: &mut Window) {
         e.text = e.base.clone();
     }
     w.cancel_pick();
-    if w.classified_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil()) {
-        w.classified_edit = None;
-    } else if let Some((e, base)) = w.classified_edit.as_mut() {
-        *e = base.clone();
-    }
+    // LLPanelProfileClassified::onCancelClick closes its form
+    w.classified_edit = None;
     w.publish = None;
 }
 

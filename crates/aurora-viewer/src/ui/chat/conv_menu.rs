@@ -93,7 +93,13 @@ pub(super) fn items(ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut
             if menu::item(ui, p, "users-plus", aurora_i18n::tr!("ui-context-invite-to-group")) {
                 act(CtxAction::InviteToGroup(id));
             }
-            if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-show-on-map-2"), world.can_locate_avatar(id)) {
+            if menu::item_if(
+                ui,
+                p,
+                "map",
+                aurora_i18n::tr!("common-show-on-map-2"),
+                world.can_locate_avatar(id) && context::can_show_on_map(world),
+            ) {
                 act(CtxAction::ShowOnMap(id));
             }
             if menu::item_if(ui, p, "share", aurora_i18n::tr!("common-share"), context::can_share_with(world, id)) {

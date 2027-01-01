@@ -892,6 +892,8 @@ impl CameraSettings {
         self.smoothing = fix(self.smoothing, *SMOOTHING_RANGE.start(), *SMOOTHING_RANGE.end(), d.smoothing);
         self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);
         self.mouselook_iff_range = fix(self.mouselook_iff_range, 0.0, 500.0, d.mouselook_iff_range);
+        self.sbs.separation_mm = fix(self.sbs.separation_mm, 0.0, 100.0, d.sbs.separation_mm);
+        self.sbs.convergence_m = fix(self.sbs.convergence_m, 0.25, 100.0, d.sbs.convergence_m);
         let range = |v: f32, r: &std::ops::RangeInclusive<f32>, def: f32| fix(v, *r.start(), *r.end(), def);
         self.ots_distance = range(self.ots_distance, &OTS_DISTANCE_RANGE, d.ots_distance);
         self.ots_side = range(self.ots_side, &OTS_SIDE_RANGE, d.ots_side);

@@ -1056,6 +1056,8 @@ pub struct OptionsResult {
     pub restart_for_dlss: bool,
     pub setting_unavailable: bool,
     pub toggle_flycam: bool,
+    /// The side-by-side glasses mode's switch was pressed.
+    pub toggle_sbs: bool,
     /// What Command Search counted as used often is forgotten.
     pub clear_command_search: bool,
     pub reset_anti_spam: bool,

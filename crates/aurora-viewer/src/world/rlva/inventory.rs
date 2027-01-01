@@ -47,6 +47,9 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(crate) struct LockedFolders {
     rules: HashMap<(Uuid, String), Vec<Uuid>>,
+    /// The folders `@sharedwear:<path>` and `@sharedunwear:<path>` except,
+    /// by path.
+    excepted: HashMap<String, Uuid>,
     links: Arc<HashMap<Uuid, Vec<Uuid>>>,
     /// The answers of [`World::rlva_folder_free_in`], by folder and lock
     /// (add or remove): each reads every rule, and a burst of forced wears
@@ -159,7 +162,7 @@ impl World {
         let mut worn: Vec<_> = worn.into_iter().collect();
         worn.sort_unstable();
         LockInputs {
-            rules: self.rlva.revision,
+            rules: self.rlva.view().revision,
             inventory: InventoryState::of(&self.inventory),
             legacy_naming: self.rlva.preferences.legacy_naming,
             worn,

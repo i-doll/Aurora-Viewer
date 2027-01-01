@@ -32,8 +32,8 @@
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Tonya Souther (auto reply modes) and PanteraPolnocy
 //     (refusal modes, ad-hoc conference options), and by Trish (FS:Trish) and
-//     Five (Amalthea Skydancer) (RLVa:ID): the Search button under
-//     @showsearch
+//     Five (Amalthea Skydancer) (RLVa:ID, the Search button under
+//     @showsearch)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1196,6 +1196,9 @@ fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
 /// Viewer menus: the submenus of the wolf menu button of the navigation bar
 /// (without "Advanced" unless `advanced`). An entry carries the icon its
 /// function has in the bottom toolbar and in the world menus.
+/// Follow Firestorm's Movement and Photo and Video submenus (menu_viewer.xml).
+/// Group Aurora's extra tools by task to keep maps, search, land details
+/// and environment within easy reach.
 pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, action: &mut BarAction, advanced: bool) {
     if menu::command(ui, p, "toolbar-interface-edit")
         .item(super::toolbar::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"))
@@ -1623,78 +1626,282 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
             }
         });
         menu::separator(ui, p);
-        // The Legacy Viewer's View › Camera Controls and Movement Controls: checked
-        // while shown, a click toggles them as the toolbar buttons do
-        // (View.ToggleCameraFloater, Floater.Toggle "moveview"), compact
-        // windows included (#3904); here in the World menu
-        let camera = crate::keybinds::chord_label("KeyC", true, false, true);
-        if menu::command(ui, p, "controls-camera-title").check_keys(
-            "video-filled",
-            aurora_i18n::tr!("controls-camera-title"),
-            panels.camera_controls,
-            true,
-            &camera,
-        ) {
-            *action = BarAction::Controls {
-                movement: false,
-                toggle: true,
-            };
-        }
-        if menu::command(ui, p, "controls-movement-title").check(
-            "walk",
-            aurora_i18n::tr!("controls-movement-title"),
-            panels.movement_controls,
-            true,
-        ) {
-            *action = BarAction::Controls {
-                movement: true,
-                toggle: true,
-            };
-        }
-        if menu::command(ui, p, "common-mouselook-m").item("eye-filled", aurora_i18n::tr!("common-mouselook-m")) {
-            *action = BarAction::ToggleMouselook;
-        }
-        if menu::command(ui, p, "ui-bars-reset-camera-esc").item("camera-filled", aurora_i18n::tr!("ui-bars-reset-camera-esc")) {
-            *action = BarAction::ResetCamera;
-        }
-        vr_view_menu(ui, p, action);
-        let photo = crate::keybinds::chord_label("KeyS", true, false, true);
-        if menu::command(ui, p, "photo-title").item_keys("photo-filled", aurora_i18n::tr!("photo-title"), &photo) {
-            *action = BarAction::PhotoWindow;
-        }
-        command_entry(ui, p, panels, action, "snapshot_to_disk", None);
-        window_entry(ui, p, panels, action, "360capture");
-        // dimmed while the session has no photo, as its button
-        let empty = st.toggles.photo_roll_empty;
-        let tip = if empty { aurora_i18n::tr!("photo-reel-none") } else { "" };
-        if menu::command(ui, p, "photo_roll").toolbar_command_tip("photo_roll", !empty, tip) {
-            *action = BarAction::PhotoRoll;
-        }
-        // Phototools (menu_viewer.xml `phototools_item_call`, alt|P)
-        let phototools = crate::keybinds::chord_label("KeyP", false, true, false);
-        if menu::command(ui, p, "toolbar-command-phototools").item_keys(
-            "camera-cog",
-            aurora_i18n::tr!("toolbar-command-phototools"),
-            &phototools,
-        ) {
-            super::widgets::toggle_floater(ui.ctx(), super::phototools::WINDOW, &mut panels.phototools);
-        }
-        // Aurora's own: lights for a picture, or to keep on
-        window_entry(ui, p, panels, action, "studio_lights");
-        // the Director (camera tracks and films), Aurora's own, beside the
-        // photo: it was only on the toolbar
-        if menu::command(ui, p, "toolbar-command-director").item("movie", aurora_i18n::tr!("toolbar-command-director")) {
-            super::widgets::toggle_floater(ui.ctx(), super::director::WINDOW, &mut panels.director);
-        }
-        // Aurora's own: our avatar seen by a camera of its own
-        if menu::command(ui, p, "second-camera-title").check(
-            "device-cctv-filled",
-            aurora_i18n::tr!("second-camera-title"),
-            panels.second_camera,
-            true,
-        ) {
-            super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
-        }
+        menu::command(ui, p, "display").group("eye-filled", aurora_i18n::tr!("common-display"), |ui| {
+            menu::command(ui, p, "-HUDs-").submenu("device-desktop-filled", aurora_i18n::tr!("scene-menu-huds"), true, |ui| {
+                let label = aurora_i18n::tr!("ui-bars-show-huds");
+                if menu::command(ui, p, "ui-bars-show-huds").check_keys("eye-filled", label, st.show_huds, true, &st.hud_keys) {
+                    *action = BarAction::ShowHuds(!st.show_huds);
+                }
+                for (zoom, icon, label) in [
+                    (1.0, "restore", aurora_i18n::tr!("ui-bars-normal-size")),
+                    (
+                        (st.hud_zoom / 1.2).max(0.1),
+                        "zoom-out-filled",
+                        aurora_i18n::tr!("ui-bars-zoom-out"),
+                    ),
+                    ((st.hud_zoom * 1.2).min(1.0), "zoom-in-filled", aurora_i18n::tr!("ui-bars-zoom-in")),
+                ] {
+                    if menu::command(ui, p, format!("entry-{icon}")).item(icon, label) {
+                        *action = BarAction::HudZoom(zoom);
+                    }
+                }
+            });
+            menu::command(ui, p, "world-show-more").submenu("stack-filled", aurora_i18n::tr!("ui-options-overlays"), true, |ui| {
+                menu::identified(ui, "beacons-title", |ui| {
+                    flip_window_if(
+                        ui,
+                        p,
+                        "bulb-filled",
+                        aurora_i18n::tr!("beacons-title"),
+                        super::beacons::WINDOW,
+                        &mut panels.beacons,
+                        !rlva_windows(ui.ctx()).beacons,
+                    )
+                });
+                let mut overlays = st.world_overlays;
+                let before = overlays;
+                let lines_allowed = !rlva_windows(ui.ctx()).property_lines;
+                menu::identified(ui, "world-property-lines", |ui| {
+                    flip(
+                        ui,
+                        p,
+                        "border-all",
+                        aurora_i18n::tr!("world-property-lines"),
+                        &mut overlays.property_lines,
+                        lines_allowed,
+                    )
+                });
+                menu::identified(ui, "world-land-owners", |ui| {
+                    flip(ui, p, "map", aurora_i18n::tr!("world-land-owners"), &mut overlays.land_owners, true)
+                });
+                if overlays != before {
+                    *action = BarAction::WorldOverlays(overlays);
+                }
+                if menu::command(ui, p, "common-show-transparency").check(
+                    "layers-subtract",
+                    aurora_i18n::tr!("common-show-transparency"),
+                    st.show_transparency,
+                    true,
+                ) {
+                    *action = BarAction::ShowTransparency;
+                }
+                if menu::identified(ui, "world-hide-particles", |ui| {
+                    flip(
+                        ui,
+                        p,
+                        "sparkles-filled",
+                        aurora_i18n::tr!("world-hide-particles"),
+                        &mut overlays.hide_particles,
+                        true,
+                    )
+                }) {
+                    *action = BarAction::WorldOverlays(overlays);
+                }
+            });
+            menu::command(ui, p, "ui-bars-ban-lines").submenu("barrier-block-filled", aurora_i18n::tr!("ui-bars-ban-lines"), true, |ui| {
+                for (v, icon, label) in [
+                    (0u8, "eye-off", aurora_i18n::tr!("ui-bars-hidden")),
+                    (1, "alert-triangle-filled", aurora_i18n::tr!("ui-bars-on-collision")),
+                    (2, "radar-filled", aurora_i18n::tr!("common-nearby")),
+                ] {
+                    if menu::command(ui, p, format!("entry-{icon}")).check(icon, label, st.ban_lines == v, true) {
+                        *action = BarAction::BanLines(v);
+                    }
+                }
+            });
+            // menu_viewer.xml: Show Info › Show Tips (Ctrl+Shift+T), Show Land
+            // Tooltips, Show Tips On All Objects
+            menu::command(ui, p, "ui-options-hover-tips").submenu(
+                "pointer-filled",
+                aurora_i18n::tr!("ui-options-hover-tips"),
+                true,
+                |ui| {
+                    let mut tips = st.hover_tips;
+                    let mut changed = menu::command(ui, p, "ui-bars-hover-tips-show").check(
+                        "pointer-filled",
+                        aurora_i18n::tr!("ui-bars-hover-tips-show"),
+                        tips.enabled,
+                        true,
+                    );
+                    if changed {
+                        tips.enabled = !tips.enabled;
+                    }
+                    if menu::command(ui, p, "ui-options-hover-tips-land").check(
+                        "map-pin-filled",
+                        aurora_i18n::tr!("ui-options-hover-tips-land"),
+                        tips.land,
+                        tips.enabled,
+                    ) {
+                        tips.land = !tips.land;
+                        changed = true;
+                    }
+                    if menu::command(ui, p, "ui-bars-hover-tips-all-objects").check(
+                        "cube",
+                        aurora_i18n::tr!("ui-bars-hover-tips-all-objects"),
+                        tips.all_objects,
+                        tips.enabled,
+                    ) {
+                        tips.all_objects = !tips.all_objects;
+                        changed = true;
+                    }
+                    if changed {
+                        *action = BarAction::HoverTips(tips);
+                    }
+                },
+            );
+            menu::separator(ui, p);
+            menu::identified(ui, "avatar-render-title", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "adjustments-horizontal-filled",
+                    aurora_i18n::tr!("avatar-render-title"),
+                    super::avatar_render_settings::WINDOW,
+                    &mut panels.avatar_render_settings,
+                )
+            });
+            // menu_viewer.xml: World › Show Friends only (TogglePerAccountControl
+            // FSRenderFriendsOnly), after Avatar Render Settings
+            if menu::command(ui, p, "toolbar-command-friends-only").check(
+                "user-check",
+                aurora_i18n::tr!("toolbar-command-friends-only"),
+                st.friends_only,
+                true,
+            ) {
+                *action = BarAction::ToggleFriendsOnly;
+            }
+            if menu::command(ui, p, "ui-bars-immersive-hide-tags").check(
+                "label-off",
+                aurora_i18n::tr!("ui-bars-immersive-hide-tags"),
+                !st.show_name_tags,
+                true,
+            ) {
+                *action = BarAction::ToggleNameTags;
+            }
+            menu::identified(ui, "blacklist-title", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "eye-off",
+                    aurora_i18n::tr!("blacklist-title"),
+                    super::blacklist::WINDOW,
+                    &mut panels.asset_blacklist,
+                )
+            });
+        });
+        menu::command(ui, p, "camera-movement").group("video-filled", aurora_i18n::tr!("ui-bars-camera-movement"), |ui| {
+            let camera = crate::keybinds::chord_label("KeyC", true, false, true);
+            if menu::command(ui, p, "controls-camera-title").check_keys(
+                "video-filled",
+                aurora_i18n::tr!("controls-camera-title"),
+                panels.camera_controls,
+                true,
+                &camera,
+            ) {
+                *action = BarAction::Controls {
+                    movement: false,
+                    toggle: true,
+                };
+            }
+            if menu::command(ui, p, "controls-movement-title").check(
+                "walk",
+                aurora_i18n::tr!("controls-movement-title"),
+                panels.movement_controls,
+                true,
+            ) {
+                *action = BarAction::Controls {
+                    movement: true,
+                    toggle: true,
+                };
+            }
+            if menu::command(ui, p, "common-mouselook-m").item("eye-filled", aurora_i18n::tr!("common-mouselook-m")) {
+                *action = BarAction::ToggleMouselook;
+            }
+            if menu::command(ui, p, "ui-bars-reset-camera-esc").item("camera-filled", aurora_i18n::tr!("ui-bars-reset-camera-esc")) {
+                *action = BarAction::ResetCamera;
+            }
+            vr_view_menu(ui, p, action);
+            command_entry(ui, p, panels, action, "sbs_3d", Some(st.toggles.sbs_3d));
+        });
+        menu::command(ui, p, "photos-video").group("photo-filled", aurora_i18n::tr!("ui-bars-photos-video"), |ui| {
+            let photo = crate::keybinds::chord_label("KeyS", true, false, true);
+            if menu::command(ui, p, "photo-title").item_keys("photo-filled", aurora_i18n::tr!("photo-title"), &photo) {
+                *action = BarAction::PhotoWindow;
+            }
+            command_entry(ui, p, panels, action, "snapshot_to_disk", None);
+            window_entry(ui, p, panels, action, "360capture");
+            // dimmed while the session has no photo, as its button
+            let empty = st.toggles.photo_roll_empty;
+            let tip = if empty { aurora_i18n::tr!("photo-reel-none") } else { "" };
+            if menu::command(ui, p, "photo_roll").toolbar_command_tip("photo_roll", !empty, tip) {
+                *action = BarAction::PhotoRoll;
+            }
+            menu::separator(ui, p);
+            // Phototools (menu_viewer.xml `phototools_item_call`, alt|P)
+            let phototools = crate::keybinds::chord_label("KeyP", false, true, false);
+            if menu::command(ui, p, "toolbar-command-phototools").item_keys(
+                "camera-cog",
+                aurora_i18n::tr!("toolbar-command-phototools"),
+                &phototools,
+            ) {
+                super::widgets::toggle_floater(ui.ctx(), super::phototools::WINDOW, &mut panels.phototools);
+            }
+            // Aurora's own: lights for a picture, or to keep on
+            window_entry(ui, p, panels, action, "studio_lights");
+            // the Director (camera tracks and films), Aurora's own, beside the
+            // photo: it was only on the toolbar
+            if menu::command(ui, p, "toolbar-command-director").item("movie", aurora_i18n::tr!("toolbar-command-director")) {
+                super::widgets::toggle_floater(ui.ctx(), super::director::WINDOW, &mut panels.director);
+            }
+            // Aurora's own: our avatar seen by a camera of its own
+            if menu::command(ui, p, "second-camera-title").check(
+                "device-cctv-filled",
+                aurora_i18n::tr!("second-camera-title"),
+                panels.second_camera,
+                true,
+            ) {
+                super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
+            }
+        });
+        menu::command(ui, p, "sound-animation").group("music", aurora_i18n::tr!("ui-bars-sound-animation"), |ui| {
+            menu::identified(ui, "ui-bars-stream-title", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "playlist-filled",
+                    aurora_i18n::tr!("ui-bars-stream-title"),
+                    super::stream_title::WINDOW,
+                    &mut panels.stream_title,
+                )
+            });
+            menu::identified(ui, "toolbar-command-sound-explorer", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "music",
+                    aurora_i18n::tr!("toolbar-command-sound-explorer"),
+                    super::sound_explorer::WINDOW,
+                    &mut panels.sound_explorer,
+                )
+            });
+            menu::identified(ui, "ui-bars-animation-explorer", |ui| {
+                flip_window(
+                    ui,
+                    p,
+                    "run",
+                    aurora_i18n::tr!("ui-bars-animation-explorer"),
+                    super::animation_explorer::WINDOW,
+                    &mut panels.animation_explorer,
+                )
+            });
+            if menu::command(ui, p, "toolbar-command-resync-animations").item_keys(
+                "refresh",
+                aurora_i18n::tr!("toolbar-command-resync-animations"),
+                &st.health.resync_keys,
+            ) {
+                *action = BarAction::ResyncAnimations;
+            }
+        });
     });
     if let Some(chosen) = super::vehicle_hud::submenu(ui, p, &st.vehicle_hud) {
         *action = BarAction::VehicleHud(chosen);
@@ -4284,6 +4491,8 @@ fn toolbar_row_dyn(
             toolbar.photo_roll_active
         } else if b.command == "gaming_mode" {
             toolbar.gaming_mode_active
+        } else if b.command == "sbs_3d" {
+            toolbar.sbs_active
         } else if b.command == "command_search" {
             toolbar.command_search_active
         } else if b.command == "defaultchatbar" {

@@ -4826,7 +4826,7 @@ fn rain_off_ground(world: vec3<f32>, p: vec3<f32>) -> bool {
 // (grass, soil, cloth: water soaks in, darker and barely shinier), after
 // Lagarde's wet surfaces; `level_only`: the facing is only known per
 // triangle, so only near-level ground is drawn wet (no facets on avatars).
-fn rain_surface_exposure(world: vec3<f32>, n: vec3<f32>, level_only: bool) -> f32 {
+fn rain_wet_surface(clip: vec2<f32>, uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>, porosity: f32, level_only: bool, build_level: f32) -> vec4<f32> {
     let cam = frame.camera_pos.xyz;
     let dist = distance(world, cam);
     // the cheap reasons to leave a pixel first (no water standing, too far,
@@ -4834,20 +4834,12 @@ fn rain_surface_exposure(world: vec3<f32>, n: vec3<f32>, level_only: bool) -> f3
     // the standing water: how long and hard it has rained, not the rain now
     let heavy = frame.rain_wet.w;
     let far = frame.rain_look.y;
-    if (heavy <= 0.0 || dist > far || (!level_only && n.z + 0.1 < 0.5)) { return 0.0; }
+    if (heavy <= 0.0 || dist > far || (!level_only && build_level < 0.5)) { return vec4<f32>(0.0); }
     // how wet: the memory (wet for a while after the rain, and under cover
     // that only passed), else the shelter now
     var open = rain_wet_memory(world + n * 0.05);
     if (open < 0.0) { open = (1.0 - rain_sheltered_slanted(world + n * 0.08)) * step(1e-4, rain_liquid()); }
-    return open;
-}
-
-fn rain_wet_surface(clip: vec2<f32>, uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>, porosity: f32, level_only: bool, open: f32, build_level: f32) -> vec4<f32> {
-    if (open < 0.01 || build_level < 0.5) { return vec4<f32>(0.0); }
-    let cam = frame.camera_pos.xyz;
-    let dist = distance(world, cam);
-    let heavy = frame.rain_wet.w;
-    let far = frame.rain_look.y;
+    if (open < 0.01) { return vec4<f32>(0.0); }
     let raining = rain_liquid();
     // Only the depth-only path needs the area's shape to decide whether
     // the film is visible. The smooth path uses it just for a build's pool.
@@ -5968,7 +5960,7 @@ fn fs_rain_wet(in: RainWetOut) -> @location(0) vec4<f32> {
     if (rain_debug > 1.5 && rain_debug < 2.5) { return snow_debug_color(world, rain_depth_normal(uv, world)); }
     if (rain_debug > 0.5 && rain_debug < 1.5) { return rain_debug_color(world); }
     var deep = 0.0;
-    if (!RAIN_ONLY) { deep = rain_deep_snow(world); }
+    if (!RAIN_ONLY) { deep = rain_deep_snow(world, in.clip.xy); }
     if (deep > 0.5) { discard; }
     // (the snow is asked for at one place: `snow_cover` holds the fog's test,
     // the sea's waves, and each call of it was that code again)
@@ -5977,7 +5969,7 @@ fn fs_rain_wet(in: RainWetOut) -> @location(0) vec4<f32> {
     if (!thin && rain_wet_in_range(world)) {
         let n = rain_depth_normal(uv, world);
         // (the wet ground through the weather's fog; the snow lying fogs itself)
-        wet = weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, rain_surface_exposure(world, n, true), 1.0), world);
+        wet = weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0), world);
     }
     var snow = vec4<f32>(0.0);
     if (!RAIN_ONLY && (thin || snow_about() || sand_level() > 0.0)) {
@@ -6105,7 +6097,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
     }
     if (rain_debug > 0.5 && rain_debug < 1.5) { return rain_debug_color(world); }
     var deep = 0.0;
-    if (!RAIN_ONLY) { deep = rain_deep_snow(world); }
+    if (!RAIN_ONLY) { deep = rain_deep_snow(world, in.clip.xy); }
     if (deep > 0.5) { discard; }
     let thin = deep > 0.1;
     let snow_wanted = !RAIN_ONLY && (thin || snow_about() || sand_level() > 0.0);

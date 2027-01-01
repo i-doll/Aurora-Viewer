@@ -55,7 +55,7 @@ const FACE_OLD_LEVEL: u32 = 32u;
 // (cull.wgsl BIN_WEATHER).
 const BINS: u32 = 8u;
 const BIN_SHADOW: u32 = 4u;
-const BIN_WEATHER: u32 = 31u;
+const BIN_WEATHER: u32 = 32u;
 
 fn misses(d: Draw) -> bool {
     if (d.record >= view.sizes.y || d.record >= arrayLength(&faces)) { return false; }

@@ -163,6 +163,32 @@ fn an_offline_invitation_with_a_fee_is_confirmed_then_answered_by_capability() {
     ));
 }
 
+/// `@editgroups`: Join is refused and the invitation stays; it can be declined.
+#[test]
+fn an_invitation_waits_while_rlva_keeps_our_groups() {
+    use aurora_net::{ChatMessage, ChatSourceType, ChatType};
+    let mut world = world();
+    world.rlva.configure(true);
+    let mut rule = ChatMessage {
+        from_name: "Collar".into(),
+        source_id: JANE,
+        owner_id: world.agent_id,
+        source_type: ChatSourceType::Object,
+        chat_type: ChatType::OwnerSay,
+        region: None,
+        position: glam::Vec3::ZERO,
+        message: "@editgroups=n".into(),
+    };
+    assert!(world.rlva.receive(&rule));
+    world.apply(invitation(0, TX, false));
+    let id = group_card(&world).id;
+    assert!(world.respond_notification(id, Response::Accept).0.is_empty());
+    assert_eq!(group_card(&world).id, id);
+    rule.message = "@editgroups=y".into();
+    assert!(world.rlva.receive(&rule));
+    assert_eq!(world.respond_notification(id, Response::Accept).0.len(), 1);
+}
+
 /// "Malformed group invite binary bucket" (LLIMProcessing::processNewMessage):
 /// with no fee to name, nothing is shown, heard nor flashed.
 #[test]

@@ -3689,7 +3689,7 @@ impl Scene {
         self.textures.leave_places(&self.jobs);
     }
 
-    pub fn process_results(&mut self, renderer: &mut Renderer, net: &NetClient) {
+    pub fn process_results(&mut self, renderer: &mut Renderer, results: &crossbeam_channel::Receiver<aurora_net::FetchResult>) {
         use crate::frame_profile::Part;
         let t0 = Instant::now();
         texture_trace::frame(self.frame.into());
@@ -8820,7 +8820,7 @@ impl Scene {
         // supply of short texture jobs otherwise hides spare time on small pools.
         let spare_before =
             self.lod_lighten && self.meshes.after_load && self.meshes.held() > 0 && self.jobs.idle_workers() > 1 && !self.results_wait();
-        self.textures.update(&self.jobs, &net.fetcher, va);
+        self.textures.update(&self.jobs, net.fetcher, va);
         self.textures.expect_pages(renderer);
         let t = self.parts.lap(Part::TexUpdate, t);
         let rig = self.avatar_lib.rig.clone();

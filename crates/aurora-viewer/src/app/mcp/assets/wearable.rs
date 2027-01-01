@@ -3,7 +3,8 @@
 //   [Firestorm] newview/idmcptools_inventory.cpp, newview/idmcptools_appearance.cpp,
 //   newview/idmcptools_contents.cpp, newview/idmcptools_gesture.cpp,
 //   newview/idmcptools_wearable.cpp, newview/idmcptools_manage.cpp
-//     No copyright line in Five's custom fork sources, originally LGPL 2.1
+//     No copyright line, originally LGPL 2.1
+//     with changes by Five (Idyll viewer, the MCP tools)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

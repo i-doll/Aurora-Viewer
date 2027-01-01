@@ -3220,12 +3220,11 @@ impl Camera {
         // Only the actual preference changing invalidates a retained lens.
         self.sync_flycam_lens_preference(s.fov);
         if !world.rlva.enabled() || self.flycam.is_some() {
-            // The joystick flycam places the view and its lens itself, past
-            // LLAgentCamera and LLViewerCamera::setDefaultFOV where RLVa's
-            // limits are (LLViewerJoystick::moveFlycam,
-            // indra/newview/llviewerjoystick.cpp): none of them reaches it.
             self.update_unrestricted(world, s, s.fov, f);
             self.read_rlva_references(world, s, f);
+            if world.rlva.enabled() {
+                self.limit_rlva_flycam(world, f);
+            }
             return;
         }
         let settings = world.rlva.camera_settings(s, f.aspect);
@@ -3271,6 +3270,27 @@ impl Camera {
         }
         if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
             self.fov_y = self.fov_y.clamp(min, max);
+        }
+    }
+
+    /// LLAgentCamera::applyRlvFlycamLimits (Firestorm,
+    /// indra/newview/llagentcamera.cpp, originally LGPL 2.1): the flycam
+    /// stays within the distances of `limit_rlva_distance` and the field of
+    /// view limits, whatever flies it. The pose itself is held, so pushing
+    /// against a limit stores no travel to undo.
+    fn limit_rlva_flycam(&mut self, world: &World, f: &FrameInput) {
+        let ahead = self.target - self.position;
+        self.limit_rlva_distance(world);
+        self.target = self.position + ahead;
+        if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
+            self.fov_y = self.fov_y.clamp(min, max);
+        }
+        // (a Director's track over the flycam shows its own pose)
+        if self.track.is_none()
+            && let Some(flycam) = &mut self.flycam
+        {
+            flycam.position = self.position;
+            flycam.fov = self.fov_y;
         }
     }
 

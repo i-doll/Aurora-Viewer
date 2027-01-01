@@ -158,6 +158,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
                         line.wording(env.names),
                         env.want_names,
                         super::EmoteName {
+                            inline_tag: true,
                             name: &shown,
                             line,
                             names: env.names,

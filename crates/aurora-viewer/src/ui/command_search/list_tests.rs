@@ -974,7 +974,7 @@ fn the_settled_words_start_with_their_row() {
             ("shadow", "graphics.1:shadow_quality"),
             // the main one of many, and none that acts at once (Invisible)
             ("e", "menu:common-build/entry-mountain-filled"),
-            ("m", "page:media"),
+            ("m", "page:mcp"),
             ("w", "menu:common-world/common-world-map"),
             ("p", "menu:common-me/picks"),
             ("inv", "menu:common-contents/common-inventory"),
@@ -992,7 +992,7 @@ fn the_settled_words_start_with_their_row() {
             ("amis", "menu:ui-bars-communicate/entry-users"),
             ("carte", "menu:common-world/common-world-map"),
             ("e", "menu:common-me/ui-experiences-title"),
-            ("m", "page:media"),
+            ("m", "page:mcp"),
             ("inv", "menu:common-contents/common-inventory"),
             ("eau", "menu:common-me/water_walk"),
             ("son", "page:sound"),
@@ -1403,7 +1403,8 @@ fn set_home_to_here_asks_in_its_row() {
     // (until the row is not greyed any more)
     b.wait();
     // (its name is in the field too)
-    let row = b.text_at(tr!("common-world")).expect("where it lives, in its row");
+    let place = format!("{} › {}", tr!("common-world"), tr!("ui-bars-land-region"));
+    let row = b.text_at(&place).expect("where it lives, in its row");
     b.click(row);
     assert!(b.text_at(question).is_some() && b.bar.is_none(), "asked");
     b.wait();

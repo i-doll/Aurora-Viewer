@@ -80,9 +80,10 @@ pub(crate) fn render_settings(
     settings: &crate::settings::Settings,
     light: &crate::snapshot::light::PhotoLight,
     photo_open: bool,
+    order_open: bool,
     mode: SbsMode,
 ) -> aurora_render::RenderSettings {
-    let mut out = crate::snapshot::light::render_settings(settings, light, photo_open);
+    let mut out = crate::snapshot::light::render_settings(settings, light, photo_open, order_open);
     out.sbs = mode.active().then(|| settings.camera.sbs.params());
     out
 }
